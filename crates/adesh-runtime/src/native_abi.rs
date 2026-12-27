@@ -1182,6 +1182,23 @@ pub extern "C" fn aot_instanceof(obj: u64, class: u64) -> i64 {
     0
 }
 
+/// [`aot_instanceof`], and note the shape of `obj` in `cache` if it is one and
+/// lies in a slot. A shape belongs to one class for ever.
+///
+/// # Safety
+/// `cache` must be the memory of this place in the code.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_instanceof_at(obj: u64, class: u64, cache: *mut u64) -> i64 {
+    let found = aot_instanceof(obj, class);
+    if found != 0
+        && let Some(shape) = crate::instance_slots::shape_of(obj)
+    {
+        // SAFETY: guaranteed by the caller.
+        unsafe { cache.write(shape.into()) };
+    }
+    found
+}
+
 fn aot_rt_val_to_bool(rv: &RuntimeValue) -> bool {
     match rv {
         RuntimeValue::Bool(b) => *b,

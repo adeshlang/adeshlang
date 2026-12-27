@@ -914,6 +914,15 @@ pub(crate) fn class_of(handle: u64) -> Option<&'static str> {
     Some(slots.shapes[shape].class)
 }
 
+/// The shape of a class instance.
+pub(crate) fn shape_of(handle: u64) -> Option<u32> {
+    if !may_be_in_slot(handle) {
+        return None;
+    }
+    let slots = SLOTS.lock();
+    Some(slots.slots[slots.instance(handle)?].shape)
+}
+
 /// Add an owner. False if `handle` is not in a slot.
 #[inline]
 pub(crate) fn retain(handle: u64) -> bool {

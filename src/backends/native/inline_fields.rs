@@ -185,6 +185,68 @@ impl<'a> FunctionLoweringContext<'a> {
         cache
     }
 
+    /// Go to `other` if `value` is no class instance in a slot.
+    pub(super) fn leave_unless_class(&mut self, value: VirtualRegister, other: &str) {
+        let slot = self.slot_of(value, other);
+        let is_class = self.load(at(slot, layout::IS_CLASS), 1);
+        self.leave_if(
+            reg(is_class),
+            ConditionCode::Equal,
+            MachineOperand::Immediate(0),
+            other,
+        );
+    }
+
+    /// Branch to one of the returned labels, the first of the `owners` that
+    /// `object` is an instance of, or go on if it is of none of them.
+    ///
+    /// Each owner remembers the class that it saw last, so nothing has to look
+    /// for the names of classes while they stay the same.
+    pub(super) fn branch_to_owner(
+        &mut self,
+        object: VirtualRegister,
+        owners: &[String],
+    ) -> Vec<String> {
+        let bodies: Vec<String> = owners
+            .iter()
+            .map(|_| self.fresh_label("method_of"))
+            .collect();
+        let caches = (self.can_reach_slots()
+            && self.func.vreg_class(object) != RegisterClass::Float)
+            .then(|| {
+                let unknown = self.fresh_label("method_find");
+                let caches: Vec<String> = owners
+                    .iter()
+                    .map(|_| self.site_memory("owner", layout::NO_SHAPE.to_le_bytes().to_vec()))
+                    .collect();
+                let slot = self.slot_of(object, &unknown);
+                let shape = self.load(at(slot, layout::SHAPE), 4);
+                for (cache, body) in caches.iter().zip(&bodies) {
+                    let cache = self.symbol_address(cache);
+                    self.leave_if(reg(shape), ConditionCode::Equal, at(cache, 0), body);
+                }
+                self.enter(&unknown);
+                caches
+            });
+        for (at, (owner, body)) in owners.iter().zip(&bodies).enumerate() {
+            let class = self.lower_literal(&HirLiteral::String(owner.clone()));
+            let found = match &caches {
+                Some(caches) => {
+                    let cache = self.symbol_address(&caches[at]);
+                    self.call_for_word("aot_instanceof_at", &[object, class, cache])
+                }
+                None => self.call_for_word("aot_instanceof", &[object, class]),
+            };
+            self.leave_if(
+                reg(found),
+                ConditionCode::NotEqual,
+                MachineOperand::Immediate(0),
+                body,
+            );
+        }
+        bodies
+    }
+
     /// The address of the field that `cache` remembers, in the slot of `object`.
     fn cached_field(
         &mut self,

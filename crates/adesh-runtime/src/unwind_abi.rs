@@ -806,16 +806,27 @@ fn abort_in_cleanup() {
     }
 }
 
-fn raise_exception_internal(val_handle: u64, rethrown: u8) -> ! {
-    abort_in_cleanup();
+/// The value of an exception that compiled code brings to its `catch` itself.
+/// The stack is not unwound, so cleanup code may do this too.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_rt_unwind_thrown(val_handle: u64) -> u64 {
+    durable(val_handle)
+}
+
+/// A handle that the exception owns.
+fn durable(val_handle: u64) -> u64 {
     // The exception becomes an owner of the value, which outlives the frames
     // that are left. A value of another table is copied.
-    let durable_handle = if crate::retain_value(val_handle) {
+    if crate::retain_value(val_handle) {
         val_handle
     } else {
         aot_store_value(crate::thrown_value(val_handle))
-    };
-    raise_owned(durable_handle, rethrown)
+    }
+}
+
+fn raise_exception_internal(val_handle: u64, rethrown: u8) -> ! {
+    abort_in_cleanup();
+    raise_owned(durable(val_handle), rethrown)
 }
 
 /// Raise an exception that owns the value of `durable_handle`.

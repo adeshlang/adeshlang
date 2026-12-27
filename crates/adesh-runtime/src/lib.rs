@@ -1242,6 +1242,16 @@ pub fn with_value<R>(handle: u64, f: impl FnOnce(&RuntimeValue) -> R) -> Option<
     lock_shard(handle).get(&handle).map(f)
 }
 
+/// The integer that a table handle stands for. Instances and typed arrays are
+/// none and stay where they are.
+pub(crate) fn table_integer(handle: u64) -> Option<i64> {
+    if instance_slots::may_be_in_slot(handle) {
+        return None;
+    }
+    let shard = lock_shard(handle);
+    immediate::integer_of(&shard.values.get(&handle)?.value)
+}
+
 /// Change the value of a table handle in place. The rules of [`with_value`]
 /// apply. Values that `f` replaces should be returned from it, so that they are
 /// dropped after the lock is released.
@@ -3838,10 +3848,8 @@ pub extern "C" fn aot_live_handles() -> u64 {
 pub fn text_length(handle: u64) -> Option<i64> {
     if is_handle_tagged(handle) {
         if immediate::is_immediate(handle) {
-            return with_value(handle, |value| match value {
-                RuntimeValue::String(text) => Some(text.chars().count() as i64),
-                _ => None,
-            })?;
+            let text = immediate::text(handle, &mut [0; 8])?.chars().count();
+            return Some(text as i64);
         }
         return Some(lock_shard(handle).text_length(handle)? as i64);
     }
@@ -4133,7 +4141,43 @@ pub(crate) fn quick_element(container: u64, index: i64) -> Option<QuickElement> 
     }
 }
 
+/// `container[key]` of an object, without a copy of either.
+fn keyed_element(container: u64, key: u64) -> Option<RuntimeValue> {
+    let is_plain = |handle| {
+        is_adesh_runtime_handle(handle)
+            && !immediate::is_immediate(handle)
+            && !instance_slots::may_be_in_slot(handle)
+    };
+    if !is_plain(container) {
+        return None;
+    }
+    let find = |key: &str| {
+        let shard = lock_shard(container);
+        match &shard.values.get(&container)?.value {
+            RuntimeValue::Object(fields) => {
+                Some(fields.get(key).cloned().unwrap_or(RuntimeValue::Null))
+            }
+            _ => None,
+        }
+    };
+    if let Some(key) = immediate::text(key, &mut [0; 8]) {
+        return find(key);
+    }
+    if !is_plain(key) {
+        return None;
+    }
+    // The two may be behind the same lock.
+    let key = with_value(key, |key| match key {
+        RuntimeValue::String(key) => Some(key.clone()),
+        _ => None,
+    });
+    find(&key??)
+}
+
 fn aot_get_index_impl(container_handle: u64, index_handle: u64) -> u64 {
+    if let Some(element) = keyed_element(container_handle, index_handle) {
+        return aot_store_value(element);
+    }
     let index = unpack_index(index_handle);
     if let RuntimeValue::Int(index) = index
         && let Some(word) = index_text(container_handle, index)
@@ -6653,6 +6697,41 @@ fn fail_unknown_method(method: &str) -> u64 {
     fail_invalid_index(&format!("Unknown method: '{method}'"))
 }
 
+/// Call a method of a string that needs nothing but its text. `None`, and
+/// nothing happened, for everything else.
+fn call_text_method(target: u64, method: &str, raw_args: &[u64]) -> Option<u64> {
+    if !is_adesh_runtime_handle(target) && !immediate::is_immediate(target)
+        || instance_slots::may_be_in_slot(target)
+        || raw_args.len() > 2
+    {
+        return None;
+    }
+    let mut bytes = [0; 8];
+    let short = immediate::text(target, &mut bytes);
+    if short.is_none() {
+        let shard = (!immediate::is_immediate(target)).then(|| lock_shard(target))?;
+        if !matches!(shard.values.get(&target)?.value, RuntimeValue::String(_)) {
+            return None;
+        }
+    }
+    let mut args = [RuntimeValue::Null, RuntimeValue::Null];
+    for (arg, &raw) in args.iter_mut().zip(raw_args) {
+        *arg = stored_value(raw);
+    }
+    let args = &args[..raw_args.len()];
+    let outcome = match short {
+        Some(text) => sequence_methods::string_method(text, method, args),
+        None => match &lock_shard(target).values.get(&target)?.value {
+            RuntimeValue::String(text) => sequence_methods::string_method(text, method, args),
+            _ => None,
+        },
+    };
+    Some(match outcome? {
+        Ok(value) => aot_store_value(value),
+        Err(message) => fail_invalid_index(&message),
+    })
+}
+
 /// Call a method of a runtime value. `want_result` is false when the caller
 /// drops the result: a changed receiver is then not returned a second time.
 fn call_named_method(
@@ -6661,6 +6740,9 @@ fn call_named_method(
     raw_args: &[u64],
     want_result: bool,
 ) -> u64 {
+    if let Some(result) = call_text_method(target_handle, method_name, raw_args) {
+        return result;
+    }
     let args: Vec<RuntimeValue> = raw_args.iter().map(|&h| stored_value(h)).collect();
     // `object.f(x)` calls the function that the object holds as `f`.
     let held = with_value(target_handle, |target| match target {

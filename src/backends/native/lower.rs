@@ -369,6 +369,14 @@ pub struct EhLandingPadJob {
     pub catch_err_slot: Option<i32>,
 }
 
+impl EhLandingPadJob {
+    fn has_cleanup(&self) -> bool {
+        !self.defers.is_empty()
+            || !self.owned_locals.is_empty()
+            || !self.tracked_scope_ids.is_empty()
+    }
+}
+
 /// Lowering context for a single function.
 pub struct FunctionLoweringContext<'a> {
     pub func: &'a mut MachineFunction,
@@ -4682,7 +4690,7 @@ impl<'a> FunctionLoweringContext<'a> {
             arg_regs.extend(self.coerce_arguments(&symbol, args, &values, &mut guards));
             self.emit_call_with_args(&symbol, &arg_regs);
             let result = self.take_result(self.declared_result(&owner, method_name).as_ref());
-            self.write_back_receiver(target, target_reg);
+            self.write_back_value(target, target_reg);
             self.end_guards(guards);
             return result;
         }
@@ -4697,23 +4705,10 @@ impl<'a> FunctionLoweringContext<'a> {
         };
 
         let end_lbl = self.fresh_label("method_end");
-        for owner in owners {
-            let next_lbl = self.fresh_label("method_next");
-            let cls_reg = self.lower_literal(&HirLiteral::String(owner.clone()));
-            self.emit_call_with_args("aot_instanceof", &[target_reg, cls_reg]);
-            let flag = self.func.alloc_vreg();
-            self.emit(MachineInstruction::Move {
-                dst: MachineOperand::Register(MachineRegister::Virtual(flag)),
-                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
-            });
-            self.emit(MachineInstruction::Compare {
-                lhs: MachineOperand::Register(MachineRegister::Virtual(flag)),
-                rhs: MachineOperand::Immediate(0),
-            });
-            self.emit(MachineInstruction::BranchCc {
-                cc: ConditionCode::Equal,
-                target: next_lbl.clone(),
-            });
+        let bodies = self.branch_to_owner(target_reg, owners);
+        let unknown = self.current_block_id;
+        for (owner, body) in owners.iter().zip(&bodies) {
+            self.current_block_id = self.func.create_block(body);
             let symbol = format!("{}_{}", owner, method_name);
             let mut arg_regs = vec![target_reg];
             let mut boxed = Vec::new();
@@ -4732,9 +4727,8 @@ impl<'a> FunctionLoweringContext<'a> {
             self.emit(MachineInstruction::Branch {
                 target: end_lbl.clone(),
             });
-            let next_id = self.func.create_block(&next_lbl);
-            self.current_block_id = next_id;
         }
+        self.current_block_id = unknown;
 
         // An object of none of these classes: the runtime raises an error if it
         // has no such method either.
@@ -4767,7 +4761,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 },
             });
             self.current_block_id = self.func.create_block(&end_lbl);
-            self.write_back_receiver(target, target_reg);
+            self.write_back_value(target, target_reg);
             self.emit(MachineInstruction::Branch {
                 target: stored_lbl.clone(),
             });
@@ -5483,6 +5477,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "aot_get_exception"
                 | "aot_clear_exception"
                 | "adesh_rt_exit_if_uncaught"
+                | "adesh_rt_unwind_thrown"
                 | "adesh_rt_unwind_catch_enter"
                 | "adesh_rt_unwind_cleanup_enter"
                 | "adesh_rt_unwind_cleanup_exit"
@@ -5529,7 +5524,8 @@ impl<'a> FunctionLoweringContext<'a> {
         owned
     }
 
-    fn ensure_eh_landing_pad_for_current_state(&mut self) -> Option<String> {
+    /// What an exception that leaves this place has to do, without a label.
+    fn eh_job_for_current_state(&self) -> EhLandingPadJob {
         let (kind, defer_mark, scope_mark, tracked_mark, catch_body_label, catch_err_slot) =
             if let Some(try_ctx) = self.try_stack.last() {
                 (
@@ -5545,7 +5541,6 @@ impl<'a> FunctionLoweringContext<'a> {
             };
 
         let defers: Vec<HirStmt> = self.defer_stack.get(defer_mark..).unwrap_or(&[]).to_vec();
-        let defer_ids: Vec<u64> = self.defer_ids.get(defer_mark..).unwrap_or(&[]).to_vec();
         let owned_locals = self.snapshot_owned_locals(scope_mark);
         let tracked_scope_ids: Vec<i64> = if self
             .target
@@ -5563,20 +5558,32 @@ impl<'a> FunctionLoweringContext<'a> {
             Vec::new()
         };
 
-        if kind == MachineEhKind::Cleanup
-            && defers.is_empty()
-            && owned_locals.is_empty()
-            && tracked_scope_ids.is_empty()
-        {
+        EhLandingPadJob {
+            label: String::new(),
+            kind,
+            defers,
+            owned_locals,
+            tracked_scope_ids,
+            catch_body_label,
+            catch_err_slot,
+        }
+    }
+
+    fn ensure_eh_landing_pad_for_current_state(&mut self) -> Option<String> {
+        let job = self.eh_job_for_current_state();
+        if job.kind == MachineEhKind::Cleanup && !job.has_cleanup() {
             return None;
         }
+        let kind = job.kind;
+        let defer_mark = self.try_stack.last().map_or(0, |ctx| ctx.defer_mark);
+        let defer_ids: Vec<u64> = self.defer_ids.get(defer_mark..).unwrap_or(&[]).to_vec();
 
         let cache_key = (
             kind as u8,
             defer_ids,
-            owned_locals.clone(),
-            tracked_scope_ids.clone(),
-            catch_body_label.clone(),
+            job.owned_locals.clone(),
+            job.tracked_scope_ids.clone(),
+            job.catch_body_label.clone(),
         );
         if let Some(existing) = self.eh_pad_cache.get(&cache_key) {
             return Some(existing.clone());
@@ -5596,12 +5603,7 @@ impl<'a> FunctionLoweringContext<'a> {
         self.eh_pad_cache.insert(cache_key, label.clone());
         self.eh_landing_pad_jobs.push(EhLandingPadJob {
             label: label.clone(),
-            kind,
-            defers,
-            owned_locals,
-            tracked_scope_ids,
-            catch_body_label,
-            catch_err_slot,
+            ..job
         });
         Some(label)
     }
@@ -5652,6 +5654,70 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Run the defers and release the variables that an exception leaves.
+    fn emit_eh_cleanup(&mut self, job: &EhLandingPadJob) {
+        let has_cleanup = job.has_cleanup();
+        if has_cleanup {
+            self.emit_call_with_args("adesh_rt_unwind_cleanup_enter", &[]);
+            // The defers still use the variables, and may assign to them.
+            for stmt in job.defers.iter().rev() {
+                self.lower_statement(stmt);
+            }
+            for owned in &job.owned_locals {
+                let vreg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(vreg)),
+                    src: MachineOperand::StackSlot(owned.slot),
+                });
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(owned.slot),
+                    src: MachineOperand::Immediate(0),
+                });
+                self.emit_call_with_args(owned.release_sym, &[vreg]);
+            }
+            let exit_sym = if self.target.architecture == Architecture::X86 {
+                "adesh_rt_scope_exit_i686"
+            } else {
+                "adesh_rt_scope_exit"
+            };
+            for scope_id in &job.tracked_scope_ids {
+                let start = self.current_block_len();
+                let id_reg = self.emit_imm_vreg(*scope_id);
+                self.emit_call_with_args(exit_sym, &[id_reg]);
+                self.record_scope_call_range(start);
+            }
+        }
+    }
+
+    /// Throw to a `catch` of the same function. This does what the landing pad
+    /// does, without a search of the stack for it.
+    fn emit_throw_to_catch(&mut self, handle: VirtualRegister) {
+        let mut job = self.eh_job_for_current_state();
+        if self.scope_call_ranges.is_empty() {
+            job.tracked_scope_ids.clear();
+        }
+        let (Some(slot), Some(target)) = (job.catch_err_slot, job.catch_body_label.clone()) else {
+            unreachable!("the caller checked that there is a `try`");
+        };
+        let thrown = self.call_for_word("adesh_rt_unwind_thrown", &[handle]);
+        // Not in the block whose calls have the landing pad.
+        let label = self.fresh_label("throw_to_catch");
+        self.emit(MachineInstruction::Branch {
+            target: label.clone(),
+        });
+        self.current_block_id = self.func.create_block(&label);
+        let was_in_pad = std::mem::replace(&mut self.in_eh_landing_pad, true);
+        let try_stack = std::mem::take(&mut self.try_stack);
+        self.emit_eh_cleanup(&job);
+        if job.has_cleanup() {
+            self.emit_call_with_args("adesh_rt_unwind_cleanup_exit", &[]);
+        }
+        self.try_stack = try_stack;
+        self.in_eh_landing_pad = was_in_pad;
+        self.emit_store_unboxed_exception(thrown, slot);
+        self.emit(MachineInstruction::Branch { target });
+    }
+
     pub fn finalize_eh_landing_pads(&mut self) {
         self.sink_cold_blocks();
         if self.eh_landing_pad_jobs.is_empty() {
@@ -5668,9 +5734,7 @@ impl<'a> FunctionLoweringContext<'a> {
             if scopes_stripped {
                 job.tracked_scope_ids.clear();
             }
-            let has_cleanup = !job.defers.is_empty()
-                || !job.owned_locals.is_empty()
-                || !job.tracked_scope_ids.is_empty();
+            let has_cleanup = job.has_cleanup();
             if job.kind == MachineEhKind::Cleanup && !has_cleanup {
                 pruned_labels.insert(job.label);
                 continue;
@@ -5691,34 +5755,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
             });
 
-            if has_cleanup {
-                self.emit_call_with_args("adesh_rt_unwind_cleanup_enter", &[]);
-                // The defers still use the variables, and may assign to them.
-                for stmt in job.defers.iter().rev() {
-                    self.lower_statement(stmt);
-                }
-                for owned in &job.owned_locals {
-                    let vreg = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(vreg)),
-                        src: MachineOperand::StackSlot(owned.slot),
-                    });
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::StackSlot(owned.slot),
-                        src: MachineOperand::Immediate(0),
-                    });
-                    self.emit_call_with_args(owned.release_sym, &[vreg]);
-                }
-                let exit_sym = if self.target.architecture == Architecture::X86 {
-                    "adesh_rt_scope_exit_i686"
-                } else {
-                    "adesh_rt_scope_exit"
-                };
-                for scope_id in &job.tracked_scope_ids {
-                    let id_reg = self.emit_imm_vreg(*scope_id);
-                    self.emit_call_with_args(exit_sym, &[id_reg]);
-                }
-            }
+            self.emit_eh_cleanup(&job);
 
             match job.kind {
                 MachineEhKind::Cleanup => {
@@ -7380,7 +7417,13 @@ impl<'a> FunctionLoweringContext<'a> {
         // Coroutine poll is an `extern "C"` entry. A native unwind out of
         // that frame aborts, so async throws stay on the cooperative path
         // and the awaiter observes `POLL_PANICKED`.
-        if self.uses_native_unwind() && self.coro_frame_slot.is_none() {
+        if self.counts_owners()
+            && self.uses_native_unwind()
+            && self.coro_frame_slot.is_none()
+            && !self.try_stack.is_empty()
+        {
+            self.emit_throw_to_catch(handle);
+        } else if self.uses_native_unwind() && self.coro_frame_slot.is_none() {
             let sym = if rethrow {
                 "adesh_rt_unwind_rethrow"
             } else {
@@ -8070,6 +8113,7 @@ impl<'a> FunctionLoweringContext<'a> {
             | "aot_unbox_int"
             | "aot_call_method"
             | "aot_instanceof"
+            | "aot_instanceof_at"
             | "aot_contains"
             | "aot_typeof"
             | "aot_sizeof"
@@ -8406,6 +8450,27 @@ impl<'a> FunctionLoweringContext<'a> {
         if is_copy {
             self.write_back_nested(receiver, value);
         }
+    }
+
+    /// [`Self::write_back_receiver`], except that a class instance is a
+    /// reference: the container holds the same one.
+    fn write_back_value(&mut self, receiver: &HirExpr, value: VirtualRegister) {
+        if !matches!(receiver, HirExpr::MemberAccess(..) | HirExpr::Index(..))
+            || !self.is_stored_place(receiver)
+            || !self.can_reach_slots()
+            || self.func.vreg_class(value) == RegisterClass::Float
+        {
+            return self.write_back_receiver(receiver, value);
+        }
+        let store = self.fresh_label("method_store");
+        let done = self.fresh_label("method_kept");
+        self.leave_unless_class(value, &store);
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        self.current_block_id = self.func.create_block(&store);
+        self.write_back_receiver(receiver, value);
+        self.enter(&done);
     }
 
     pub(super) fn is_variable(&self, name: &str) -> bool {
@@ -10330,6 +10395,11 @@ impl<'a> FunctionLoweringContext<'a> {
             }
         };
         let out = self.func.alloc_vreg();
+        if make_fn == Some("aot_make_string_literal")
+            && let Some(word) = self.short_text_word(expr)
+        {
+            return word;
+        }
         if make_fn == Some("aot_make_string") {
             return self.text_handle(vreg);
         }
@@ -10361,6 +10431,10 @@ impl<'a> FunctionLoweringContext<'a> {
             dst: MachineOperand::Register(MachineRegister::Virtual(payload)),
             src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
         });
+        self.emit_store_unboxed_exception(payload, catch_err_slot);
+    }
+
+    fn emit_store_unboxed_exception(&mut self, payload: VirtualRegister, catch_err_slot: i32) {
         self.emit_call_with_args(self.unbox_fn(None), &[payload]);
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::StackSlot(catch_err_slot),
@@ -10873,6 +10947,9 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::Literal(lit) => {
                 match lit {
                     HirLiteral::String(s) => {
+                        if let Some(word) = self.short_text_word(expr) {
+                            return word;
+                        }
                         let str_idx = self.module.add_string(s);
                         let sym_name = format!("__str_{}", str_idx);
                         let str_reg = self.func.alloc_vreg();
@@ -12788,7 +12865,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
 
                 let elem_reg = self.func.alloc_vreg();
-                self.emit_call_with_args("aot_get_index", &[cur_iter_reg, cur_idx_reg]);
+                if counts_owners {
+                    let form = self.emit_imm_vreg(adesh_runtime::words::form::HANDLE as i64);
+                    self.emit_call_with_args("aot_index_load", &[cur_iter_reg, cur_idx_reg, form]);
+                } else {
+                    self.emit_call_with_args("aot_get_index", &[cur_iter_reg, cur_idx_reg]);
+                }
                 self.emit_index_error_check();
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),

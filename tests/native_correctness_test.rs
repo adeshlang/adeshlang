@@ -5849,3 +5849,127 @@ f(2);
          true [2, 2, 3, 4]\n2\n7\n0.5\n1.5\n[0.0, -0.0, 1.5]\n9007199254740993\n[[1, 2], [7, 4]] [7, 4]",
     );
 }
+
+/// A `throw` to a `catch` of the same function leaves the scopes in between.
+#[test]
+fn a_throw_in_a_try_block_cleans_up_what_it_leaves() {
+    assert_prints(
+        r#"
+class D {
+    n: i64;
+    constructor(n: i64) { this.n = n; }
+    fn drop() { print("drop", this.n); }
+}
+fn objects() {
+    try { let a = new D(1); let b = new D(2); throw "t"; } catch (e) { print("caught", e); }
+}
+fn defers() {
+    for (i in 0..3) {
+        try {
+            defer { print("defer", i); }
+            if (i == 1) { throw "x" + i; }
+            print("body", i);
+        } catch (e) { print("caught", e); }
+    }
+}
+fn nested() {
+    try {
+        try { throw "a"; } catch (e) { print("in", e); throw e + "b"; }
+    } catch (e) { print("out", e); }
+}
+fn loops() {
+    try {
+        for (w in ["ab", "cd", "ef"]) { if (w == "cd") { throw w; } print(w); }
+    } catch (e) { print("got", e); }
+}
+objects(); defers(); nested(); loops();
+"#,
+        "drop 2\ndrop 1\ncaught t\nbody 0\ndefer 0\ndefer 1\ncaught x1\nbody 2\ndefer 2\n\
+         in a\nout ab\nab\ngot cd",
+    );
+}
+
+/// Executables aborted here: an exception that never leaves the `defer` is no
+/// second one.
+#[test]
+fn a_defer_may_handle_an_exception_of_its_own() {
+    // The JITs lose the outer value.
+    let source = r#"
+fn far() { throw "far"; }
+fn f() {
+    try {
+        defer { try { throw "inner"; } catch (e) { print(e); } }
+        throw "outer";
+    } catch (e) { print(e); }
+}
+fn g() {
+    try {
+        defer { try { throw "near"; } catch (e) { print(e); } }
+        far();
+    } catch (e) { print(e); }
+}
+f(); g();
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    for opt in ["-O0", "-O2"] {
+        let run = build_and_run(&program, dir.path(), opt);
+        assert!(run.status.success(), "{opt}: {}", text(&run.stderr));
+        assert_eq!(text(&run.stdout).trim(), "inner\nouter\nnear\nfar", "{opt}");
+    }
+}
+
+/// Each call remembers the class it saw. Other classes and other values at the
+/// same place must still get their own method.
+#[test]
+fn calls_find_the_method_of_each_class() {
+    assert_prints(
+        r#"
+class A {
+    n = 0;
+    fn f() { return "A"; }
+    fn inc() { this.n += 1; return this.n; }
+    fn push(x) { return "mine " + x; }
+}
+class B extends A { fn f() { return "B"; } fn inc() { this.n += 10; return this.n; } }
+class C extends B { }
+class G { fn g() { return 2; } }
+fn main() {
+    let xs = [new A(), new B(), new C(), new B(), new A()];
+    for (i in 0..10) { print(xs[i % 5].f()); xs[i % 5].inc(); }
+    print(xs[0].n, xs[1].n, xs[2].n);
+    let ys = [new A(), [1]];
+    for (i in 0..2) { let r = ys[i].push(5); }
+    print(ys[1], ys[0].push(2));
+    let zs = [new A(), new G()];
+    for (i in 0..2) { try { print(zs[i].f()); } catch (e) { print("no method"); } }
+}
+main();
+"#,
+        "A\nB\nB\nB\nA\nA\nB\nB\nB\nA\n2 20 20\n[1, 5] mine 2\nA\nno method",
+    );
+}
+
+/// Operations on strings and dictionaries that read without a copy.
+#[test]
+fn text_and_dictionaries_read_the_same_in_place() {
+    assert_prints(
+        r#"
+fn main() {
+    let d = {"a": 1, "longer key": "text"};
+    d["a"] = d["a"] + 1;
+    for (k in ["a", "longer key"]) { print(d[k]); }
+    let s = "hello world";
+    print(s.includes("wor"), s.includes("x"), s.substring(1, 4), s.indexOf("o"));
+    print("a,b,cde".split(","), "\u{e9}t\u{e9}".length, "abcdefgh".length, "".length);
+    let words = ["ab", "\u{e9}", "", "something long"];
+    let n = 0;
+    for (w in words) { n += w.length; }
+    print(n, words);
+}
+main();
+"#,
+        "2\ntext\ntrue false ell 4\n[\"a\", \"b\", \"cde\"] 3 8 0\n17 [\"ab\", \"\u{e9}\", \"\", \"something long\"]",
+    );
+}

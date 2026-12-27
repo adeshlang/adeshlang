@@ -386,10 +386,69 @@ pub fn decode(word: u64) -> Option<RuntimeValue> {
     })
 }
 
+/// The text of `word` if it is a short string. `bytes` is where it goes.
+#[inline]
+pub fn text(word: u64, bytes: &mut [u8; 8]) -> Option<&str> {
+    if word >> KIND_SHIFT != SHORT_TEXT {
+        return None;
+    }
+    *bytes = (word & PAYLOAD).to_le_bytes();
+    let len = bytes.iter().position(|&byte| byte == 0)?;
+    std::str::from_utf8(&bytes[..len]).ok()
+}
+
+/// The number that `word` is, for all types of integers. Text is common and
+/// takes memory to [`decode`].
+#[inline]
+pub fn integer(word: u64) -> Option<i64> {
+    if word >> KIND_SHIFT == SHORT_TEXT {
+        return None;
+    }
+    integer_of(&decode(word)?)
+}
+
+/// The word of an integer of up to 64 bits.
+#[inline]
+pub fn integer_of(value: &RuntimeValue) -> Option<i64> {
+    Some(match *value {
+        RuntimeValue::U64(n) => n as i64,
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => n,
+        RuntimeValue::I32(n) => n.into(),
+        RuntimeValue::I16(n) => n.into(),
+        RuntimeValue::I8(n) => n.into(),
+        RuntimeValue::U32(n) => n.into(),
+        RuntimeValue::U16(n) => n.into(),
+        RuntimeValue::U8(n) => n.into(),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use RuntimeValue as V;
+
+    #[test]
+    fn short_text_and_integers_need_no_value() {
+        for s in ["", "a", "é", "abcde", "日x"] {
+            let word = encode_str(s).unwrap();
+            assert_eq!(text(word, &mut [0; 8]), Some(s));
+            assert_eq!(integer(word), None);
+        }
+        for (value, expected) in [
+            (V::Int(-5), Some(-5)),
+            (V::U8(200), Some(200)),
+            (V::I8(-1), Some(-1)),
+            (V::U64(7), Some(7)),
+            (V::Bool(true), None),
+            (V::F64(2.0), None),
+            (V::Null, None),
+        ] {
+            let word = encode(&value).unwrap();
+            assert_eq!(integer(word), expected);
+            assert_eq!(text(word, &mut [0; 8]), None);
+        }
+    }
 
     fn same(a: &V, b: &V) -> bool {
         match (a, b) {

@@ -3,6 +3,7 @@
 //!
 //! Arguments and results are value handles unless stated otherwise.
 
+use crate::immediate;
 use crate::{
     RuntimeValue, aot_store_value, aot_update_value, ffi_guard, stored_value, unpack_aot_arg,
 };
@@ -140,17 +141,15 @@ pub extern "C" fn aot_unbox_int(handle: u64) -> u64 {
     if !crate::is_handle_tagged(handle) {
         return handle;
     }
-    ffi_guard(|| match unpack_aot_arg(handle) {
-        RuntimeValue::U64(n) => n,
-        RuntimeValue::Int(n) | RuntimeValue::I64(n) => n as u64,
-        RuntimeValue::I32(n) => n as u64,
-        RuntimeValue::I16(n) => n as u64,
-        RuntimeValue::I8(n) => n as u64,
-        RuntimeValue::U32(n) => n.into(),
-        RuntimeValue::U16(n) => n.into(),
-        RuntimeValue::U8(n) => n.into(),
-        _ => handle,
-    })
+    if immediate::is_immediate(handle) {
+        return immediate::integer(handle).map_or(handle, |n| n as u64);
+    }
+    let number = if crate::is_adesh_runtime_handle(handle) {
+        crate::table_integer(handle)
+    } else {
+        ffi_guard(|| immediate::integer_of(&unpack_aot_arg(handle)))
+    };
+    number.map_or(handle, |n| n as u64)
 }
 
 /// An array of the given values, which keep their own types.

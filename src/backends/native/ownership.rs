@@ -1009,6 +1009,18 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// The handle word of a literal that fits in it.
+    pub(super) fn short_text_word(&mut self, expr: &HirExpr) -> Option<VirtualRegister> {
+        let HirExpr::Literal(HirLiteral::String(text)) = expr else {
+            return None;
+        };
+        if !self.counts_owners() {
+            return None;
+        }
+        let word = adesh_runtime::immediate::encode_str(text)?;
+        Some(self.emit_imm_vreg(word as i64))
+    }
+
     pub(super) fn string_boxing_fn(&self, expr: &HirExpr) -> &'static str {
         if self.counts_owners() && matches!(expr, HirExpr::Literal(HirLiteral::String(_))) {
             "aot_make_string_literal"

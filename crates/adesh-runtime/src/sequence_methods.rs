@@ -5,6 +5,7 @@
 
 use crate::native_abi::values_equal;
 use crate::{RuntimeValue, SharedVec};
+use std::borrow::Cow;
 
 /// `None` if there is no such method.
 type Outcome = Option<Result<RuntimeValue, String>>;
@@ -192,8 +193,8 @@ fn padding(s: &str, args: &[RuntimeValue]) -> Result<String, String> {
 
 pub(crate) fn string_method(s: &str, method: &str, args: &[RuntimeValue]) -> Outcome {
     let argument = |at: usize| match args.get(at) {
-        Some(RuntimeValue::String(text)) => Ok(text.clone()),
-        Some(RuntimeValue::Char(c)) => Ok(c.to_string()),
+        Some(RuntimeValue::String(text)) => Ok(Cow::Borrowed(text.as_str())),
+        Some(RuntimeValue::Char(c)) => Ok(Cow::Owned(c.to_string())),
         Some(_) => Err(format!("{method} requires a string")),
         None => Err(format!("{method} requires an argument")),
     };
@@ -219,13 +220,13 @@ pub(crate) fn string_method(s: &str, method: &str, args: &[RuntimeValue]) -> Out
             "toString" => text(s),
             "chars" => RuntimeValue::Array(s.chars().map(RuntimeValue::Char).collect()),
             "lines" => RuntimeValue::Array(s.lines().map(text).collect()),
-            "split" => RuntimeValue::Array(s.split(&argument(0)?).map(text).collect()),
-            "replace" => RuntimeValue::String(s.replacen(&argument(0)?, &argument(1)?, 1)),
-            "includes" | "contains" => RuntimeValue::Bool(s.contains(&argument(0)?)),
-            "startsWith" => RuntimeValue::Bool(s.starts_with(&argument(0)?)),
-            "endsWith" => RuntimeValue::Bool(s.ends_with(&argument(0)?)),
-            "indexOf" => position(s.find(&argument(0)?)),
-            "lastIndexOf" => position(s.rfind(&argument(0)?)),
+            "split" => RuntimeValue::Array(s.split(&*argument(0)?).map(text).collect()),
+            "replace" => RuntimeValue::String(s.replacen(&*argument(0)?, &argument(1)?, 1)),
+            "includes" | "contains" => RuntimeValue::Bool(s.contains(&*argument(0)?)),
+            "startsWith" => RuntimeValue::Bool(s.starts_with(&*argument(0)?)),
+            "endsWith" => RuntimeValue::Bool(s.ends_with(&*argument(0)?)),
+            "indexOf" => position(s.find(&*argument(0)?)),
+            "lastIndexOf" => position(s.rfind(&*argument(0)?)),
             "isAscii" | "is_ascii" => RuntimeValue::Bool(s.is_ascii()),
             "isNumeric" | "is_numeric" => RuntimeValue::Bool(every(char::is_numeric)),
             "isAlphabetic" | "is_alphabetic" => RuntimeValue::Bool(every(char::is_alphabetic)),
