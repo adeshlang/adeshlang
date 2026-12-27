@@ -27,7 +27,9 @@ use crate::parsing::error::{ErrorKind, LangError};
 use crate::parsing::index_once::needs_names;
 use crate::parsing::lexer::Lexer;
 use crate::parsing::parser::Parser;
-use crate::runtime::abi::int_arith::{checked_int_op, checked_step, fold_int_loop, fold_int_step};
+use crate::runtime::abi::int_arith::{
+    checked_int_op, checked_step, fold_int_loop, fold_int_step, is_exact,
+};
 use crate::types::value_optimized::BorrowHandle;
 use crate::utils::memory::OwnershipTracker;
 use crate::utils::timer::TimerManager;
@@ -932,6 +934,9 @@ fn apply_accumulated_op_preserving_type(
                 TokenKind::Percent => *x % f,
                 _ => integral_bitwise(*x, operand, op).unwrap_or(*x),
             };
+            if !is_exact(res) {
+                return None;
+            }
             Value::Number(res)
         }
         Some(Value::BigInt(b)) => {
@@ -1018,7 +1023,22 @@ fn eval_accumulator_preserving_type(
     match orig? {
         Value::F64(x) => fold(*x).map(Value::F64),
         Value::Number(x) if step.is_some_and(is_float) => fold(*x).map(Value::F64),
-        Value::Number(x) => fold(*x).map(Value::Number),
+        Value::Number(x) => {
+            // Integers above 2^53 need the exact path, also in between.
+            let n = step.map(|lit| num(lit.clone())).transpose().ok()?;
+            let largest = match (op, n) {
+                (TokenKind::Plus | TokenKind::Minus, Some(n)) => {
+                    x.abs() + n.abs() * (limit - start).max(0) as f64
+                }
+                (TokenKind::Slash | TokenKind::Percent, _) => x.abs(),
+                _ => (start..limit).try_fold(x.abs(), |acc, c| {
+                    let acc = apply_f64_accum_op(acc, n.unwrap_or(c as f64).abs(), op);
+                    is_exact(acc).then_some(acc)
+                })?,
+            };
+            let total = is_exact(largest).then(|| fold(*x)).flatten()?;
+            Some(Value::Number(total))
+        }
         Value::Str(s) if op == TokenKind::Plus => {
             let rhs = match step? {
                 Value::Str(rhs) => rhs.clone(),
@@ -11236,10 +11256,11 @@ impl Interpreter {
 
                 // TYPED FAST PATH: AssignOp arithmetic
                 let nv = if let (Value::Number(c), Value::Number(r)) = (&cur, &rv) {
+                    // Larger integers take the exact path.
                     match op {
-                        TokenKind::Plus => Value::Number(c + r),
-                        TokenKind::Minus => Value::Number(c - r),
-                        TokenKind::Star => Value::Number(c * r),
+                        TokenKind::Plus if is_exact(c + r) => Value::Number(c + r),
+                        TokenKind::Minus if is_exact(c - r) => Value::Number(c - r),
+                        TokenKind::Star if is_exact(c * r) => Value::Number(c * r),
                         TokenKind::Slash => Value::Number(c / r),
                         _ => apply_assign_op(cur, op.clone(), rv.clone())?,
                     }

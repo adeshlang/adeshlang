@@ -41,6 +41,32 @@ fn exact_number(value: &Value) -> Option<i128> {
     }
 }
 
+/// Whether every integer up to the size of `n` is exact in an `f64`.
+pub fn is_exact(n: f64) -> bool {
+    n.abs() < EXACT_IN_F64 as f64
+}
+
+/// `a op b` for two untyped integers whose result is too large to be exact as an
+/// `f64`. `None` leaves the operands to the arithmetic on floats.
+fn large_result(op: TokenKind, a: f64, b: f64) -> Option<Result<Value, String>> {
+    let rounded = match op {
+        TokenKind::Plus => a + b,
+        TokenKind::Minus => a - b,
+        TokenKind::Star => a * b,
+        _ => return None,
+    };
+    if is_exact(rounded) {
+        return None;
+    }
+    let exact = |n| exact_number(&Value::Number(n));
+    let result = apply(op, exact(a)?, exact(b)?);
+    Some(result.and_then(|n| {
+        i64::try_from(n)
+            .map(Value::I64)
+            .map_err(|_| INTEGER_OVERFLOW.into())
+    }))
+}
+
 /// `value` in the type of `like`, if it fits there.
 fn same_type(like: &Value, value: i128) -> Option<Value> {
     Some(match like {
@@ -75,7 +101,8 @@ fn apply(op: TokenKind, a: i128, b: i128) -> Result<i128, String> {
 }
 
 /// `left op right` when at least one operand has an integer type and neither
-/// is fractional. `None` leaves the operands to the other numeric paths.
+/// is fractional, or when two untyped integers have a result above 2^53.
+/// `None` leaves the operands to the other numeric paths.
 ///
 /// Division is covered only for two operands of the same type.
 pub fn checked_int_op(op: TokenKind, left: &Value, right: &Value) -> Option<Result<Value, String>> {
@@ -88,6 +115,9 @@ pub fn checked_int_op(op: TokenKind, left: &Value, right: &Value) -> Option<Resu
             | TokenKind::Percent
     ) {
         return None;
+    }
+    if let (Value::Number(a), Value::Number(b)) = (left, right) {
+        return large_result(op, *a, *b);
     }
     let same = std::mem::discriminant(left) == std::mem::discriminant(right);
     if let (Value::U128(a), Value::U128(b)) = (left, right) {
