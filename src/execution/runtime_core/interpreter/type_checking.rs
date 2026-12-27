@@ -1089,30 +1089,26 @@ pub(in crate::execution::runtime_core) fn language_integer_div(
     left: &Value,
     right: &Value,
 ) -> Option<Result<Value, String>> {
-    if !matches!(left, Value::Number(_)) && !matches!(right, Value::Number(_)) {
-        return None;
-    }
     let a = language_integer(left)?;
     let b = language_integer(right)?;
     if b == 0 {
         return Some(Err("Division by zero".to_string()));
     }
-    Some(Ok(language_integer_result(a / b)))
+    let result = a.checked_div(b).map(language_integer_result);
+    Some(result.ok_or_else(|| "Integer overflow".to_string()))
 }
 
 pub(in crate::execution::runtime_core) fn language_integer_rem(
     left: &Value,
     right: &Value,
 ) -> Option<Result<Value, String>> {
-    if !matches!(left, Value::Number(_)) && !matches!(right, Value::Number(_)) {
-        return None;
-    }
     let a = language_integer(left)?;
     let b = language_integer(right)?;
     if b == 0 {
         return Some(Err("Division by zero".to_string()));
     }
-    Some(Ok(language_integer_result(a % b)))
+    let result = a.checked_rem(b).map(language_integer_result);
+    Some(result.ok_or_else(|| "Integer overflow".to_string()))
 }
 
 /// Smart type inference: automatically infer the smallest appropriate fixed-width type

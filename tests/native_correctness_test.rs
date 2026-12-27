@@ -5754,3 +5754,69 @@ print(c.n);
         "overflow\n9223372036854775807",
     );
 }
+
+/// Arrays that never leave their function become one variable for each element.
+#[test]
+fn small_local_arrays_keep_their_meaning() {
+    assert_prints(
+        r#"
+fn first(i: i64) {
+    let a: [i64] = [1, 2, 3, i];
+    a[1] = a[0] + i; a[0] += 5;
+    print(a[0] + a[3], a[1], a.length);
+}
+first(4); first(9);
+fn floats(x: f64) {
+    let v = [1.0, x, x * 0.5];
+    v[0] = v[1] * v[2];
+    print(v[0], v[1], v[2], v.length);
+    if (x > 1.0) { let v = [2, 3]; print(v[0] * v[1]); }
+}
+floats(3.0);
+fn outside(i: i64) {
+    let a = [1, i];
+    try { print(a[2]); } catch (e) { print("caught"); }
+    print(a[-1]);
+}
+outside(2);
+fn shared(i: i64) {
+    let a = [1, i]; let b = a; b[0] = 9; print(b);
+    let c = [i, i]; let g = fn() { return c[0]; }; print(g());
+    let d = [5, i]; d[1] = "x"; print(d[1]); d[0] = 2.5; print(d[0], d);
+    let e = [1, 2]; e.push(3); print(e.length);
+    let f = [1, 2]; f = [3, 4]; f[0]++; print(f[0]);
+    let k = 1; let h = [i, 5]; print(h[k]);
+}
+shared(2);
+fn loops(i: i64) {
+    for (k in 0..3) { let a = [k, i]; a[0] += k; print(a[0], a[1]); }
+    let u: [u8] = [250, 5]; u[0] += 5; print(u[0]);
+    let t: [f64] = [1.0, 2.5]; print(t[0] / 4);
+}
+loops(2);
+class C {
+    let n = 1;
+    fn go(x: i64): i64 { let a = [x, x * 2, 7]; this.n += a[1]; return a[0] + a[2]; }
+}
+let c = new C(); print(c.go(5), c.n);
+"#,
+        "10 5 4\n15 10 4\n4.5 3.0 1.5 3\n6\ncaught\n2\n[9, 2]\n2\nx\n2.5 [2.5, \"x\"]\n3\n4\n5\n\
+         0 2\n2 2\n4 2\n255\n0.25\n12 11",
+    );
+}
+
+/// An array of variables and literals has elements that one can calculate with.
+#[test]
+fn elements_of_mixed_number_types_are_numbers() {
+    assert_prints(
+        r#"
+fn f(x: i64, k: i64) {
+    let a = [x, 7, 3];
+    print(a[0] + a[1], a[k] * a[2] - a[0], a[k] < a[0], -a[1]);
+    print(a[0] / a[2], a[0] % a[2], a[1] / a[2]);
+}
+f(10, 1);
+"#,
+        "17 11 true -7\n3 1 2",
+    );
+}

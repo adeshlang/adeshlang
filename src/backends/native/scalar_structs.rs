@@ -1,17 +1,22 @@
 //! Replaces struct variables that never leave their function by one variable
-//! for each field.
+//! for each field, and small arrays by one for each element.
 //!
 //! `let p = Point { x: 1, y: 2 }` becomes `let p.x: i64 = 1; let p.y: i64 = 2`,
 //! and every `p.x` a use of that variable. A name with a dot cannot be written
 //! in a program, so it hides nothing. The fields are then typed locals, checked
 //! and optimized like any other.
 //!
+//! An array has to be made by a literal, and every index has to be one too. The
+//! elements are named by their position.
+//!
 //! This is only done if nobody can tell: every use of the variable names one of
 //! its fields, all fields are numbers or booleans, and no closure sees it.
 //! Anything the pass does not know counts as a use of the whole variable.
 
+use crate::parsing::hir::ArrayKind;
 use crate::parsing::hir::{
-    HirClass, HirExpr, HirFunction, HirModule, HirPattern, HirStmt, HirType,
+    BinOp, HirClass, HirExpr, HirFunction, HirLiteral, HirModule, HirPattern, HirStmt, HirType,
+    UnaryOp,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -26,21 +31,34 @@ pub fn replace_local_structs(module: &HirModule) -> Option<HirModule> {
         .filter(|s| !s.fields.is_empty() && s.fields.iter().all(|(_, ty)| is_scalar(ty)))
         .map(|s| (s.name.as_str(), &s.fields))
         .collect();
-    if structs.is_empty() {
-        return None;
-    }
     let mut result: Option<HirModule> = None;
     for (i, function) in module.functions.iter().enumerate() {
         // The variables of an async function live in its frame.
         if function.is_async || !function.decorators.is_empty() {
             continue;
         }
-        if let Some(body) = replace_in(function, &structs) {
+        let params = function.params.iter().map(|(name, ty, _)| (name, ty));
+        if let Some(body) = replace_in(params, &function.body, &structs) {
             result.get_or_insert_with(|| module.clone()).functions[i].body = Arc::new(body);
+        }
+    }
+    for (i, class) in module.classes.iter().enumerate() {
+        for (j, method) in class.methods.iter().enumerate() {
+            if method.is_async {
+                continue;
+            }
+            let params = method.params.iter().map(|(name, ty)| (name, ty));
+            if let Some(body) = replace_in(params, &method.body, &structs) {
+                let class = &mut result.get_or_insert_with(|| module.clone()).classes[i];
+                class.methods[j].body = Arc::new(body);
+            }
         }
     }
     result
 }
+
+/// The most elements that an array can have to be replaced.
+const MAX_ELEMENTS: usize = 16;
 
 fn is_scalar(ty: &HirType) -> bool {
     matches!(
@@ -59,13 +77,23 @@ fn is_scalar(ty: &HirType) -> bool {
     )
 }
 
-fn replace_in(function: &HirFunction, structs: &HashMap<&str, &Fields>) -> Option<Vec<HirStmt>> {
-    let mut body = function.body.as_ref().clone();
+fn replace_in<'p>(
+    params: impl Iterator<Item = (&'p String, &'p Option<HirType>)>,
+    body: &[HirStmt],
+    structs: &HashMap<&str, &Fields>,
+) -> Option<Vec<HirStmt>> {
+    let mut body = body.to_vec();
     let mut search = Search {
         structs,
         found: HashMap::new(),
-        rejected: function.params.iter().map(|(p, ..)| p.clone()).collect(),
+        rejected: HashSet::new(),
+        numbers: HashMap::new(),
     };
+    for (name, ty) in params {
+        search.declare(name);
+        search.note(name, ty.as_ref().filter(|_| !name.starts_with("...")));
+    }
+    body.iter_mut().for_each(|stmt| search.note_numbers(stmt));
     body.iter_mut().for_each(|stmt| search.stmt(stmt));
     let Search {
         found, rejected, ..
@@ -94,11 +122,103 @@ struct Search<'a> {
     structs: &'a HashMap<&'a str, &'a Fields>,
     found: HashMap<String, Fields>,
     rejected: HashSet<String>,
+    /// The variables that can only hold numbers of one type.
+    numbers: HashMap<String, Option<HirType>>,
 }
 
 impl Search<'_> {
     fn declare(&mut self, name: &str) {
         self.rejected.insert(name.to_string());
+    }
+
+    /// There is a variable `name` of type `ty`. A second one of the name must
+    /// have the same type.
+    fn note(&mut self, name: &str, ty: Option<&HirType>) {
+        let ty = match ty {
+            Some(HirType::Int | HirType::I64) => Some(HirType::Int),
+            Some(HirType::Float | HirType::F64) => Some(HirType::F64),
+            _ => None,
+        };
+        let noted = self.numbers.entry(name.to_string()).or_insert(ty.clone());
+        if *noted != ty {
+            *noted = None;
+        }
+    }
+
+    fn note_numbers(&mut self, stmt: &mut HirStmt) {
+        match stmt {
+            HirStmt::Let { name, ty, .. } => self.note(name, ty.as_ref()),
+            HirStmt::ForIn {
+                var,
+                iter: HirExpr::Range(from, to, _),
+                ..
+            } if self.number(from) == Some(HirType::Int)
+                && self.number(to) == Some(HirType::Int) =>
+            {
+                self.note(var, Some(&HirType::Int));
+            }
+            // Any other variable counts as unknown.
+            _ => declared_names(stmt)
+                .iter()
+                .for_each(|name| self.note(name, None)),
+        }
+        each_part(stmt, &mut |part| match part {
+            Part::Stmt(stmt) => self.note_numbers(stmt),
+            Part::Expr(expr) => self.note_patterns(expr),
+        });
+    }
+
+    fn note_patterns(&mut self, expr: &mut HirExpr) {
+        if let HirExpr::Match(_, arms) = expr {
+            let mut names = Vec::new();
+            arms.iter().for_each(|(p, _)| pattern_names(p, &mut names));
+            names.iter().for_each(|name| self.note(name, None));
+        }
+        each_operand(expr, &mut |operand| self.note_patterns(operand));
+    }
+
+    /// The type of a number, if it is certain without knowing the program.
+    fn number(&self, expr: &HirExpr) -> Option<HirType> {
+        match expr {
+            HirExpr::Literal(HirLiteral::Float(_) | HirLiteral::F64(_)) => Some(HirType::F64),
+            // Larger ones are big integers.
+            HirExpr::Literal(HirLiteral::Int(n)) if n.unsigned_abs() < 1 << 53 => {
+                Some(HirType::Int)
+            }
+            HirExpr::LoadVar(name) => self.numbers.get(name).cloned().flatten(),
+            HirExpr::UnaryOp(UnaryOp::Neg, a) => self.number(a),
+            HirExpr::BinaryOp(a, BinOp::Add | BinOp::Sub | BinOp::Mul, b) => {
+                match (self.number(a)?, self.number(b)?) {
+                    (HirType::Int, HirType::Int) => Some(HirType::Int),
+                    _ => Some(HirType::F64),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The elements of an array of type `ty` made from `items`.
+    fn elements(&self, ty: Option<&HirType>, items: &[HirExpr]) -> Option<Fields> {
+        if items.is_empty() || items.len() > MAX_ELEMENTS {
+            return None;
+        }
+        let element = match ty {
+            Some(HirType::Array(element, ArrayKind::Dynamic)) => match &**element {
+                HirType::Int | HirType::I64 | HirType::Float | HirType::F64 => (**element).clone(),
+                _ => return None,
+            },
+            Some(_) => return None,
+            None => self.number(&items[0])?,
+        };
+        let fits = |item: &HirExpr| match (self.number(item), &element) {
+            (Some(HirType::Int), HirType::Int | HirType::I64) => true,
+            (Some(HirType::F64), HirType::Float | HirType::F64) => true,
+            _ => false,
+        };
+        items.iter().all(fits).then(|| {
+            let names = (0..items.len()).map(|at| at.to_string());
+            names.map(|name| (name, element.clone())).collect()
+        })
     }
 
     fn stmt(&mut self, stmt: &mut HirStmt) {
@@ -132,6 +252,21 @@ impl Search<'_> {
             }
             return;
         }
+        if let HirStmt::Let {
+            name,
+            ty,
+            init: Some(HirExpr::ArrayLiteral(items)),
+            is_borrowed: None | Some(false),
+            is_atomic: false,
+            ..
+        } = stmt
+            && !self.found.contains_key(name)
+            && let Some(elements) = self.elements(ty.as_ref(), items)
+        {
+            items.iter_mut().for_each(|item| self.expr(item));
+            self.found.insert(name.clone(), elements);
+            return;
+        }
         for name in declared_names(stmt) {
             self.declare(&name);
         }
@@ -145,6 +280,11 @@ impl Search<'_> {
         if let HirStmt::Assign { target, value, .. } = stmt
             && self.is_field(target)
         {
+            if !self.fits(target, value) {
+                let mut names = HashSet::new();
+                mentioned_in(target, &mut names);
+                self.rejected.extend(names);
+            }
             self.expr(value);
             return;
         }
@@ -163,20 +303,55 @@ impl Search<'_> {
 
     /// Whether `expr` is a field of a variable. The type checker has already
     /// refused fields that do not exist, but it does not hurt to look.
-    fn is_field(&mut self, expr: &HirExpr) -> bool {
-        let HirExpr::MemberAccess(object, field) = expr else {
-            return false;
-        };
-        let HirExpr::LoadVar(name) = &**object else {
-            return false;
-        };
+    fn is_field(&self, expr: &HirExpr) -> bool {
+        self.found_field(expr).is_some()
+    }
+
+    fn found_field(&self, expr: &HirExpr) -> Option<&HirType> {
+        let (name, field) = named_field(expr)?;
+        let fields = self.found.get(name)?;
+        let found = fields.iter().find(|(f, _)| *f == field);
+        found.map(|(_, ty)| ty)
+    }
+
+    /// Whether `value` can be stored in `target` without a change to it that
+    /// the array would not make. The fields of a struct are checked.
+    fn fits(&self, target: &HirExpr, value: &HirExpr) -> bool {
+        let is_element = matches!(target, HirExpr::Index(..));
+        let ty = self.found_field(target);
+        !is_element
+            || match self.element_or_number(value) {
+                Some(HirType::Int) => matches!(ty, Some(HirType::Int | HirType::I64)),
+                Some(_) => matches!(ty, Some(HirType::Float | HirType::F64)),
+                None => false,
+            }
+    }
+
+    /// [`Self::number`] that knows the arrays, whose elements keep their type.
+    fn element_or_number(&self, expr: &HirExpr) -> Option<HirType> {
+        match expr {
+            HirExpr::Index(..) => match self.found_field(expr)? {
+                HirType::Int | HirType::I64 => Some(HirType::Int),
+                _ => Some(HirType::F64),
+            },
+            HirExpr::BinaryOp(a, BinOp::Add | BinOp::Sub | BinOp::Mul, b) => {
+                match (self.element_or_number(a)?, self.element_or_number(b)?) {
+                    (HirType::Int, HirType::Int) => Some(HirType::Int),
+                    _ => Some(HirType::F64),
+                }
+            }
+            _ => self.number(expr),
+        }
+    }
+
+    fn is_array(&self, name: &str) -> bool {
         self.found
             .get(name)
-            .is_some_and(|fields| fields.iter().any(|(f, _)| f == field))
+            .is_some_and(|fields| fields[0].0 == "0")
     }
 
     fn expr(&mut self, expr: &mut HirExpr) {
-        if self.is_field(expr) {
+        if self.is_field(expr) || array_of_length(expr).is_some_and(|a| self.is_array(a)) {
             return;
         }
         match expr {
@@ -247,6 +422,27 @@ impl Replace<'_> {
             }
             return;
         }
+        if let HirStmt::Let {
+            name,
+            init: Some(HirExpr::ArrayLiteral(items)),
+            is_const,
+            ..
+        } = &mut stmt
+            && let Some(elements) = self.found.get(name)
+        {
+            for ((at, ty), mut value) in elements.iter().zip(std::mem::take(items)) {
+                self.expr(&mut value);
+                out.push(HirStmt::Let {
+                    name: variable(name, at),
+                    ty: Some(ty.clone()),
+                    init: Some(value),
+                    is_const: *is_const,
+                    is_borrowed: None,
+                    is_atomic: false,
+                });
+            }
+            return;
+        }
         if let HirStmt::Block(stmts) = stmt {
             let mut inner = Vec::with_capacity(stmts.len());
             stmts.into_iter().for_each(|s| self.stmt(s, &mut inner));
@@ -282,17 +478,48 @@ impl Replace<'_> {
     }
 
     fn expr(&self, expr: &mut HirExpr) {
-        let found = |object: &HirExpr| match object {
-            HirExpr::LoadVar(name) if self.found.contains_key(name) => Some(name.clone()),
-            _ => None,
-        };
-        if let HirExpr::MemberAccess(object, field) = expr
-            && let Some(name) = found(object)
+        if let Some(elements) = array_of_length(expr).and_then(|name| self.found.get(name))
+            && elements[0].0 == "0"
         {
-            *expr = HirExpr::LoadVar(variable(&name, field));
+            *expr = HirExpr::Literal(HirLiteral::Int(elements.len() as i64));
+            return;
+        }
+        if let Some((name, field)) = named_field(expr)
+            && self.found.contains_key(name)
+        {
+            *expr = HirExpr::LoadVar(variable(name, &field));
             return;
         }
         each_operand(expr, &mut |operand| self.expr(operand));
+    }
+}
+
+/// The variable and the field of `variable.field` or `variable[0]`.
+fn named_field(expr: &HirExpr) -> Option<(&str, String)> {
+    let (object, field) = match expr {
+        HirExpr::MemberAccess(object, field) => (object, field.clone()),
+        HirExpr::Index(object, index) => match &**index {
+            HirExpr::Literal(HirLiteral::Int(at)) if *at >= 0 => (object, at.to_string()),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match &**object {
+        HirExpr::LoadVar(name) => Some((name, field)),
+        _ => None,
+    }
+}
+
+/// The variable in `variable.length`.
+fn array_of_length(expr: &HirExpr) -> Option<&str> {
+    match expr {
+        HirExpr::MemberAccess(object, field) if matches!(field.as_str(), "length" | "len") => {
+            match &**object {
+                HirExpr::LoadVar(name) => Some(name),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

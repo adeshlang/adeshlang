@@ -210,6 +210,20 @@ fn check_field_store(object: &Ty, field: &str, value: &Expr, found: &Ty) -> Resu
     }
 }
 
+/// The type of arithmetic with a value that is a number of one of several types.
+fn one_number(ty: Ty) -> Ty {
+    match &ty {
+        Ty::Union(choices) if choices.iter().all(is_numeric) => {
+            let mut choices = choices.iter().cloned();
+            let first = choices.next();
+            first
+                .and_then(|first| choices.try_fold(first, |a, b| numeric_result_type(&a, &b)))
+                .unwrap_or(ty)
+        }
+        _ => ty,
+    }
+}
+
 pub(crate) fn infer_expr_type(
     e: &Expr,
     env: &mut Vec<FastMap<String, Ty>>,
@@ -515,6 +529,9 @@ pub(crate) fn infer_expr_type(
                 generic_aliases,
                 type_params,
             )?;
+            // An element of `[x, 1]` has the type of `x` or of the literal.
+            let lt = one_number(lt);
+            let rt = one_number(rt);
             let l_base = match &lt {
                 Ty::Nullable(inner) => &**inner,
                 other => other,
