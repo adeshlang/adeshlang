@@ -1188,6 +1188,14 @@ impl StandardHostSymbolResolver {
                 crate::backends::aot::runtime_bridge::aot_thread_spawn as *const u8,
             );
             symbols.insert(
+                "adesh_rt_stack_bounds".to_string(),
+                adesh_runtime::stack::adesh_rt_stack_bounds.as_ptr() as *const u8,
+            );
+            symbols.insert(
+                "adesh_rt_stack_is_low".to_string(),
+                adesh_runtime::stack::adesh_rt_stack_is_low as *const u8,
+            );
+            symbols.insert(
                 "adesh_thread_join".to_string(),
                 adesh_runtime::adesh_thread_join as *const u8,
             );

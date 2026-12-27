@@ -21,8 +21,8 @@ use crate::calling_convention::{
 use crate::error::CodegenError;
 use crate::fast_hash::HashMap;
 use crate::machine_ir::{
-    ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
-    NativeModule, PhysicalRegister, RegisterClass,
+    COMPARE_STACK_LIMIT, ConditionCode, MachineFunction, MachineInstruction, MachineOperand,
+    MachineRegister, NativeModule, PhysicalRegister, RegisterClass,
 };
 use crate::opt::pgo::{PgoConfig, PgoEngine, PgoMode, ProfileData};
 use crate::opt::{OptLevel, OptimizationPipeline};
@@ -3739,6 +3739,17 @@ impl FunctionEncoding {
                         .with_function(func_name)
                         .with_instruction("Custom"));
                     }
+                } else if name == COMPARE_STACK_LIMIT
+                    && let [MachineOperand::Symbol(limit)] = operands.as_slice()
+                {
+                    self.enc.cmp_rsp_rip_rel(0);
+                    self.relocations.push(AdobRelocation::new(
+                        (self.enc.len() - 4) as u64,
+                        0,
+                        limit.clone(),
+                        RelocationKind::PcRelative32,
+                        -4,
+                    ));
                 } else if name == "tail_jmp" && operands.len() == 1 {
                     let MachineOperand::Symbol(symbol) = &operands[0] else {
                         return Err(CodegenError::new(

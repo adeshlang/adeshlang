@@ -6,6 +6,7 @@
 //! rich pretty-printing options, and branch/call relocation generation.
 
 use crate::backends::common::instance_readers::{self, Readers};
+use crate::backends::common::stack_checks::CHECK_STACK;
 use crate::parsing::hir::{
     BinOp, HirExpr, HirFunction, HirLiteral, HirModule, HirPattern, HirStmt, HirType, UnaryOp,
 };
@@ -17509,6 +17510,12 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                     // Runtime introspection used by the Phase 19 leak suite
                     // and by programs that need to assert scope safety.
+                    if let (CHECK_STACK, [HirExpr::Literal(HirLiteral::String(name))]) =
+                        (fn_name.as_str(), args.as_slice())
+                    {
+                        self.emit_stack_check(name);
+                        return self.emit_imm_vreg(0);
+                    }
                     if fn_name == "__live_handles" {
                         if !args.is_empty() {
                             self.unsupported(format!(

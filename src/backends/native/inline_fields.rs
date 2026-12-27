@@ -11,6 +11,7 @@
 //! position for the next time.
 
 use super::*;
+use crate::backends::common::stack_checks::overflow_message;
 use adesh_runtime::immediate::NULL_WORD;
 use adesh_runtime::instance_slots::layout;
 use adesh_runtime::words::kind;
@@ -96,6 +97,66 @@ impl<'a> FunctionLoweringContext<'a> {
         });
         let next = self.fresh_label("slot");
         self.enter(&next);
+    }
+
+    /// Throw if too little of the stack is left for a function that can call
+    /// itself; see `adesh_runtime::stack`.
+    pub(super) fn emit_stack_check(&mut self, function: &str) {
+        let can_check = self.target.architecture == Architecture::X86_64
+            && self.target.operating_system == OperatingSystem::Linux
+            || self.uses_jit_values();
+        if !can_check {
+            return;
+        }
+        let (slow, done) = (
+            self.fresh_label("stack_ask"),
+            self.fresh_label("stack_done"),
+        );
+        if self.uses_jit_values() {
+            self.leave_outside_of_stack_bounds(&slow);
+        } else {
+            let limit = "adesh_rt_stack_limit".to_string();
+            if !self.module.imports.contains(&limit) {
+                self.module.imports.push(limit.clone());
+            }
+            self.emit(MachineInstruction::Custom {
+                name: adesh_codegen::machine_ir::COMPARE_STACK_LIMIT.to_string(),
+                operands: vec![MachineOperand::Symbol(limit)],
+            });
+            self.emit(MachineInstruction::BranchCc {
+                cc: ConditionCode::Below,
+                target: slow.clone(),
+            });
+        }
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        let first = self.start_slow(&slow);
+        let is_low = self.call_for_word("adesh_rt_stack_is_low", &[]);
+        self.emit(MachineInstruction::Compare {
+            lhs: reg(is_low),
+            rhs: MachineOperand::Immediate(0),
+        });
+        self.emit_error_branch(ConditionCode::NotEqual, &overflow_message(function));
+        self.finish_slow(first, &done);
+    }
+
+    /// Program threads of a JIT can have their stacks anywhere.
+    fn leave_outside_of_stack_bounds(&mut self, slow: &str) {
+        let here = self.func.alloc_vreg();
+        let frame = MachineRegister::Physical(self.frame_pointer_reg());
+        self.emit(MachineInstruction::Move {
+            dst: reg(here),
+            src: MachineOperand::Register(frame),
+        });
+        let bounds = self.runtime_address("adesh_rt_stack_bounds");
+        let low = self.load(at(bounds, 0), 8);
+        self.emit(MachineInstruction::Sub {
+            dst: reg(here),
+            src: reg(low),
+        });
+        let size = self.load(at(bounds, 8), 8);
+        self.leave_if(reg(here), ConditionCode::AboveOrEqual, reg(size), slow);
     }
 
     /// Release a value of any type. Most are words that own nothing.

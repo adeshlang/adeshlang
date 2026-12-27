@@ -325,6 +325,14 @@ impl X86_64Encoder {
         self.emit_mem_operand(dst, base, offset, index);
     }
 
+    /// CMP rsp, qword ptr [RIP + disp32] (REX.W + 3B /r, mod=00 rm=101).
+    pub fn cmp_rsp_rip_rel(&mut self, disp32: i32) {
+        self.emit_u8(0x48); // REX.W
+        self.emit_u8(0x3B);
+        self.emit_modrm(0b00, 4, 5); // reg=4 is RSP, rm=5 RIP-relative
+        self.emit_i32(disp32);
+    }
+
     /// INC qword ptr [RIP + disp32] (REX.W + FF /0, mod=00 rm=101 RIP-relative).
     /// Writes EFLAGS (all except CF) — callers must treat it as
     /// flags-clobbering.
@@ -1820,6 +1828,13 @@ mod tests {
     /// displacement must not use mod=00 - that encoding means "no base
     /// register, disp32 follows" and would consume the next instruction's
     /// bytes. It must use mod=01 with a zero disp8 instead.
+    #[test]
+    fn compares_the_stack_pointer_with_memory() {
+        let mut enc = X86_64Encoder::new();
+        enc.cmp_rsp_rip_rel(0x11223344);
+        assert_eq!(enc.buffer, [0x48, 0x3B, 0x25, 0x44, 0x33, 0x22, 0x11]);
+    }
+
     #[test]
     fn test_sib_base_r13_zero_displacement_emits_disp8() {
         let mut enc = X86_64Encoder::new();

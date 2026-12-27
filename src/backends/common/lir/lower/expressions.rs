@@ -4,12 +4,13 @@
 //! including literals, operators, function calls, and complex expressions.
 
 use super::super::{CheckedOp, LirFunction, LirInst, LirModule, LirType, ValueId};
-use super::checked_int::{check_store, emit_checked, emit_int_binary, spread_bigint};
+use super::checked_int::{check_store, emit_checked, emit_int_binary, raise_if, spread_bigint};
 use super::core::{LowerCtx, has_return, is_builtin, is_namespace, next_lambda_name};
 use super::functions::{collect_free_vars, insert_exception_check};
 use super::statements::lower_stmt;
 use super::types::{elem_size_from_hir_type, hir_type_to_lir, is_untyped, join_types};
 use crate::backends::common::instance_readers::{self, Method};
+use crate::backends::common::stack_checks::{CHECK_STACK, overflow_message};
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirPattern, HirStmt, HirType, UnaryOp};
 use crate::parsing::hir_lower::clean_type_name;
 use std::collections::HashSet;
@@ -1676,6 +1677,19 @@ fn lower_expr_parts(
                 let arg_vals = arg_vals?;
 
                 // Special handling for memory operations: alloc(size), free(ptr)
+                if let (CHECK_STACK, [HirExpr::Literal(HirLiteral::String(function))]) =
+                    (name.as_str(), args.as_slice())
+                {
+                    let is_low = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(is_low, CHECK_STACK.to_string(), vec![]),
+                    );
+                    raise_if(lir, func, ctx, is_low, overflow_message(function))?;
+                    func.push_to_block(ctx.current_block, LirInst::ConstNull(result));
+                    return Ok(result);
+                }
+
                 if name == "alloc" || name == "__alloc" {
                     // Check unsafe context
                     if !ctx.in_unsafe_context {

@@ -1,5 +1,8 @@
 //! The stack of the threads that run code of the program.
 
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 /// The stack size for a thread that runs code of the program. The default of
 /// the standard library, 2 MiB, is a small part of what the main thread has, so
 /// that a function which works there could overflow the stack of a worker. Only
@@ -71,6 +74,77 @@ pub fn remaining() -> Option<usize> {
     let lowest = LOWEST.try_with(|lowest| *lowest).ok()??;
     here.checked_sub(lowest)
 }
+
+/// The stack that must be left for a call of a function that can call itself:
+/// enough for everything between two checks, and to handle the error.
+const RESERVE: usize = 512 * 1024;
+
+/// The lowest address where compiled code may start another call, and how far
+/// above it the stack of the main thread of the program goes. Compiled code
+/// reads this symbol: outside of the range it asks [`adesh_rt_stack_is_low`].
+/// Both are zero until the first question.
+#[allow(non_upper_case_globals)]
+#[unsafe(no_mangle)]
+pub static adesh_rt_stack_bounds: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
+/// The lower end of [`adesh_rt_stack_bounds`] for executables: there the stack
+/// of the main thread is above all others, so that one comparison is enough.
+/// Below this address, code asks.
+#[allow(non_upper_case_globals)]
+#[unsafe(no_mangle)]
+pub static adesh_rt_stack_limit: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// Whether too little of the stack of this thread is left for another call.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_rt_stack_is_low() -> u64 {
+    let Some(free) = remaining() else {
+        return 0;
+    };
+    if free < RESERVE {
+        return 1;
+    }
+    publish_bounds(free);
+    0
+}
+
+/// Let compiled code check the stack of this thread by itself, unless it
+/// already does so for another one. Other threads ask each time.
+fn publish_bounds(free: usize) {
+    /// Takes the bounds back: the stack may become one of another thread.
+    struct Bounds;
+    impl Drop for Bounds {
+        fn drop(&mut self) {
+            adesh_rt_stack_limit.store(usize::MAX, Ordering::SeqCst);
+            // First the size: a range without one contains nothing.
+            adesh_rt_stack_bounds[1].store(0, Ordering::SeqCst);
+            adesh_rt_stack_bounds[0].store(0, Ordering::SeqCst);
+            IS_TAKEN.store(false, Ordering::SeqCst);
+        }
+    }
+    static IS_TAKEN: AtomicBool = AtomicBool::new(false);
+    thread_local! {
+        static BOUNDS: Cell<Option<Bounds>> = const { Cell::new(None) };
+    }
+    if IS_TAKEN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let here = 0u8;
+    let here = std::hint::black_box(&raw const here) as usize;
+    // The callers are above this frame, and most of the stack is below it.
+    // What is further up asks, which costs a call and is right too.
+    let low = here - free + RESERVE;
+    if BOUNDS.try_with(|bounds| bounds.set(Some(Bounds))).is_err() {
+        IS_TAKEN.store(false, Ordering::SeqCst);
+        return;
+    }
+    adesh_rt_stack_bounds[0].store(low, Ordering::SeqCst);
+    adesh_rt_stack_bounds[1].store(here + CALLERS - low, Ordering::SeqCst);
+    adesh_rt_stack_limit.store(low, Ordering::SeqCst);
+}
+
+/// How far above the first question the frames of the program may start. Other
+/// threads have their stacks much further away than this.
+const CALLERS: usize = 64 * 1024;
 
 #[cfg(test)]
 mod tests {

@@ -55,6 +55,7 @@ fn string_sources(f: &LirFunction) -> Option<Vec<usize>> {
 }
 
 use crate::backends::common::lir::{BlockId, CheckedOp, LirFunction, LirInst, LirModule, ValueId};
+use crate::backends::common::stack_checks::CHECK_STACK;
 
 /// The function with the code outside of all functions.
 const TOP_LEVEL: &str = "__top_level_wrapper";
@@ -3174,6 +3175,33 @@ impl NativeJitCompiler {
                         let zero = builder.ins().iconst(types::I64, 0);
                         value_map.insert(*dst, zero);
                         value_types.insert(*dst, AotValueType::Int);
+                    }
+                    CHECK_STACK => {
+                        // See `adesh_runtime::stack`.
+                        let bounds = adesh_runtime::stack::adesh_rt_stack_bounds.as_ptr();
+                        let bounds = builder.ins().iconst(types::I64, bounds as i64);
+                        let flags = MemFlags::trusted();
+                        let low = builder.ins().load(types::I64, flags, bounds, 0);
+                        let size = builder.ins().load(types::I64, flags, bounds, 8);
+                        let here = builder.ins().get_stack_pointer(types::I64);
+                        let above = builder.ins().isub(here, low);
+                        let is_inside = builder.ins().icmp(IntCC::UnsignedLessThan, above, size);
+                        let (ask, done) = (builder.create_block(), builder.create_block());
+                        builder.set_cold_block(ask);
+                        builder.append_block_param(done, types::I64);
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        builder
+                            .ins()
+                            .brif(is_inside, done, &[zero.into()], ask, &[]);
+                        builder.switch_to_block(ask);
+                        builder.seal_block(ask);
+                        let answer =
+                            Self::call_runtime_fn_0(builder, module, "adesh_rt_stack_is_low")?;
+                        builder.ins().jump(done, &[answer.into()]);
+                        builder.switch_to_block(done);
+                        builder.seal_block(done);
+                        value_map.insert(*dst, builder.block_params(done)[0]);
+                        value_types.insert(*dst, AotValueType::I64);
                     }
                     "__has_exception" => {
                         let result = Self::call_runtime_fn_0(builder, module, "jit_has_exception")?;

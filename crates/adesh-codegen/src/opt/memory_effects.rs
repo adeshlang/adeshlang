@@ -114,6 +114,7 @@ impl MemoryEffect {
 
             // Calls and opaque instructions may do anything; resolving a TLS
             // address may call into the loader.
+            inst if inst.compares_stack_limit() => Self::from_accesses(false, false),
             I::Call { .. } | I::Custom { .. } | I::TlsAddress { .. } => MemoryEffect::Unknown,
         }
     }

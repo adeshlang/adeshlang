@@ -30,7 +30,7 @@ GATE = {
     "nbody": (20000, 15.40, 1.8),
     "string_scan": (20000, 1.26, 1.5),
     "struct_update": (2000000, 20.44, 1.4),
-    "calls": (32, 74.62, 1.5),
+    "calls": (32, 78.26, 1.5),
     "binary_trees": (14, 41.31, 1.7),
 }
 # How far above its count a program may be: a warning, and a failure.

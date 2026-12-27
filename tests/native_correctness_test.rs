@@ -6461,3 +6461,54 @@ fn a_caught_instance_can_be_kept() {
         assert_prints(&format!("{class} fn g() {{ {body} }} g();"), "5");
     }
 }
+
+/// Executables on Linux x86-64 and both JITs; other targets end the process.
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn endless_recursion_can_be_caught() {
+    let functions = [
+        // One function, twice: the stack is free again after the first error.
+        (
+            r#"fn f(n: int): int { return f(n + 1) + 1; }
+            fn g() { try { print(f(0)); } catch (e) { print(e); } } g(); g();"#,
+            "stack overflow: too many nested calls in f\n\
+             stack overflow: too many nested calls in f",
+        ),
+        // Two functions, without declared types.
+        (
+            r#"fn a(n) { return b(n) + 1; } fn b(n) { return a(n) + 1; }
+            try { print(a(0)); } catch (e) { print("caught"); }"#,
+            "caught",
+        ),
+        (
+            r#"class C { x; constructor() { this.x = new C(); } }
+            class M { fn m(n: int): int { return this.m(n + 1) + 1; } }
+            try { let c = new C(); } catch (e) { print("constructor"); }
+            let m = new M(); try { print(m.m(0)); } catch (e) { print(e); }"#,
+            "constructor\nstack overflow: too many nested calls in m",
+        ),
+        // Through a function that is passed as a value.
+        (
+            r#"fn call(h, n) { return h(n) + 1; } fn f(n) { return call(f, n + 1) + 1; }
+            try { print(f(0)); } catch (e) { print("caught"); }"#,
+            "caught",
+        ),
+        // Through a built-in function that calls a closure.
+        (
+            r#"fn f(a) { return a.map(fn(x) { return f(a)[0]; }); }
+            try { print(f([1])); } catch (e) { print("caught"); }"#,
+            "caught",
+        ),
+        // A recursion that ends is no error.
+        (
+            "fn f(n: int): int { if (n == 0) { return 0; } return f(n - 1) + 1; } print(f(200));",
+            "200",
+        ),
+    ];
+    for (source, expected) in functions {
+        assert_prints(
+            &format!("{source} print(\"after\");"),
+            &format!("{expected}\nafter"),
+        );
+    }
+}

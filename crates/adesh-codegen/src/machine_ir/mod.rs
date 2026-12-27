@@ -386,6 +386,10 @@ impl std::fmt::Display for MoveOperation {
     }
 }
 
+/// The name of the custom instruction `cmp stack pointer, [symbol]`, with the
+/// symbol as its operand.
+pub const COMPARE_STACK_LIMIT: &str = "cmp_stack_limit";
+
 /// Generic target-neutral machine instruction.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MachineInstruction {
@@ -968,8 +972,18 @@ impl MachineInstruction {
             .collect()
     }
 
+    /// Whether this compares the stack pointer with the variable of the runtime
+    /// that says how far the stack may go. It writes the flags, touches no
+    /// register, and reads no memory of the program.
+    pub fn compares_stack_limit(&self) -> bool {
+        matches!(self, MachineInstruction::Custom { name, .. } if name == COMPARE_STACK_LIMIT)
+    }
+
     /// Whether this instruction consumes the condition flags.
     pub fn reads_flags(&self) -> bool {
+        if self.compares_stack_limit() {
+            return false;
+        }
         matches!(
             self,
             MachineInstruction::AddWithCarry { .. }
@@ -988,6 +1002,9 @@ impl MachineInstruction {
     /// Conservative: an instruction that only *sometimes* writes flags (a
     /// shift by a register, an unsigned int-to-float conversion) returns false.
     pub fn overwrites_flags(&self) -> bool {
+        if self.compares_stack_limit() {
+            return true;
+        }
         match self {
             MachineInstruction::Compare { .. }
             | MachineInstruction::CompareWithBorrow { .. }

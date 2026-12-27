@@ -22,6 +22,7 @@ pub mod instance_readers;
 pub mod leak;
 pub mod lir;
 pub mod ml;
+pub mod stack_checks;
 pub mod vir_adapter;
 pub mod vir_lir_bridge;
 

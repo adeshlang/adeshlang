@@ -125,7 +125,7 @@ fn result_type(ctx: &LowerCtx, l: (&HirExpr, ValueId), r: (&HirExpr, ValueId)) -
 }
 
 /// Raise `message` when `failed` is true.
-fn raise_if(
+pub(super) fn raise_if(
     lir: &mut LirModule,
     func: &mut LirFunction,
     ctx: &mut LowerCtx,

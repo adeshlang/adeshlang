@@ -534,7 +534,7 @@ fn field_store(expr: &mut HirExpr) -> Option<(HirExpr, &mut HirExpr)> {
     }
 }
 
-pub(super) enum Part<'a> {
+pub(crate) enum Part<'a> {
     Stmt(&'a mut HirStmt),
     Expr(&'a mut HirExpr),
 }
@@ -594,7 +594,7 @@ pub(crate) fn pattern_names(pattern: &HirPattern, names: &mut Vec<String>) {
 }
 
 /// The direct parts of a statement that is not [`is_opaque`].
-pub(super) fn each_part(stmt: &mut HirStmt, visit: &mut dyn FnMut(Part)) {
+pub(crate) fn each_part(stmt: &mut HirStmt, visit: &mut dyn FnMut(Part)) {
     match stmt {
         HirStmt::Let { init, .. } | HirStmt::LetTuple { init, .. } => {
             if let Some(init) = init {
@@ -910,7 +910,7 @@ fn rename_everywhere(stmt: &mut HirStmt, names: &[String], id: &str) {
 }
 
 /// The direct operands of an expression. The body of a lambda is not one.
-pub(super) fn each_operand(expr: &mut HirExpr, visit: &mut dyn FnMut(&mut HirExpr)) {
+pub(crate) fn each_operand(expr: &mut HirExpr, visit: &mut dyn FnMut(&mut HirExpr)) {
     match expr {
         HirExpr::Literal(_)
         | HirExpr::LoadVar(_)

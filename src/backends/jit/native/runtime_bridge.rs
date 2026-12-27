@@ -6468,6 +6468,10 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
             jit_abort_class_if_exception as *const u8,
         ),
         ("jit_release_handle", jit_release_handle as *const u8),
+        (
+            "adesh_rt_stack_is_low",
+            adesh_runtime::stack::adesh_rt_stack_is_low as *const u8,
+        ),
         ("jit_retain_instance", jit_retain_instance as *const u8),
         ("jit_release_instance", jit_release_instance as *const u8),
         ("jit_struct_copy", jit_struct_copy as *const u8),

@@ -249,6 +249,7 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
     super::missing_arguments::complete(&mut module);
     super::user_functions::rename(&mut module);
     super::copied_assignments::mark(&mut module);
+    crate::backends::common::stack_checks::insert(&mut module);
 
     Ok(module)
 }

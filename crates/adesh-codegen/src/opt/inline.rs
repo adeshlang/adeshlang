@@ -13,8 +13,8 @@
 
 use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
-    MachineBlock, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
-    MoveLocation, NativeModule, PhysicalRegister, RegisterClass, VirtualRegister,
+    ConditionCode, MachineBlock, MachineFunction, MachineInstruction, MachineOperand,
+    MachineRegister, MoveLocation, NativeModule, PhysicalRegister, RegisterClass, VirtualRegister,
 };
 use crate::opt::lto::operands_mut;
 
@@ -175,6 +175,8 @@ impl Candidate {
                             return None;
                         }
                     }
+                    // The copy checks the stack of the caller, which is as good.
+                    inst if inst.compares_stack_limit() => {}
                     Inst::Custom { name, .. } if !matches!(name.as_str(), "fabs" | "fsqrt") => {
                         return None;
                     }
@@ -275,13 +277,39 @@ fn virtual_reg(reg: VirtualRegister) -> Op {
     Op::Register(MachineRegister::Virtual(reg))
 }
 
+/// Take out each comparison with the stack limit and the branch that uses it.
+fn remove_stack_checks(insts: &mut Vec<Inst>) {
+    while let Some(at) = insts.iter().position(Inst::compares_stack_limit) {
+        let is_branch = |inst: &Inst| {
+            matches!(
+                inst,
+                Inst::BranchCc {
+                    cc: ConditionCode::Below,
+                    ..
+                }
+            )
+        };
+        let rest = &insts[at + 1..];
+        // Any other use of the flags: leave everything as it is.
+        if !rest.first().is_some_and(is_branch) || flags_are_read(&rest[1..]) {
+            return;
+        }
+        insts.drain(at..at + 2);
+    }
+}
+
 /// Replace the calls in `func` to itself, once. Of two calls in a row, the
 /// second then often ends at once, without a call. Returns how many.
 pub fn inline_recursion(func: &mut MachineFunction, frame_pointer: PhysicalRegister) -> usize {
     let itself = Candidate::with_recursion(func, MAX_RECURSIVE, frame_pointer);
-    let Some(itself) = itself.filter(|itself| itself.calls_itself) else {
+    let Some(mut itself) = itself.filter(|itself| itself.calls_itself) else {
         return 0;
     };
+    // The check of the stack comes before each call of the function to itself:
+    // where the copy goes, the stack was checked for this very frame.
+    for block in &mut itself.func.blocks {
+        remove_stack_checks(&mut block.instructions);
+    }
     let name = func.name.clone();
     let candidates = std::iter::once((name, itself)).collect();
     inline(func, &candidates, frame_pointer, true)
@@ -718,7 +746,7 @@ fn give_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine_ir::{ConditionCode, MoveOperation};
+    use crate::machine_ir::{COMPARE_STACK_LIMIT, MoveOperation};
 
     const FRAME: PhysicalRegister = PhysicalRegister(5);
 
@@ -910,6 +938,33 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn the_copy_of_a_function_in_itself_does_not_check_the_stack() {
+        let mut func = choose();
+        let target = func.blocks[1].label.clone();
+        let check = [
+            Inst::Custom {
+                name: COMPARE_STACK_LIMIT.to_string(),
+                operands: vec![Op::Symbol("limit".to_string())],
+            },
+            Inst::BranchCc {
+                cc: ConditionCode::Below,
+                target,
+            },
+            Inst::Branch {
+                target: "checked".to_string(),
+            },
+        ];
+        let rest = std::mem::replace(&mut func.blocks[2].instructions, check.to_vec());
+        func.create_block("checked");
+        let checked = func.blocks.last_mut().unwrap();
+        checked.instructions = std::iter::once(call("choose")).chain(rest).collect();
+        assert_eq!(inline_recursion(&mut func, FRAME), 1);
+        crate::opt::MachineIRVerifier::verify(&func).unwrap();
+        let insts = func.blocks.iter().flat_map(|block| &block.instructions);
+        assert_eq!(insts.filter(|i| i.compares_stack_limit()).count(), 1);
     }
 
     #[test]
