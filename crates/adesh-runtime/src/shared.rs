@@ -21,6 +21,11 @@ impl<T: Clone> Shared<T> {
     pub fn into_inner(self) -> T {
         Arc::unwrap_or_clone(self.0)
     }
+
+    /// The value, if this was its last holder.
+    pub(crate) fn into_last(self) -> Option<T> {
+        Arc::into_inner(self.0)
+    }
 }
 
 impl<T> Deref for Shared<T> {

@@ -260,8 +260,12 @@ pub(crate) struct Dropped(Field);
 
 impl Drop for Dropped {
     fn drop(&mut self) {
-        if let Field::Instance { handle, .. } = self.0 {
-            crate::release_value(handle);
+        match &mut self.0 {
+            Field::Instance { handle, .. } => crate::release_value(*handle),
+            Field::Other(value) => {
+                crate::drop_last_first(std::mem::replace(value, RuntimeValue::Null));
+            }
+            _ => {}
         }
     }
 }

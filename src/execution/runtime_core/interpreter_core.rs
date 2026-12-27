@@ -6283,7 +6283,15 @@ impl Interpreter {
             StmtKind::ThreadLocalLet { .. } | StmtKind::AtomicLet { .. } => {
                 self.exec_thread_local_let_stmt(s, env, loader, module_id)
             }
-            StmtKind::Let { .. } => self.exec_let_stmt(s, env, loader, module_id),
+            StmtKind::Let(name, ..) => {
+                let result = self.exec_let_stmt(s, env, loader, module_id);
+                if crate::execution::runtime_core::interpreter::object_lifecycle::has_destructors()
+                    && let Some(scope) = self.envs.get_mut(env)
+                {
+                    scope.note_container(name);
+                }
+                result
+            }
             StmtKind::ExprStmt(Expr {
                 kind: ExprKind::Match(value, arms),
                 ..

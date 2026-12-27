@@ -6652,3 +6652,46 @@ fn a_function_can_return_raw_memory() {
         assert_prints(&source, "1 3 5\n5");
     }
 }
+
+/// Destructors of what a container holds run when it ends, the last one first.
+/// The interpreter ran none of them, and executables the first one first.
+#[test]
+fn a_container_destroys_its_instances() {
+    let program = |body: &str| {
+        format!(
+            r#"class D {{
+                n: int;
+                constructor(n: int) {{ this.n = n; }}
+                fn drop() {{ print("drop", this.n); }}
+            }}
+            {body}
+            print("end");"#
+        )
+    };
+    let run = |body: &str, expected: &str| assert_prints(&program(body), expected);
+    run(
+        r#"fn f() { let a = [new D(1), new D(2), new D(3)]; print("in", a[0].n); } f();"#,
+        "in 1\ndrop 3\ndrop 2\ndrop 1\nend",
+    );
+    // What something else still holds stays.
+    run(
+        r#"fn pick(): D { let a = [new D(1), new D(2)]; return a[0]; }
+        fn f() { let kept = pick(); print("kept", kept.n); } f();"#,
+        "drop 2\nkept 1\ndrop 1\nend",
+    );
+    // `--njit` keeps what a loop puts in a container: see A2 in `prompt.md`.
+    let source = program(
+        r#"fn f() {
+            let a = [new D(1)];
+            for (i in 0..2) { let b = [a[0], new D(i + 5)]; print("in", b[0].n); }
+            print("after", a[0].n);
+        } f();"#,
+    );
+    for (engine, output) in on_every_engine(&source) {
+        let expected = match engine.as_str() {
+            "--njit" => "in 1\nin 1\nafter 1\nend",
+            _ => "in 1\ndrop 5\nin 1\ndrop 6\nafter 1\ndrop 1\nend",
+        };
+        assert_eq!(text(&output.stdout), expected, "{engine}");
+    }
+}

@@ -32,6 +32,9 @@ pub struct Env {
     binding_order: Vec<String>,
     /// Parameters that name an array or dictionary of the caller.
     aliases: Vec<(String, Binding)>,
+    /// Variables of `let` that got an array, a dictionary or the like. A
+    /// parameter or a loop variable can hold a container of somebody else.
+    containers: Vec<String>,
 }
 
 /// A variable: the scope that holds it and its name there.
@@ -70,6 +73,29 @@ impl Env {
 }
 
 impl Env {
+    /// Note that `let` declared `name`, so that instances in its value end with
+    /// this scope.
+    pub(crate) fn note_container(&mut self, name: &str) {
+        let is_container = matches!(
+            self.values.get(name),
+            Some(
+                Value::Array(_)
+                    | Value::RawArray(..)
+                    | Value::DynArray(_)
+                    | Value::Tuple(_)
+                    | Value::Object(_)
+                    | Value::Set(_)
+            )
+        );
+        if is_container && !self.is_container(name) {
+            self.containers.push(name.to_string());
+        }
+    }
+
+    pub(crate) fn is_container(&self, name: &str) -> bool {
+        self.containers.iter().any(|container| container == name)
+    }
+
     /// Declaration order of currently tracked bindings.
     pub(crate) fn binding_order_snapshot(&self) -> Vec<String> {
         self.binding_order.clone()
@@ -92,6 +118,7 @@ impl Env {
             is_call: false,
             binding_order: Vec::new(),
             aliases: Vec::new(),
+            containers: Vec::new(),
         }
     }
 
@@ -110,6 +137,7 @@ impl Env {
             is_call: false,
             binding_order: Vec::with_capacity(cap),
             aliases: Vec::new(),
+            containers: Vec::new(),
         }
     }
 
@@ -137,6 +165,7 @@ impl Env {
         self.type_ann.clear();
         self.binding_order.clear();
         self.aliases.clear();
+        self.containers.clear();
     }
 
     /// Reset the environment for reuse (scope recycling).
@@ -160,6 +189,7 @@ impl Env {
             }
         }
         self.aliases.clear();
+        self.containers.clear();
         self.values.clear();
         if self.values.capacity() > 1024 {
             self.values.shrink_to(64);

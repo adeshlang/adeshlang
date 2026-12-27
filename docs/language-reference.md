@@ -444,6 +444,7 @@ AdeshLang uses Rust-inspired ownership for deterministic, GC-free memory managem
 1. **Each value has a single owner**
 2. **Ownership can be transferred (moved)**
 3. **Values are dropped when owner goes out of scope**
+   The last value goes first. This also holds for the elements of an array.
 4. **No garbage collector** - deterministic cleanup
 
 ```adesh

@@ -1419,7 +1419,36 @@ pub(crate) fn release_value(handle: u64) {
         }
     }
     drop(shard);
-    aot_remove_value(handle);
+    if let Some(value) = aot_remove_value(handle) {
+        drop_last_first(value);
+    }
+}
+
+/// Drop a value. A program with destructors can tell in which order: what is
+/// last in a container goes first, like the variables of a scope.
+pub(crate) fn drop_last_first(value: RuntimeValue) {
+    if !object_lifetime::program_has_destructors() {
+        return;
+    }
+    // The next one to go is the last one, so a deep value needs no stack.
+    let mut rest = vec![value];
+    while let Some(value) = rest.pop() {
+        match value {
+            RuntimeValue::Array(items) | RuntimeValue::Tuple(items) | RuntimeValue::Set(items) => {
+                rest.extend(items.into_last().into_iter().flatten());
+            }
+            RuntimeValue::Object(fields) => {
+                rest.extend(
+                    fields
+                        .into_last()
+                        .into_iter()
+                        .flatten()
+                        .map(|field| field.1),
+                );
+            }
+            other => drop(other),
+        }
+    }
 }
 
 /// Move a value out of the table if its only owner gives it up.

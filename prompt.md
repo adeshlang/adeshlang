@@ -85,11 +85,15 @@ instances, which recurses in the runtime itself.
 A2. **Destructors that do not run.** No engine runs one early or twice for a thrown
 instance any more (`a_thrown_instance_is_destroyed_once`). What is left are values
 that an engine never gives up, so their destructor does not run:
-- the interpreter: elements of arrays and objects, and an untyped `let x = e` in a
-  `catch`;
+- the interpreter: an untyped `let x = e` in a `catch`, a container that is a parameter, a
+  loop variable or a result that nobody takes (`a.pop();`), and an instance that an
+  assignment replaces (`x = new D(2)`, `a[0] = new D(2)`; the JITs destroy it late or
+  never, executables at once);
+- `--njit` and `--adesh-njit`: what an array of `map` and `filter` holds;
 - `--njit` and `--adesh-njit`: an instance that a function made and that is thrown at
   once (`throw make()`), and one that a closure captured or an object literal holds;
-- `--njit`: an instance that leaves its `catch`, and variables of the module;
+- `--njit`: an instance that leaves its `catch`, variables of the module, a container in a
+  loop, and an element that a variable or another container also got;
 - `--adesh-njit`: the untyped result of a function that returned what it caught.
 The rules are in `src/parsing/kept_values.rs`. When in doubt it keeps a value: never
 trade that for a use after release.

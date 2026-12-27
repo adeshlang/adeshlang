@@ -6,11 +6,21 @@ use super::construction_helpers::err;
 use crate::execution::runtime_core::flow::SharedArgs;
 use crate::execution::runtime_core::interpreter_core::Interpreter;
 use crate::parsing::ast::{UserClass, UserFn, UserInstance, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 thread_local! {
     static RETAINED_LIFETIMES: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+}
+
+thread_local! {
+    static HAS_DESTRUCTORS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread made an instance whose class has a destructor. Without
+/// one, a program cannot see when the instances in a container end.
+pub fn has_destructors() -> bool {
+    HAS_DESTRUCTORS.with(Cell::get)
 }
 
 const BORROWED_RECEIVERS: &[&str] = &["this", "self", "super"];
@@ -86,6 +96,33 @@ fn collect_instance_ids(
     }
 }
 
+/// The instances that `value` holds itself, not through another instance.
+fn contained_instances(value: &Value, out: &mut Vec<UserInstance>) {
+    match value {
+        Value::Instance(instance) => out.push(instance.clone()),
+        Value::Array(items)
+        | Value::Tuple(items)
+        | Value::Set(items)
+        | Value::RawArray(_, items) => {
+            items.iter().for_each(|item| contained_instances(item, out));
+        }
+        Value::DynArray(array) => {
+            array
+                .data
+                .iter()
+                .for_each(|item| contained_instances(item, out));
+        }
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            for (_, item) in entries {
+                contained_instances(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn ordered_field_initializers(class: &UserClass) -> Vec<(String, crate::parsing::ast::Expr)> {
     let mut out = Vec::new();
     for name in class.declared_field_order() {
@@ -148,6 +185,14 @@ impl Interpreter {
                     cls.name, name
                 )));
             }
+        }
+
+        if !has_destructors()
+            && destructor_classes(&cls)
+                .iter()
+                .any(|class| own_drop_method(class).is_some())
+        {
+            HAS_DESTRUCTORS.with(|flag| flag.set(true));
         }
 
         let mut inst = UserInstance::allocate(cls);
@@ -344,6 +389,55 @@ impl Interpreter {
         }
     }
 
+    /// The instances that something outside of the locals of scope `idx` holds.
+    fn instances_held_outside(&self, idx: usize) -> HashSet<u64> {
+        let mut held = retained_ids();
+        let mut seen = HashSet::new();
+        let none = HashSet::new();
+        if let Some(thrown) = self.thrown_value() {
+            collect_instance_ids(thrown, &mut held, &mut seen, &none);
+        }
+        for (env_idx, env) in self.envs.iter().enumerate() {
+            for (name, value) in &env.values {
+                let ends = env_idx == idx
+                    && !BORROWED_RECEIVERS.contains(&name.as_str())
+                    && (env.is_container(name) || matches!(value, Value::Instance(_)));
+                if !ends {
+                    collect_instance_ids(value, &mut held, &mut seen, &none);
+                }
+            }
+        }
+        held
+    }
+
+    /// Destroy the instances in a container that ends with scope `idx`, the
+    /// last one first.
+    fn destroy_contained_instances(&mut self, idx: usize, container: &Value) {
+        let mut instances = Vec::new();
+        contained_instances(container, &mut instances);
+        if instances.is_empty() {
+            return;
+        }
+        let mut held = self.instances_held_outside(idx);
+        for instance in instances.into_iter().rev() {
+            if held.contains(&instance.lifetime.id) || instance.lifetime.is_destroyed() {
+                continue;
+            }
+            let mut reachable = HashSet::new();
+            collect_instance_ids(
+                &Value::Instance(instance.clone()),
+                &mut reachable,
+                &mut HashSet::new(),
+                &HashSet::new(),
+            );
+            let _ = self.destroy_instance(&instance);
+            // The destructor can have stored what it reached.
+            if reachable.len() > 1 {
+                held = self.instances_held_outside(idx);
+            }
+        }
+    }
+
     pub(crate) fn destroy_scope_instances(&mut self, idx: usize) {
         if idx >= self.envs.len() {
             return;
@@ -375,6 +469,10 @@ impl Interpreter {
                     continue;
                 }
                 let _ = self.destroy_instance(&inst);
+            } else if let Some(container) = value
+                && self.envs[idx].is_container(&name)
+            {
+                self.destroy_contained_instances(idx, &container);
             }
         }
         clear_retained_instance();
