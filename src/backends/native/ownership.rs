@@ -19,6 +19,7 @@
 
 use super::*;
 use crate::backends::common::instance_readers::{self, Method};
+use crate::parsing::hir::HirMethod;
 use adesh_runtime::words::{form, kind};
 
 /// What lowering an expression leaves in its register.
@@ -64,6 +65,85 @@ pub(super) fn unbox_symbol(ty: Option<&HirType>) -> &'static str {
     match ty {
         Some(HirType::Bool | HirType::Char) => "aot_unbox",
         _ => "aot_unbox_int",
+    }
+}
+
+/// What a constructor does with one argument if all it does is to store them.
+pub struct StoredArgument {
+    /// Which argument it is, not counting `this`.
+    argument: usize,
+    field: String,
+    ty: Option<HirType>,
+}
+
+/// Find the classes whose constructor only stores each parameter in a field of
+/// its own. `found` has nothing for a class whose name is not unique.
+pub(super) fn find_storing_constructors(
+    statements: &[HirStmt],
+    found: &mut HashMap<String, Option<Vec<StoredArgument>>>,
+) {
+    for statement in statements {
+        match statement {
+            HirStmt::ClassDef(class) => {
+                let mut constructors = class.methods.iter().filter(|m| m.name == "__ctor__");
+                let stored = match (constructors.next(), constructors.next()) {
+                    (Some(constructor), None) => stored_arguments(constructor),
+                    _ => None,
+                };
+                found
+                    .entry(class.name.clone())
+                    .and_modify(|known| *known = None)
+                    .or_insert(stored);
+            }
+            HirStmt::Block(inner) => find_storing_constructors(inner, found),
+            _ => {}
+        }
+    }
+}
+
+fn stored_arguments(constructor: &HirMethod) -> Option<Vec<StoredArgument>> {
+    let params = &constructor.params;
+    if constructor.is_async || constructor.body.len() != params.len() {
+        return None;
+    }
+    let mut stored: Vec<StoredArgument> = Vec::new();
+    for statement in constructor.body.iter() {
+        let (object, field, value) = field_store(statement)?;
+        let HirExpr::LoadVar(name) = value else {
+            return None;
+        };
+        let argument = params.iter().position(|(param, _)| param == name)?;
+        let is_new = |s: &StoredArgument| s.argument != argument && s.field != field;
+        if !is_this(object) || !stored.iter().all(is_new) {
+            return None;
+        }
+        stored.push(StoredArgument {
+            argument,
+            field: field.to_string(),
+            ty: params[argument].1.clone(),
+        });
+    }
+    Some(stored)
+}
+
+/// The object, field and value of `object.field = value`.
+fn field_store(statement: &HirStmt) -> Option<(&HirExpr, &str, &HirExpr)> {
+    match statement {
+        HirStmt::Expr(HirExpr::SetMember(object, field, value)) => Some((object, field, value)),
+        HirStmt::Assign {
+            target: HirExpr::MemberAccess(object, field),
+            value,
+            ..
+        } => Some((object, field, value)),
+        _ => None,
+    }
+}
+
+fn is_this(object: &HirExpr) -> bool {
+    match object {
+        HirExpr::This => true,
+        HirExpr::LoadVar(name) => name == "this",
+        _ => false,
     }
 }
 
@@ -1088,26 +1168,16 @@ impl<'a> FunctionLoweringContext<'a> {
         };
         let mut fields: Vec<(&str, &HirExpr, Option<HirType>)> = Vec::new();
         for statement in statements {
-            let (object, field, value) = match statement {
-                HirStmt::Expr(HirExpr::SetMember(object, field, value)) => {
-                    (object, field, &**value)
-                }
-                HirStmt::Assign {
-                    target: HirExpr::MemberAccess(object, field),
-                    value,
-                    ..
-                } => (object, field, value),
-                _ => break,
+            let Some((object, field, value)) = field_store(statement) else {
+                break;
             };
-            let is_this = match &**object {
-                HirExpr::This => true,
-                HirExpr::LoadVar(name) => name == "this",
-                _ => false,
-            };
-            if !is_this || !is_new(field) || fields.iter().any(|(known, ..)| known == field) {
+            if !is_this(object)
+                || !is_new(field)
+                || fields.iter().any(|(known, ..)| *known == field)
+            {
                 break;
             }
-            let place = HirExpr::MemberAccess(object.clone(), field.clone());
+            let place = HirExpr::MemberAccess(Box::new(object.clone()), field.to_string());
             let declared = self.infer_expr_type(&place);
             let is_same_type = match &declared {
                 None | Some(HirType::Any) => true,
@@ -1142,6 +1212,124 @@ impl<'a> FunctionLoweringContext<'a> {
         self.store_run(object, start, &words);
         *written += words.len();
         words.len()
+    }
+
+    /// `new class(args)` for a constructor that only stores its arguments: this
+    /// stores them right away, and what they made moves into the instance.
+    pub(super) fn lower_storing_new(
+        &mut self,
+        class: &str,
+        args: &[HirExpr],
+    ) -> Option<VirtualRegister> {
+        let scope = self.scope.clone();
+        let stored = scope.storing_constructors.get(class)?.as_ref()?;
+        let fields = scope.class_fields.get(class)?;
+        if !self.can_reach_slots()
+            || self.coro_frame_slot.is_some()
+            || args.len() != stored.len()
+            || scope.class_parents.contains_key(class)
+        {
+            return None;
+        }
+        let (defaults, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(_, d)| d.is_some());
+        let is_literal = |default: &HirExpr| matches!(default, HirExpr::Literal(_));
+        if !defaults
+            .iter()
+            .all(|(_, d)| d.as_ref().is_some_and(is_literal))
+        {
+            return None;
+        }
+        let declared = scope.struct_fields.get(class);
+        let declared = |field: &str| {
+            let ty = declared.and_then(|fields| fields.get(field));
+            ty.filter(|ty| !matches!(ty, HirType::Any | HirType::Unknown))
+        };
+        for argument in stored {
+            let value = &args[argument.argument];
+            let ty = self.infer_expr_type(value);
+            let is_plain = match &ty {
+                None | Some(HirType::Any) => true,
+                Some(HirType::Class(name)) => !name.contains('<'),
+                Some(
+                    HirType::I64
+                    | HirType::Int
+                    | HirType::F64
+                    | HirType::Float
+                    | HirType::Bool
+                    | HirType::String
+                    | HirType::Null
+                    | HirType::Instance(_),
+                ) => true,
+                _ => false,
+            };
+            let param = argument.ty.as_ref();
+            let param = param.filter(|ty| !matches!(ty, HirType::Any | HirType::Unknown));
+            // Then nothing converts it on the way.
+            let fits = |wanted: Option<&HirType>| wanted.is_none() || wanted == ty.as_ref();
+            if !is_plain
+                || matches!(value, HirExpr::Spread(_) | HirExpr::Lambda(..))
+                || self.is_bigint_expr(value)
+                || !fits(param)
+                || !fits(declared(&argument.field))
+                || !new.iter().any(|(field, _)| *field == argument.field)
+            {
+                return None;
+            }
+        }
+
+        let mut guards = Vec::new();
+        let mut words = Vec::with_capacity(args.len());
+        for (i, argument) in args.iter().enumerate() {
+            let class = match self.infer_expr_type(argument) {
+                Some(HirType::Class(class) | HirType::Instance(class)) => class,
+                _ => String::new(),
+            };
+            let (word, word_kind) = if scope.class_fields.contains_key(&class) {
+                // It is a handle already.
+                let word = self.lower_expression(argument);
+                let is_owned = self.is_temporary(argument, word);
+                (
+                    word,
+                    if is_owned {
+                        kind::OWNED
+                    } else {
+                        kind::BORROWED
+                    },
+                )
+            } else {
+                self.lower_operand(argument, None)
+            };
+            let is_held = word_kind == kind::OWNED && args[i + 1..].iter().any(may_throw);
+            if is_held {
+                self.push_guard(word, &mut guards);
+            }
+            words.push((word, word_kind));
+        }
+        let name = self.literal_address(class);
+        let object = self.new_in_slot("aot_new_instance", name, fields.len());
+        // From here on the instance owns them.
+        for guard in guards {
+            if let Some((slot, _)) = self.undeclare_local(&guard.name) {
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::StackSlot(slot),
+                    src: MachineOperand::Immediate(0),
+                });
+            }
+        }
+        let mut run = Vec::with_capacity(fields.len());
+        for (field, default) in &defaults {
+            if let Some(default) = default {
+                let (word, word_kind) = self.lower_operand(default, declared(field));
+                run.push((field.clone(), word, word_kind));
+            }
+        }
+        for argument in stored {
+            let (word, word_kind) = words[argument.argument];
+            run.push((argument.field.clone(), word, word_kind));
+        }
+        self.store_run(object, 0, &run);
+        self.finish_instance(object, "aot_finish_class_object");
+        Some(object)
     }
 
     /// `object.field = value` for an instance or object handle.
@@ -1640,7 +1828,13 @@ impl<'a> FunctionLoweringContext<'a> {
                 dst: MachineOperand::StackSlot(slot),
                 src: MachineOperand::Register(MachineRegister::Virtual(value)),
             });
-            self.emit_call_with_args("aot_release_handle", &[old]);
+            if matches!(ty, Some(HirType::String)) {
+                self.unless_short_text(old, |ctx| {
+                    ctx.emit_call_with_args("aot_release_handle", &[old]);
+                });
+            } else {
+                self.emit_call_with_args("aot_release_handle", &[old]);
+            }
         } else {
             self.emit(MachineInstruction::Move {
                 dst: MachineOperand::StackSlot(slot),

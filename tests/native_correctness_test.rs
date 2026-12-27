@@ -5173,3 +5173,148 @@ fn main() {
         "6765 1 -3\n-1.0 100.0 4.75 7.0\n23 9\n22 7\n500 4 50",
     );
 }
+
+/// `new` stores what it is given itself if the constructor does nothing else.
+/// Then a value that was made for it has one owner, also if a later argument
+/// throws.
+#[test]
+fn constructors_take_what_was_made_for_them() {
+    assert_prints(
+        r#"
+class Pair { left; right; constructor(l, r) { this.left = l; this.right = r; } }
+class Item { let n: i64; let name: string; let seen = false; let tag = "none"; constructor(name: string, n: i64) { this.n = n; this.name = name; } }
+class Swap { a; b; constructor(a, b) { this.b = b; this.a = a; } }
+class Loud { let id: i64; constructor(id: i64) { this.id = id; } destructor() { print("drop", this.id); } }
+class Kid extends Item { constructor(n: i64) { super("kid", n); } }
+let armed = true;
+fn boom(): i64 { if (armed) { throw "boom"; } return 1; }
+fn pick(n: i64) { return new Pair(n, null); }
+fn text(n: i64): string { return "t" + n; }
+fn main() {
+    let p = new Pair(new Pair(1, 2.5), new Pair("text", null));
+    print(p.left.left, p.left.right, p.right.left, p.right.right);
+    let shared = new Pair(1, true);
+    let q = new Pair(shared, shared);
+    q.left.left = 7;
+    print(shared.left, q.right.left, q.left.right);
+    let i = new Item("abcdefghij" + text(5), 3);
+    i.name = i.name + "!";
+    print(i.name, i.n, i.seen, i.tag);
+    for (k in 0..3) {
+        try { let bad = new Pair(pick(k), boom()); print(bad.left); } catch (e) { print("caught", k); }
+        try { let bad = new Pair(pick(k), new Pair(text(k), pick(k + boom()))); print(bad.left); } catch (e) { print("again", k); }
+    }
+    let s = new Swap([1, 2, 3], {"k": [4]});
+    s.a.push(9);
+    print(s.a, s.b["k"][0], s.a.len());
+    { let l = new Loud(4); print(l.id); }
+    let k = new Kid(8);
+    print(k.name, k.n, k.tag);
+    let big = new Pair(9007199254740993, -4611686018427387905);
+    print(big.left, big.right);
+    let list = [];
+    for (n in 0..4) { list.push(new Pair(text(n * 100000), new Pair(n, list.len()))); }
+    let t = 0;
+    for (n in 0..4) { t = t + list[n].right.left * list[n].right.right; }
+    print(t, list[3].left);
+    let words = ["alpha beta", "gamma delta"];
+    let w = new Pair(words[1], words);
+    print(w.left, w.right[0], words.len());
+}
+"#,
+        "1 2.5 text null\n\
+         7 7 true\n\
+         abcdefghijt5! 3 false none\n\
+         caught 0\n\
+         again 0\n\
+         caught 1\n\
+         again 1\n\
+         caught 2\n\
+         again 2\n\
+         [1, 2, 3, 9] 4 4\n\
+         4\n\
+         kid 8 none\n\
+         9007199254740993 -4611686018427387905\n\
+         14 t300000\n\
+         gamma delta alpha beta 2",
+    );
+}
+
+/// Loops over numbers and characters go through their indexes. They see the
+/// items the loop started with, whatever the program does to the variables.
+#[test]
+fn loops_over_items_see_every_item() {
+    assert_prints(
+        r#"
+fn sum(a: [i64]): i64 { let s = 0; for (x in a) { s = s + x; } return s; }
+fn fsum(a: [f64]): f64 { let s = 0.0; for (x in a) { if (x < 0.0) { continue; } s = s + x; } return s; }
+fn vowels(t: string): i64 { let n = 0; for (c in t) { if (c == "a" || c == "e") { n = n + 1; } } return n; }
+fn first(a: [i64], w: i64): i64 { for (x in a) { if (x > w) { return x; } } return -1; }
+fn back(t: string): string { let r = ""; for (c in t) { r = c + r; } return r; }
+fn make(n: i64): [i64] { let a: [i64] = []; for (i in 0..n) { a.push(i * i); } return a; }
+fn grow() { let a: [i64] = [1, 2, 3]; for (x in a) { a.push(x * 10); } print(a); }
+fn swap() { let a: [i64] = [1, 2, 3]; for (x in a) { a = [7, 8, 9]; print(x); } print(a); }
+fn text() { let s = "héllo"; for (c in s) { s = s + c; print(c); } print(s); }
+fn flags(): i64 { let n = 0; let f: [bool] = [true, false, true]; for (b in f) { if (b) { n = n + 1; } } return n; }
+fn nested() { let m: [[i64]] = [[1, 2], [3], []]; let t = 0; for (row in m) { for (x in row) { t = t + x; } print(row.len()); } print(t); }
+fn narrow() { let a: [u8] = [250, 5]; for (x in a) { print(x, typeof(x)); } }
+fn throws(a: [i64]) { for (x in a) { if (x == 4) { throw "four"; } } }
+fn change() { let a: [i64] = [1, 2, 3]; for (x in a) { x = x * 2; print(x); } print(a); }
+fn twice() { for (x in make(3)) { print(x); } for (x in make(2)) { print(x); } for (x in [5, 6]) { for (x2 in [x]) { print(x2); } } }
+fn letters() { for (c in "") { print("no"); } for (c in "ab" + "c") { print(c); } let l: [string] = ["xx", "y"]; for (w in l) { for (c in w) { print(c); } } }
+fn floats() { for (x in [1.0, 2.5]) { print(x); } }
+fn late(): i64 { let x = 5; for (x in make(4)) { if (x == 4) { break; } } return x; }
+print(sum(make(1000)), sum([]), fsum([1.5, -3.0, 2.0]), vowels("a tale of a sea"), first(make(50), 100), first([], 1));
+print(back("abcdéf"), flags(), late());
+grow(); swap(); text(); nested(); narrow(); change(); twice(); letters(); floats();
+try { throws(make(10)); } catch (e) { print("caught"); }
+for (g in make(3)) { print(g); }
+for (g in "xyz") { print(g); }
+"#,
+        "332833500 0 3.5 6 121 -1\n\
+         fédcba 2 4\n\
+         [1, 2, 3, 10, 20, 30]\n\
+         1\n\
+         2\n\
+         3\n\
+         [7, 8, 9]\n\
+         h\n\
+         é\n\
+         l\n\
+         l\n\
+         o\n\
+         héllohéllo\n\
+         2\n\
+         1\n\
+         0\n\
+         6\n\
+         250 u8\n\
+         5 u8\n\
+         2\n\
+         4\n\
+         6\n\
+         [1, 2, 3]\n\
+         0\n\
+         1\n\
+         4\n\
+         0\n\
+         1\n\
+         5\n\
+         6\n\
+         a\n\
+         b\n\
+         c\n\
+         x\n\
+         x\n\
+         y\n\
+         1.0\n\
+         2.5\n\
+         caught\n\
+         0\n\
+         1\n\
+         4\n\
+         x\n\
+         y\n\
+         z",
+    );
+}

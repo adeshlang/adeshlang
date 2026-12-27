@@ -2494,6 +2494,8 @@ pub struct ModuleScope {
     pub borrowed_params: HashMap<String, Vec<bool>>,
     /// Which arguments the functions of the module keep.
     pub kept_values: crate::parsing::kept_values::KeptValues,
+    /// The stores of each class whose constructor does nothing else.
+    pub storing_constructors: HashMap<String, Option<Vec<ownership::StoredArgument>>>,
     /// Whether small values of `Option` and `Result` are words.
     pub enum_words: bool,
 }
@@ -3902,6 +3904,67 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         self.param_names.remove(var);
         self.declare_local(var, slot, None);
+    }
+
+    /// Lower a loop over numbers side by side or over the characters of a
+    /// string as one over their indexes. The loop is an owner of them.
+    fn try_lower_for_items(&mut self, var: &str, iter: &HirExpr, body: &HirStmt) -> bool {
+        let Some(ty) = self.infer_expr_type(iter) else {
+            return false;
+        };
+        let item = match &ty {
+            HirType::Array(item, _) if ownership::number_kind(item).is_some() => (**item).clone(),
+            HirType::String => HirType::String,
+            _ => return false,
+        };
+        let fits = match self.local_vars.get(var) {
+            Some((_, known)) => known.as_ref() == Some(&item),
+            None => !self.captured_vars.contains_key(var),
+        };
+        if !fits || !self.has_typed_arrays() || self.boxed_vars.contains(var) {
+            return false;
+        }
+        let items = self.lower_to_handle(iter);
+        if self.ownership(iter) != ownership::Ownership::Owned {
+            self.emit_call_with_args("aot_retain_handle", &[items]);
+        }
+        let declare = |ctx: &mut Self, name: &str, value: MachineOperand, ty: HirType| {
+            let slot = -(ctx.alloc_stack_slot(8) + 8);
+            ctx.emit(MachineInstruction::Move {
+                dst: MachineOperand::StackSlot(slot),
+                src: value,
+            });
+            ctx.declare_local(name, slot, Some(ty));
+        };
+        let reg = |v| MachineOperand::Register(MachineRegister::Virtual(v));
+        if !self.local_vars.contains_key(var) {
+            // The variable belongs to the block around the loop.
+            declare(self, var, MachineOperand::Immediate(0), item);
+        }
+        self.push_var_scope();
+        let [all, index, length] = ["items", "index", "length"].map(|n| format!("{var}:{n}"));
+        declare(self, &all, reg(items), ty);
+        let load = |name: &str| HirExpr::LoadVar(name.to_string());
+        let count = self
+            .try_lower_typed_len(&load(&all))
+            .unwrap_or_else(|| self.call_for_word("aot_length", &[items]));
+        declare(self, &length, reg(count), HirType::I64);
+        let next = HirStmt::Assign {
+            target: load(var),
+            value: HirExpr::Index(Box::new(load(&all)), Box::new(load(&index))),
+            is_move: false,
+        };
+        let is_done = self.lower_for_range_loop(
+            &index,
+            &HirExpr::Literal(HirLiteral::Int(0)),
+            &load(&length),
+            false,
+            &HirStmt::Block(vec![next, body.clone()]),
+            false,
+        );
+        debug_assert!(is_done, "both bounds are integers");
+        self.pop_var_scope();
+        true
     }
 
     /// Lower `for (var in start..end)` / `start..=end` without materializing a
@@ -5847,6 +5910,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.emit_release_if_owner(vreg);
             }
             Some(HirType::Any) => self.emit_release_if_owner(vreg),
+            Some(HirType::String) => self.unless_short_text(vreg, |ctx| {
+                ctx.emit_call_with_args("aot_release_handle", &[vreg]);
+            }),
             Some(HirType::Shared(_)) => {
                 self.emit_call_with_args("adesh_rt_arc_drop", &[vreg]);
             }
@@ -10258,6 +10324,9 @@ impl<'a> FunctionLoweringContext<'a> {
             }
         };
         let out = self.func.alloc_vreg();
+        if make_fn == Some("aot_make_string") {
+            return self.text_handle(vreg);
+        }
         if let Some(f) = make_fn {
             if matches!(f, "aot_make_f32" | "aot_make_f64") {
                 self.emit_box_float_call(f, vreg, f == "aot_make_f32");
@@ -11169,15 +11238,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             return out;
                         }
                         HirType::String => {
-                            let out = self.func.alloc_vreg();
-                            self.emit_call_with_args("aot_make_string", &[val_reg]);
-                            self.emit(MachineInstruction::Move {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
-                                src: MachineOperand::Register(MachineRegister::Physical(
-                                    PhysicalRegister(0),
-                                )),
-                            });
-                            return out;
+                            return self.text_handle(val_reg);
                         }
                         _ => return val_reg,
                     }
@@ -12585,6 +12646,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     {
                         return;
                     }
+                }
+                if self.try_lower_for_items(var, iter, body) {
+                    return;
                 }
                 let raw_iter_handle = self.lower_to_handle(iter);
                 let counts_owners = self.counts_owners() && self.coro_frame_slot.is_none();
@@ -18687,6 +18751,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 if let Some(key) = enum_key {
                     return self.construct_variant(&key, args);
                 }
+                if let Some(object) = self.lower_storing_new(cls_name, args) {
+                    return object;
+                }
                 let has_user_class = self.scope.class_parents.contains_key(cls_name)
                     || self.scope.class_fields.contains_key(cls_name)
                     || self.module.functions.iter().any(|f| {
@@ -23293,6 +23360,8 @@ fn lower_hir_module_internal(
         &mut method_owners,
         &mut class_fields,
     );
+    let mut storing_constructors = HashMap::new();
+    ownership::find_storing_constructors(&hir.statements, &mut storing_constructors);
     // An instance gets the default values of its ancestors first.
     let own_fields = class_fields.clone();
     for (name, fields) in &mut class_fields {
@@ -23344,6 +23413,7 @@ fn lower_hir_module_internal(
         generics: generics::Generics::new(&hir.functions),
         borrowed_params: borrowed_params(&hir.functions),
         kept_values: crate::parsing::kept_values::KeptValues::of(hir),
+        storing_constructors,
         replaced_variables: crate::parsing::replaced_variables::replaced_variables(hir),
         enum_words: enums::values_are_words(hir),
     });

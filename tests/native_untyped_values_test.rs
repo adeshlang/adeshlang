@@ -434,6 +434,16 @@ fn letters(s: string, n: i64): i64 {
     for (i in 0..n) { if (s[i] == "a") { k = k + 1; } }
     return k;
 }
+fn items(a: [i64]): i64 {
+    let s: i64 = 0;
+    for (x in a) { if (x > 2) { s = s + x; } }
+    return s;
+}
+fn characters(t: string): i64 {
+    let k: i64 = 0;
+    for (c in t) { if (c == "a" || c == "e") { k = k + 1; } }
+    return k;
+}
 fn text(n: i64): string {
     let s = "";
     for (i in 0..n) { s = s + "a"; }
@@ -451,6 +461,7 @@ fn main() {
     let m: [[f64]] = [[1.0, 2.0], [3.0, 4.0]]; let g: [[i64]] = [[1, 2], [3, 4]];
     println(dot(m, m, 0, 2), smooth(g, 1), helped(9));
     println(letters(text(9), 9));
+    println(items(a), characters(text(9)));
     println(mask(b, 2), cross_out(c, 2), total(d, 2));
 }
 main();
@@ -478,6 +489,8 @@ main();
         "smooth",
         "helped",
         "letters",
+        "items",
+        "characters",
         "text",
     ];
     let instances = ["largest__of_i64", "largest__of_f64"];

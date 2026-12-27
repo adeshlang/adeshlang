@@ -95,6 +95,10 @@ pub fn encode_str(text: &str) -> Option<u64> {
 /// What the word of a string of one ASCII character has besides the character.
 pub const ONE_CHARACTER: u64 = tagged(KIND_STR, 0);
 
+/// What is left of the word of a short string after a shift by this.
+pub const SHORT_TEXT_SHIFT: u32 = KIND_SHIFT;
+pub const SHORT_TEXT: u64 = ONE_CHARACTER >> SHORT_TEXT_SHIFT;
+
 /// The word of a string of one ASCII character other than NUL.
 #[inline]
 pub fn ascii_string(byte: u8) -> u64 {

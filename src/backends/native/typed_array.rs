@@ -138,6 +138,11 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Whether this function can have inline access to typed storage.
+    pub(super) fn has_typed_arrays(&self) -> bool {
+        self.typed_arrays.start.is_some()
+    }
+
     /// The parameters are in their slots and the body follows.
     pub(super) fn mark_body_start(&mut self) {
         if self.func.name == "main" {

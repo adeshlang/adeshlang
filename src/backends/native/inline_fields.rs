@@ -240,6 +240,49 @@ impl<'a> FunctionLoweringContext<'a> {
         });
     }
 
+    /// Do `runtime` with the string `value` unless its word is the whole string.
+    /// Such a string has no owners, and its word is its handle.
+    pub(super) fn unless_short_text(
+        &mut self,
+        value: VirtualRegister,
+        runtime: impl FnOnce(&mut Self),
+    ) {
+        use adesh_runtime::immediate::{SHORT_TEXT, SHORT_TEXT_SHIFT};
+        if !self.can_reach_slots() {
+            return runtime(self);
+        }
+        let (slow, done) = (
+            self.fresh_label("text_slow"),
+            self.fresh_label("text_ready"),
+        );
+        let tag = self.copy(value);
+        self.emit(MachineInstruction::Shr {
+            dst: reg(tag),
+            src: MachineOperand::Immediate(SHORT_TEXT_SHIFT.into()),
+        });
+        let short = MachineOperand::Immediate(SHORT_TEXT as i64);
+        self.leave_if(reg(tag), ConditionCode::NotEqual, short, &slow);
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        let first = self.start_slow(&slow);
+        runtime(self);
+        self.finish_slow(first, &done);
+    }
+
+    /// The handle of a string that may still be the address of a literal.
+    pub(super) fn text_handle(&mut self, text: VirtualRegister) -> VirtualRegister {
+        let out = self.copy(text);
+        self.unless_short_text(text, |ctx| {
+            let handle = ctx.call_for_word("aot_make_string", &[text]);
+            ctx.emit(MachineInstruction::Move {
+                dst: reg(out),
+                src: reg(handle),
+            });
+        });
+        out
+    }
+
     /// Release what a field had. Mostly the object still owns it too.
     pub(super) fn release_field_value(&mut self, value: VirtualRegister) {
         if !self.can_reach_slots() {
