@@ -126,10 +126,145 @@ unsafe extern "C" fn adesh_exception_cleanup(_reason: c_int, exc: *mut UnwindExc
     }
 }
 
+// Compiled code enters the unwinder here. No Rust function may be on the stack
+// while an exception goes through it: with `panic = "abort"`, as in release
+// builds, Rust ends the process where one passes. So Rust only prepares the
+// exception, and returns before it is raised.
+//
+// `_Unwind_RaiseException` returns if nothing catches the exception.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+macro_rules! raising_entry {
+    ($name:literal, $prepare:path) => {
+        core::arch::global_asm!(
+            concat!(".pushsection .text.", $name, ",\"ax\",@progbits"),
+            concat!(".globl ", $name),
+            concat!(".type ", $name, ", @function"),
+            concat!($name, ":"),
+            ".cfi_startproc",
+            "sub rsp, 24",
+            ".cfi_adjust_cfa_offset 24",
+            "call {prepare}",
+            "mov [rsp + 8], rax",
+            "mov rdi, rax",
+            "call _Unwind_RaiseException@PLT",
+            "mov rdi, [rsp + 8]",
+            "mov esi, eax",
+            "call {uncaught}",
+            "ud2",
+            ".cfi_endproc",
+            concat!(".size ", $name, ", . - ", $name),
+            ".popsection",
+            prepare = sym $prepare,
+            uncaught = sym report_uncaught,
+        );
+    };
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+raising_entry!("adesh_rt_unwind_throw_pending", prepare_pending);
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+raising_entry!("adesh_rt_unwind_throw", prepare_throw);
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+raising_entry!("adesh_rt_unwind_rethrow", prepare_rethrow);
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+core::arch::global_asm!(
+    ".pushsection .text.adesh_rt_unwind_resume,\"ax\",@progbits",
+    ".globl adesh_rt_unwind_resume",
+    ".type adesh_rt_unwind_resume, @function",
+    "adesh_rt_unwind_resume:",
+    ".cfi_startproc",
+    "sub rsp, 8",
+    ".cfi_adjust_cfa_offset 8",
+    "call {prepare}",
+    "mov rdi, rax",
+    "call _Unwind_Resume@PLT",
+    "ud2",
+    ".cfi_endproc",
+    ".size adesh_rt_unwind_resume, . - adesh_rt_unwind_resume",
+    ".popsection",
+    prepare = sym prepare_resume,
+);
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 unsafe extern "C-unwind" {
-    fn _Unwind_RaiseException(exc: *mut UnwindExceptionHeader) -> c_int;
-    fn _Unwind_Resume(exc: *mut UnwindExceptionHeader) -> !;
+    /// Throw the pending exception.
+    pub fn adesh_rt_unwind_throw_pending() -> !;
+    /// Throw the value of a handle, which the caller keeps.
+    pub fn adesh_rt_unwind_throw(val_handle: u64) -> !;
+    /// Throw the value of a handle that was caught before.
+    pub fn adesh_rt_unwind_rethrow(val_handle: u64) -> !;
+    /// Go on unwinding after a landing pad cleaned up.
+    pub fn adesh_rt_unwind_resume(exc_ptr: u64) -> !;
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+extern "C" fn prepare_pending() -> *mut AdeshUnwindException {
+    new_exception(crate::aot_get_exception(), 0)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+extern "C" fn prepare_throw(val_handle: u64) -> *mut AdeshUnwindException {
+    new_exception(durable(val_handle), 0)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+extern "C" fn prepare_rethrow(val_handle: u64) -> *mut AdeshUnwindException {
+    new_exception(durable(val_handle), 1)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+extern "C" fn prepare_resume(exc_ptr: u64) -> u64 {
+    pop_cleanup();
+    if exc_ptr == 0 {
+        abort_without_exception();
+    }
+    exc_ptr
+}
+
+/// An exception that owns the value of `durable_handle`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn new_exception(durable_handle: u64, rethrown: u8) -> *mut AdeshUnwindException {
+    Box::into_raw(Box::new(AdeshUnwindException {
+        header: UnwindExceptionHeader {
+            exception_class: ADESH_EXCEPTION_CLASS,
+            exception_cleanup: Some(adesh_exception_cleanup),
+            private_1: 0,
+            private_2: 0,
+        },
+        payload_handle: durable_handle,
+        exception_tag: 0,
+        rethrown,
+    }))
+}
+
+/// The unwinder found no `catch`, or failed with `rc`.
+///
+/// # Safety
+/// `exc` must come from [`new_exception`] and not be used again.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+unsafe extern "C" fn report_uncaught(exc: *mut AdeshUnwindException, rc: c_int) -> ! {
+    // SAFETY: guaranteed by the caller.
+    let payload = unsafe { Box::from_raw(exc) }.payload_handle;
+    let msg_preview = format_exception_value(&unpack_aot_arg(payload));
+    let mut stderr = std::io::stderr();
+    let _ = writeln!(
+        stderr,
+        "adesh runtime: unhandled exception (unwind rc={rc}): {msg_preview}"
+    );
+    let _ = stderr.flush();
+    std::process::exit(101);
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn abort_without_exception() -> ! {
+    let mut stderr = std::io::stderr();
+    let _ = writeln!(
+        stderr,
+        "adesh runtime: invalid null unwind state in adesh_rt_unwind_resume; aborting"
+    );
+    let _ = stderr.flush();
+    std::process::abort();
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -827,8 +962,9 @@ fn abort_double_exception() -> ! {
 }
 
 /// Where the unwinder does not tell which frames an exception leaves.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn abort_in_cleanup() {
-    if cfg!(not(all(target_os = "linux", target_arch = "x86_64"))) && current_cleanup().is_some() {
+    if current_cleanup().is_some() {
         abort_double_exception();
     }
 }
@@ -851,54 +987,21 @@ fn durable(val_handle: u64) -> u64 {
     }
 }
 
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn raise_exception_internal(val_handle: u64, rethrown: u8) -> ! {
     abort_in_cleanup();
     raise_owned(durable(val_handle), rethrown)
 }
 
 /// Raise an exception that owns the value of `durable_handle`.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 fn raise_owned(durable_handle: u64, rethrown: u8) -> ! {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        let exc = Box::new(AdeshUnwindException {
-            header: UnwindExceptionHeader {
-                exception_class: ADESH_EXCEPTION_CLASS,
-                exception_cleanup: Some(adesh_exception_cleanup),
-                private_1: 0,
-                private_2: 0,
-            },
-            payload_handle: durable_handle,
-            exception_tag: 0,
-            rethrown,
-        });
-        let exc_ptr = Box::into_raw(exc);
-        let rc = unsafe { _Unwind_RaiseException(&mut (*exc_ptr).header) };
-        // `_Unwind_RaiseException` only returns on unhandled exception or fatal
-        // unwind error. Clean up the exception box before exiting non-zero.
-        let payload = unsafe {
-            let h = (*exc_ptr).payload_handle;
-            drop(Box::from_raw(exc_ptr));
-            h
-        };
-        let msg_preview = format_exception_value(&unpack_aot_arg(payload));
-        let mut stderr = std::io::stderr();
-        let _ = writeln!(
-            stderr,
-            "adesh runtime: unhandled exception (unwind rc={rc}): {msg_preview}"
-        );
-        let _ = stderr.flush();
-        std::process::exit(101);
-    }
-
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
         win64_seh::raise_win64_exception(durable_handle, rethrown)
     }
 
-    #[cfg(not(any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )))]
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     {
         let _ = rethrown;
         let msg_preview = format_exception_value(&unpack_aot_arg(durable_handle));
@@ -910,6 +1013,7 @@ fn raise_owned(durable_handle: u64, rethrown: u8) -> ! {
 }
 
 /// Throw an Adesh exception using real native two-phase stack unwinding.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn adesh_rt_unwind_throw_pending() -> ! {
     abort_in_cleanup();
@@ -917,12 +1021,14 @@ pub extern "C-unwind" fn adesh_rt_unwind_throw_pending() -> ! {
 }
 
 /// Throw the value of a handle, which the caller keeps.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn adesh_rt_unwind_throw(val_handle: u64) -> ! {
     raise_exception_internal(val_handle, 0)
 }
 
 /// Rethrow an Adesh exception using real native two-phase stack unwinding.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn adesh_rt_unwind_rethrow(val_handle: u64) -> ! {
     raise_exception_internal(val_handle, 1)
@@ -980,17 +1086,10 @@ pub extern "C" fn adesh_rt_unwind_cleanup_exit() -> i64 {
 }
 
 /// Resume stack unwinding after a `Cleanup` landing pad finishes all drops/defers/scope exits.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn adesh_rt_unwind_resume(exc_ptr: u64) -> ! {
     pop_cleanup();
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        if exc_ptr != 0 {
-            unsafe {
-                _Unwind_Resume(exc_ptr as *mut UnwindExceptionHeader);
-            }
-        }
-    }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
         win64_seh::resume_unwind(exc_ptr)
@@ -998,12 +1097,6 @@ pub extern "C-unwind" fn adesh_rt_unwind_resume(exc_ptr: u64) -> ! {
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
     {
         let _ = exc_ptr;
-        let mut stderr = std::io::stderr();
-        let _ = writeln!(
-            stderr,
-            "adesh runtime: invalid null unwind state in adesh_rt_unwind_resume; aborting"
-        );
-        let _ = stderr.flush();
-        std::process::abort();
+        abort_without_exception()
     }
 }
