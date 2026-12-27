@@ -4843,3 +4843,67 @@ both 34 33 595
 kept 313 2"#,
     );
 }
+
+/// Short texts are compared without the runtime, longer ones with it.
+#[test]
+fn texts_are_compared_with_literals_of_every_length() {
+    assert_prints(
+        r##"fn kind(s: string): string {
+    if (s == "") { return "empty"; }
+    if (s == "a") { return "one"; }
+    if ("hello" == s) { return "five"; }
+    if (s == "hello!") { return "six"; }
+    if (s != "é") { return "other"; }
+    return "accent";
+}
+fn main() {
+    let long = "hello";
+    for (i in 0..3) { long = long + "!"; }
+    for (s in ["", "a", "b", "hello", "hello!", "é", long, "hell"]) { print(kind(s)); }
+    let built = "hel";
+    built = built + "lo";
+    print(built == "hello", built != "hello", built == "hellp");
+    let hits = 0;
+    for (i in 0..8) { if (long[i] == "l") { hits = hits + 1; } }
+    print(hits, long == "hello!!!", (long + "x") == "a", ("a" + "") == "a");
+    let word: string = "ab";
+    while (word != "abccc") { word = word + "c"; }
+    print(word);
+}
+main();
+"##,
+        "empty\none\nother\nfive\nsix\naccent\nother\nother\ntrue false false\n2 true false true\nabccc",
+    );
+}
+
+/// Arguments are computed where the call takes them, and results are saved
+/// from where it leaves them.
+#[test]
+fn arguments_and_results_survive_other_calls() {
+    assert_prints(
+        r#"fn last(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64): i64 { return a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000; }
+fn turn(n: i64, a: i64, b: i64, c: i64): i64 {
+    if (n == 0) { return last(c - 1, b - 1, a - 1, a + b, b + c, c + a); }
+    return turn(n - 1, b + 1, c - 1, a);
+}
+fn sums(n: i64, m: i64): i64 {
+    if (n < 2) { return n + m; }
+    let x = sums(n - 1, m + 1);
+    let y = sums(n - 2, m - 1);
+    let z = sums(n / 2, x - y);
+    return (x ^ y) + z - (n - x);
+}
+fn drop_to(n: i64, limit: i64): i64 {
+    let total = 0;
+    while (n > limit) { total = total + turn(n & 3, n - 1, limit - n, n); n = n - 1; }
+    return total + n;
+}
+fn main() {
+    print(last(1, 2, 3, 4, 5, 6), turn(5, 1, 2, 3), turn(2, 9, 8, 7));
+    print(sums(9, 1), sums(6, 0 - 4), drop_to(20, 3));
+}
+main();
+"#,
+        "654321 633192 1785678\n76848 2 25578486",
+    );
+}
