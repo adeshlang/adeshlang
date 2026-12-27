@@ -8,6 +8,7 @@
 
 use cranelift_codegen::cursor::{Cursor, FuncCursor};
 use cranelift_codegen::dominator_tree::DominatorTree;
+use cranelift_codegen::entity::SecondaryMap;
 use cranelift_codegen::flowgraph::ControlFlowGraph;
 use cranelift_codegen::ir::condcodes::{CondCode, IntCC};
 use cranelift_codegen::ir::{
@@ -157,26 +158,88 @@ fn shape(func: &Function, value: Value) -> Shape {
     Shape::Other
 }
 
+/// `.1 .0 .2` is true.
+#[derive(Clone, Copy)]
+struct Condition(IntCC, Side, Side);
+
 struct Facts<'a> {
     func: &'a Function,
     cfg: ControlFlowGraph,
     dom: DominatorTree,
     order: Vec<Block>,
-    ranges: HashMap<Value, Range>,
+    ranges: SecondaryMap<Value, Option<Range>>,
+    /// What is true in a block because of the only branch that leads there,
+    /// and the next block above it that has such a condition.
+    conditions: SecondaryMap<Block, Option<Condition>>,
+    above: SecondaryMap<Block, Option<Block>>,
+    /// The branches of reachable blocks that pass a value for a parameter:
+    /// the block, the value, and what is true if the branch is taken. `None`
+    /// if something else than a value is passed.
+    passed: SecondaryMap<Value, Option<Vec<Passed>>>,
 }
+
+type Passed = (Block, Value, Option<Condition>);
 
 impl<'a> Facts<'a> {
     fn new(func: &'a Function) -> Self {
         let cfg = ControlFlowGraph::with_function(func);
         let dom = DominatorTree::with_function(func, &cfg);
-        let order = dom.cfg_rpo().copied().collect();
-        Self {
+        let order: Vec<Block> = dom.cfg_rpo().copied().collect();
+        let mut facts = Self {
             func,
             cfg,
             dom,
             order,
-            ranges: HashMap::new(),
+            ranges: SecondaryMap::new(),
+            conditions: SecondaryMap::new(),
+            above: SecondaryMap::new(),
+            passed: SecondaryMap::new(),
+        };
+        for at in 0..facts.order.len() {
+            let block = facts.order[at];
+            let mut preds = facts.cfg.pred_iter(block);
+            if let (Some(pred), None) = (preds.next(), preds.next()) {
+                facts.conditions[block] = facts.taken(pred.inst, block);
+            }
+            // Dominators come earlier in this order.
+            facts.above[block] = facts.dom.idom(block).and_then(|up| {
+                let holds = facts.conditions[up].is_some();
+                if holds { Some(up) } else { facts.above[up] }
+            });
+            for (num, &param) in func.dfg.block_params(block).iter().enumerate() {
+                facts.passed[param] = facts.incoming(block, num);
+            }
         }
+        facts
+    }
+
+    /// What is true if the branch `inst` goes to `block`.
+    fn taken(&self, inst: Inst, block: Block) -> Option<Condition> {
+        let InstructionData::Brif { arg, blocks, .. } = &self.func.dfg.insts[inst] else {
+            return None;
+        };
+        let lists = &self.func.dfg.value_lists;
+        let (yes, no) = (blocks[0].block(lists), blocks[1].block(lists));
+        if yes == no {
+            return None;
+        }
+        let (mut condition, mut holds) = (*arg, yes == block);
+        // Conditions are often compared with zero, more than once.
+        for _ in 0..4 {
+            let (cc, left, right) = self.comparison(condition)?;
+            if let Side::Value(inner) = left
+                && self.comparison(inner).is_some()
+                && right == Side::Number(0)
+                && matches!(cc, IntCC::Equal | IntCC::NotEqual)
+            {
+                holds = holds == (cc == IntCC::NotEqual);
+                condition = inner;
+                continue;
+            }
+            let cc = if holds { cc } else { cc.complement() };
+            return Some(Condition(cc, left, right));
+        }
+        None
     }
 
     fn full(&self, value: Value) -> Range {
@@ -185,14 +248,15 @@ impl<'a> Facts<'a> {
 
     fn range(&self, value: Value) -> Range {
         let full = self.full(value);
-        self.ranges.get(&value).copied().unwrap_or(full)
+        self.ranges[value].unwrap_or(full)
     }
 
-    /// The arguments that the branches to `block` pass for its parameter
-    /// `num`, with the block each comes from. `None` if one is not a value.
-    fn incoming(&self, block: Block, num: usize) -> Option<Vec<(Block, Value)>> {
-        let mut all = Vec::new();
+    fn incoming(&self, block: Block, num: usize) -> Option<Vec<Passed>> {
+        let mut all: Vec<Passed> = Vec::new();
         for pred in self.cfg.pred_iter(block) {
+            if !self.dom.is_reachable(pred.block) {
+                continue;
+            }
             let data = &self.func.dfg.insts[pred.inst];
             for call in
                 data.branch_destination(&self.func.dfg.jump_tables, &self.func.dfg.exception_tables)
@@ -203,9 +267,8 @@ impl<'a> Facts<'a> {
                 let BlockArg::Value(value) = call.args(&self.func.dfg.value_lists).nth(num)? else {
                     return None;
                 };
-                let pair = (pred.block, value);
-                if !all.contains(&pair) {
-                    all.push(pair);
+                if !all.iter().any(|(b, v, _)| (*b, *v) == (pred.block, value)) {
+                    all.push((pred.block, value, self.taken(pred.inst, block)));
                 }
             }
         }
@@ -215,50 +278,28 @@ impl<'a> Facts<'a> {
     /// The range of `value` in `block`, with the conditions that led there.
     fn range_in(&self, value: Value, block: Block) -> Range {
         let mut range = self.range(value);
+        if range.0 == range.1 {
+            return range;
+        }
         let mut at = Some(block);
         for _ in 0..MAX_CONDITIONS {
             let Some(here) = at else { break };
-            let mut preds = self.cfg.pred_iter(here);
-            if let (Some(pred), None) = (preds.next(), preds.next())
-                && let InstructionData::Brif { arg, blocks, .. } = &self.func.dfg.insts[pred.inst]
-            {
-                let lists = &self.func.dfg.value_lists;
-                let (yes, no) = (blocks[0].block(lists), blocks[1].block(lists));
-                if yes != no {
-                    range = self.assume(range, value, *arg, yes == here);
-                }
+            if let Some(condition) = self.conditions[here] {
+                range = self.assume(range, value, condition);
             }
-            at = self.dom.idom(here);
+            at = self.above[here];
         }
         range
     }
 
-    /// `range` of `value` where `condition` is nonzero, or zero.
-    fn assume(&self, range: Range, value: Value, condition: Value, holds: bool) -> Range {
-        let (mut condition, mut holds) = (condition, holds);
-        // Conditions are often compared with zero, more than once.
-        for _ in 0..4 {
-            let Some((cc, left, right)) = self.comparison(condition) else {
-                return range;
-            };
-            if let Side::Value(inner) = left
-                && self.comparison(inner).is_some()
-                && self.side(right) == Range(0, 0)
-                && matches!(cc, IntCC::Equal | IntCC::NotEqual)
-            {
-                holds = holds == (cc == IntCC::NotEqual);
-                condition = inner;
-                continue;
-            }
-            let cc = if holds { cc } else { cc.complement() };
-            let mut range = range;
-            if left == Side::Value(value) {
-                range = range.assume(cc, self.side(right));
-            }
-            if right == Side::Value(value) {
-                range = range.assume(cc.swap_args(), self.side(left));
-            }
-            return range;
+    /// `range` of `value` where `condition` is true.
+    fn assume(&self, mut range: Range, value: Value, condition: Condition) -> Range {
+        let Condition(cc, left, right) = condition;
+        if left == Side::Value(value) {
+            range = range.assume(cc, self.side(right));
+        }
+        if right == Side::Value(value) {
+            range = range.assume(cc.swap_args(), self.side(left));
         }
         range
     }
@@ -269,7 +310,7 @@ impl<'a> Facts<'a> {
         };
         match self.func.dfg.insts[inst] {
             InstructionData::IntCompare { cond, args, .. } => {
-                Some((cond, Side::Value(args[0]), Side::Value(args[1])))
+                Some((cond, self.known_side(args[0]), self.known_side(args[1])))
             }
             InstructionData::IntCompareImm { cond, arg, imm, .. } => {
                 let number = immediate(imm.bits(), self.func.dfg.value_type(arg));
@@ -277,6 +318,19 @@ impl<'a> Facts<'a> {
             }
             _ => None,
         }
+    }
+
+    fn known_side(&self, value: Value) -> Side {
+        if let ValueDef::Result(inst, 0) = self.func.dfg.value_def(value)
+            && let InstructionData::UnaryImm {
+                opcode: Opcode::Iconst,
+                imm,
+            } = self.func.dfg.insts[inst]
+        {
+            let number = immediate(imm.bits(), self.func.dfg.value_type(value));
+            return Side::Number(number.0);
+        }
+        Side::Value(value)
     }
 
     fn side(&self, side: Side) -> Range {
@@ -364,28 +418,18 @@ impl<'a> Facts<'a> {
 
     /// The range of a block parameter, from what is passed for it. `None` if
     /// no block that was visited passes one.
-    fn parameter(&self, block: Block, num: usize, full: Range) -> Option<Range> {
-        let Some(incoming) = self.incoming(block, num) else {
+    fn parameter(&self, param: Value, full: Range) -> Option<Range> {
+        let Some(incoming) = &self.passed[param] else {
             return Some(full);
         };
         incoming
-            .into_iter()
-            .filter(|(from, value)| self.dom.is_reachable(*from) && self.ranges.contains_key(value))
-            .map(|(from, value)| {
-                let range = self.range_in(value, from);
-                // The branch itself says something, too.
-                let last = self.func.layout.last_inst(from);
-                let Some(InstructionData::Brif { arg, blocks, .. }) =
-                    last.map(|inst| &self.func.dfg.insts[inst])
-                else {
-                    return range;
-                };
-                let lists = &self.func.dfg.value_lists;
-                let (yes, no) = (blocks[0].block(lists), blocks[1].block(lists));
-                if yes == no {
-                    range
-                } else {
-                    self.assume(range, value, *arg, yes == block)
+            .iter()
+            .filter(|(_, value, _)| self.ranges[*value].is_some())
+            .map(|(from, value, taken)| {
+                let range = self.range_in(*value, *from);
+                match taken {
+                    Some(condition) => self.assume(range, *value, *condition),
+                    None => range,
                 }
             })
             .reduce(Range::join)
@@ -395,13 +439,14 @@ impl<'a> Facts<'a> {
     fn solve(&mut self) -> bool {
         let func = self.func;
         let limits = self.limits();
-        let position: HashMap<Block, usize> =
-            (0..).zip(&self.order).map(|(i, b)| (*b, i)).collect();
+        let mut position: SecondaryMap<Block, Option<usize>> = SecondaryMap::new();
+        for (at, block) in self.order.iter().enumerate() {
+            position[*block] = Some(at);
+        }
         // Any cycle passes a block that an earlier or equal one follows.
         let widens: HashSet<Block> = (self.order.iter().copied())
             .filter(|block| {
-                (self.cfg.pred_iter(*block))
-                    .any(|pred| position.get(&pred.block) >= position.get(block))
+                (self.cfg.pred_iter(*block)).any(|pred| position[pred.block] >= position[*block])
             })
             .collect();
         let mut growths: HashMap<Value, u8> = HashMap::new();
@@ -417,16 +462,16 @@ impl<'a> Facts<'a> {
             }
             let mut changed = false;
             for &block in &order {
-                for (num, &param) in func.dfg.block_params(block).iter().enumerate() {
+                for &param in func.dfg.block_params(block) {
                     let full = self.full(param);
                     let is_int = func.dfg.value_type(param).is_int();
                     let new = if Some(block) == entry || !is_int {
                         Some(full)
                     } else {
-                        self.parameter(block, num, full)
+                        self.parameter(param, full)
                     };
                     let Some(mut new) = new else { continue };
-                    let old = self.ranges.get(&param).copied();
+                    let old = self.ranges[param];
                     if let (Some(old), 0) = (old, narrowing) {
                         new = new.join(old);
                         if new != old && widens.contains(&block) {
@@ -438,7 +483,7 @@ impl<'a> Facts<'a> {
                         }
                     }
                     if old != Some(new) {
-                        self.ranges.insert(param, new);
+                        self.ranges[param] = Some(new);
                         changed = true;
                     }
                 }
@@ -451,12 +496,12 @@ impl<'a> Facts<'a> {
                             None
                         };
                         let mut new = known.unwrap_or_else(|| self.full(result));
-                        let old = self.ranges.get(&result).copied();
+                        let old = self.ranges[result];
                         if let (Some(old), 0) = (old, narrowing) {
                             new = new.join(old);
                         }
                         if old != Some(new) {
-                            self.ranges.insert(result, new);
+                            self.ranges[result] = Some(new);
                             changed = true;
                         }
                     }
@@ -551,11 +596,12 @@ struct Growth {
 impl Sums<'_> {
     fn passed(&self, lp: Loop, num: usize) -> Option<(Vec<(Block, Value)>, Vec<(Block, Value)>)> {
         let header = self.loops.loop_header(lp);
-        let incoming = self.facts.incoming(header, num)?;
+        let param = *self.facts.func.dfg.block_params(header).get(num)?;
+        let incoming = self.facts.passed[param].as_ref()?;
         let layout = &self.facts.func.layout;
         Some(
-            (incoming.into_iter())
-                .filter(|(from, _)| self.facts.dom.is_reachable(*from))
+            (incoming.iter())
+                .map(|(from, value, _)| (*from, *value))
                 .partition(|(from, _)| self.facts.dom.dominates(header, *from, layout)),
         )
     }
@@ -634,10 +680,11 @@ impl Sums<'_> {
                 })
             }
             ValueDef::Param(block, num) => {
+                let facts = self.facts;
                 let Some(inner) = self.loops.is_loop_header(block) else {
                     let mut all: Option<Growth> = None;
-                    for (_, value) in self.facts.incoming(block, num)? {
-                        let growth = self.growth(value, base, lp, open)?;
+                    for (_, next, _) in facts.passed[value].as_ref()? {
+                        let growth = self.growth(*next, base, lp, open)?;
                         all = Some(match all {
                             None => growth,
                             Some(all) => either(all, growth),
