@@ -126,7 +126,14 @@ B1. Objects that refer to each other in a circle are never freed. Write a design
 first: weak references exist, a cycle collector is a decision for the user.
 B2. Fast arrays and slots end when the program starts a thread. This is the largest
 gain left for real programs, and the riskiest: show that no data race is possible.
-B3. `split`, `throw` and `catch`, untyped arrays and dictionaries are slow.
+B3. In executables, splitting at one character, catching a text of at most eight bytes,
+`push` and `pop` of an untyped array, and reading a dictionary field copy less
+(`crates/adesh-runtime/src/sequence_methods.rs`, `words.rs`, `lib.rs`, test
+`split_untyped_containers_and_caught_texts`). At `-O2`, 20,000 rounds took 71.2, 5.66, 68.9 and 21.8 million instructions for
+those programs, from 92.3, 35.3, 90.7 and 28.4 million at `7c79f5b0`.
+Left: a longer pattern, a longer caught text, writing a field and indexing an untyped array
+still copy, and both JITs give `["a", "b"]` for `"ab".split("")` where the interpreter
+and executables give `["", "a", "b", ""]`.
 B4. Floating point on AArch64 and RISC-V, where most such programs are rejected.
 B5. Range checks for numbers in class fields of a narrow type.
 B6. Linker: read each input once, link in parallel with the same output for any

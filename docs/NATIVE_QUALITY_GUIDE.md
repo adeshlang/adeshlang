@@ -142,7 +142,9 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
    it still ends the process.
 5. Fast arrays and slots end when a program starts a thread. A change here must
    show that no data race is possible.
-6. `split`, `throw` and `catch`, and untyped arrays and dictionaries are slow.
+6. A pattern of several characters, a caught text longer than eight bytes, writing a
+   dictionary field, and indexing an untyped array still copy through the handle table.
+   `"ab".split("")` differs on both JITs.
 7. Floating point on AArch64 and RISC-V.
 8. Compiled code does not check the range of numbers stored in class fields
    with a narrow type.
