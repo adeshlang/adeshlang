@@ -122,8 +122,17 @@ in `--njit`; the interpreter refuses to read `*p`; and `--adesh-njit` prints a p
 
 ## Group B: after the merge, one PR each
 
-B1. Objects that refer to each other in a circle are never freed. Write a design
-first: weak references exist, a cycle collector is a decision for the user.
+B1. `weak instance` observes a class instance without keeping it alive, on every
+engine (`src/parsing/weak_instances.rs`, `crates/adesh-runtime/src/weak_instance.rs`,
+`src/backends/common/builtins/weak_instance.rs`, test
+`weak_references_to_instances_do_not_keep_them`). `is_alive()` and `upgrade()` work;
+`strong_count()` and `weak_count()` are errors. Left: cycles without a weak link are
+still never freed (a cycle collector is a decision for the user); in a program with
+`share`, `weak w = instance` works only in the interpreter; compiled code mishandles
+class methods named `is_alive`, `upgrade`, `strong_count` or `weak_count`, and in
+such a program also those of a weak instance reference; and
+`--adesh-njit` keeps an instance that an untyped variable got from a function that
+returns `w.upgrade()`.
 B2. Fast arrays and slots end when the program starts a thread. This is the largest
 gain left for real programs, and the riskiest: show that no data race is possible.
 B3. `split`, `throw` and `catch`, untyped arrays and dictionaries are slow.
