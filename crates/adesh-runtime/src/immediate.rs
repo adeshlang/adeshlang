@@ -351,8 +351,15 @@ pub fn decode(word: u64) -> Option<RuntimeValue> {
         KIND_U64 => RuntimeValue::U64(payload),
         KIND_STR => {
             let len = MAX_STR - (payload.leading_zeros() as usize - 24) / 8;
-            let text = &payload.to_le_bytes()[..len];
-            RuntimeValue::String(std::str::from_utf8(text).ok()?.to_owned())
+            let bytes = payload.to_le_bytes();
+            let text = &bytes[..len];
+            let text = if payload & NOT_ASCII == 0 {
+                // SAFETY: every byte is ASCII.
+                unsafe { std::str::from_utf8_unchecked(text) }
+            } else {
+                std::str::from_utf8(text).ok()?
+            };
+            RuntimeValue::String(text.to_owned())
         }
         KIND_F64 => RuntimeValue::F64(f64::from_bits(payload << F64_ZEROS)),
         KIND_VARIANT => RuntimeValue::Enum(std::sync::Arc::new(EnumValue::from_word(word)?)),
@@ -399,6 +406,27 @@ pub fn text(word: u64, bytes: &mut [u8; 8]) -> Option<&str> {
         return Some(unsafe { std::str::from_utf8_unchecked(&bytes[..len]) });
     }
     std::str::from_utf8(&bytes[..len]).ok()
+}
+
+/// Whether [`decode`] gives a string for `word`.
+#[inline]
+pub fn is_text(word: u64) -> bool {
+    if word >> KIND_SHIFT != SHORT_TEXT {
+        return false;
+    }
+    let payload = word & PAYLOAD;
+    if payload & NOT_ASCII == 0 {
+        return true;
+    }
+    let len = MAX_STR - (payload.leading_zeros() as usize - 24) / 8;
+    std::str::from_utf8(&payload.to_le_bytes()[..len]).is_ok()
+}
+
+/// Whether `word` is a short string that [`encode`] would give back unchanged.
+#[inline]
+pub fn is_canonical_text(word: u64) -> bool {
+    let mut bytes = [0; 8];
+    text(word, &mut bytes).is_some_and(|text| string(text.as_bytes()) == Some(word))
 }
 
 const NOT_ASCII: u64 = 0x8080_8080_8080_8080;
@@ -464,6 +492,30 @@ mod tests {
             let word = encode(&value).unwrap();
             assert_eq!(integer(word), expected);
             assert_eq!(text(word, &mut [0; 8]), None);
+        }
+    }
+
+    #[test]
+    fn short_text_is_known_without_a_value() {
+        let mut words: Vec<u64> = ["", "a", "é", "abcde", "日x"]
+            .iter()
+            .map(|s| encode_str(s).unwrap())
+            .collect();
+        words.extend([0xFF, 0xC3, 0x61_00_62, 0xE6_97].map(|p| tagged(KIND_STR, p)));
+        words.extend([0, 7, NULL_WORD, encode(&V::Int(3)).unwrap()]);
+        for word in words {
+            let decoded = decode(word);
+            assert_eq!(
+                is_text(word),
+                matches!(decoded, Some(V::String(_))),
+                "{word:x}"
+            );
+            let again = decoded.as_ref().and_then(encode);
+            assert_eq!(
+                is_canonical_text(word),
+                is_text(word) && again == Some(word),
+                "{word:x}"
+            );
         }
     }
 

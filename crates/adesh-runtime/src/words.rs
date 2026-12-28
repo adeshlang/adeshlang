@@ -208,6 +208,17 @@ unsafe fn with_place<R>(
         Go(InstanceRef, &'p [Step]),
     }
     let mut change = Some(change);
+    if path.is_empty() {
+        let done = with_root(root, |value| {
+            if matches!(value, RuntimeValue::Instance(_)) {
+                return None;
+            }
+            change.take().map(|change| change(value))
+        })?;
+        if let Some(result) = done {
+            return Some(Ok(result));
+        }
+    }
     let mut keys = Vec::new();
     let known;
     let mut path = path;

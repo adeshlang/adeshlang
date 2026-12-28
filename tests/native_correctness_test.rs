@@ -6695,3 +6695,49 @@ fn a_container_destroys_its_instances() {
         assert_eq!(text(&output.stdout), expected, "{engine}");
     }
 }
+
+/// `split`, `push` and `pop` of untyped arrays, keys of dictionaries and caught
+/// short texts.
+#[test]
+fn split_untyped_containers_and_caught_texts() {
+    assert_prints(
+        r#"fn id(x) { return x; }
+fn main() {
+  print("a b  c".split(" "));
+  print("a--b--".split("--"));
+  print("é,ü".split(","));
+  print("".split(","));
+  let a = id([1, "two"]);
+  a.push(3);
+  print(a.push("four"));
+  print(a.pop(), a.pop(), a);
+  a[0] = 9;
+  print(a[0]);
+  let d = id({ x: 1 });
+  d["x"] = 2;
+  d["y"] = "z";
+  print(d["x"], d["y"], d["q"]);
+  try { throw "x"; } catch (e) { print(e, e.len()); }
+  try { throw "é"; } catch (e) { print(e); }
+  try { throw true; } catch (e) { print(e); }
+  try { throw 5; } catch (e) { print(e + 1); }
+  let none = id([]);
+  try { none.pop(); } catch (e) { print(e); }
+}
+main();
+"#,
+        r#"["a", "b", "", "c"]
+["a", "b", ""]
+["é", "ü"]
+[""]
+[1, "two", 3, "four"]
+four 3 [1, "two"]
+9
+2 z null
+x 1
+é
+true
+6
+Cannot pop from empty array"#,
+    );
+}
