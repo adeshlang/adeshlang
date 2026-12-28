@@ -9,7 +9,6 @@
 
 use super::RuntimeValue;
 use super::promises::PROMISE_RUNTIME;
-use crate::utils::collections::FastMap;
 
 #[inline]
 pub fn adesh_rv_to_core_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeValue {
@@ -29,7 +28,7 @@ pub fn adesh_rv_to_core_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeValue {
             RuntimeValue::Tuple(arr.iter().map(adesh_rv_to_core_rv).collect())
         }
         adesh_runtime::RuntimeValue::Object(map) => {
-            let mut out = FastMap::default();
+            let mut out = crate::utils::collections::ObjectMap::default();
             for (k, val) in map {
                 out.insert(k.to_string(), adesh_rv_to_core_rv(val));
             }

@@ -11,7 +11,6 @@ use super::sync_api::*;
 use super::thread_api::*;
 use crate::parsing::ast::{BuiltinEnv, Value};
 use crate::stdlib::registry::BuiltinRegistry;
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::OnceLock;
 
 struct CachedModule(Value);
@@ -30,7 +29,7 @@ pub fn build_thread_module_object() -> Value {
 }
 
 fn build_thread_module_object_inner() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "spawn", builtin_spawn);
     insert_fn(&mut m, "spawn_named", builtin_spawn_named);
     insert_fn(&mut m, "current", builtin_current);

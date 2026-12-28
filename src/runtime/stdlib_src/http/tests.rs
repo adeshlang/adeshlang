@@ -549,7 +549,7 @@ mod tests {
         );
 
         // Valid payload validation
-        let mut valid_data = crate::utils::collections::FastMap::default();
+        let mut valid_data = crate::utils::collections::ObjectMap::default();
         valid_data.insert(
             "email".to_string(),
             Value::Str("admin@adeshlang.org".to_string()),
@@ -564,7 +564,7 @@ mod tests {
         );
 
         // Invalid payload validation (invalid email & code)
-        let mut invalid_data = crate::utils::collections::FastMap::default();
+        let mut invalid_data = crate::utils::collections::ObjectMap::default();
         invalid_data.insert("email".to_string(), Value::Str("not-an-email".to_string()));
         invalid_data.insert(
             "invite_code".to_string(),
@@ -1558,7 +1558,6 @@ mod tests {
         use super::super::domain_types::DomainTypeKind;
         use super::super::schema::{DTOMode, FieldSpec, FieldType, Schema};
         use crate::parsing::ast::Value;
-        use crate::utils::collections::FastMap;
         use std::sync::Arc;
 
         let mut user_schema = Schema::new("CreateUser").with_mode(DTOMode::Strict);
@@ -1569,7 +1568,7 @@ mod tests {
         ));
         user_schema.add_field(FieldSpec::new("password", FieldType::String).secret());
 
-        let mut valid_map = FastMap::default();
+        let mut valid_map = crate::utils::collections::ObjectMap::default();
         valid_map.insert("username".to_string(), Value::Str("ajay".to_string()));
         valid_map.insert(
             "email".to_string(),
@@ -1593,7 +1592,7 @@ mod tests {
         }
 
         // Strict mode unknown property rejection test
-        let mut invalid_map = FastMap::default();
+        let mut invalid_map = crate::utils::collections::ObjectMap::default();
         invalid_map.insert("username".to_string(), Value::Str("ajay".to_string()));
         invalid_map.insert(
             "email".to_string(),
@@ -1627,7 +1626,6 @@ mod tests {
         use super::super::api::adesh_val_to_serde_json;
         use super::super::schema::{FieldSpec, FieldType, Schema};
         use crate::parsing::ast::Value;
-        use crate::utils::collections::FastMap;
         use std::sync::Arc;
 
         let mut schema = Schema::new("Item");
@@ -1635,7 +1633,7 @@ mod tests {
         schema.add_field(FieldSpec::new("count", FieldType::Int));
 
         // 1. Integer Preservation Test
-        let mut valid_map = FastMap::default();
+        let mut valid_map = crate::utils::collections::ObjectMap::default();
         valid_map.insert("age".to_string(), Value::I64(28));
         valid_map.insert("count".to_string(), Value::I64(100));
         let input = Value::Object(Arc::new(valid_map));
@@ -1652,7 +1650,7 @@ mod tests {
         assert_eq!(json_str, r#"{"age":28,"count":100}"#);
 
         // 2. Fractional Value Rejection for Integer Field Test
-        let mut frac_map = FastMap::default();
+        let mut frac_map = crate::utils::collections::ObjectMap::default();
         frac_map.insert("age".to_string(), Value::Number(28.5));
         frac_map.insert("count".to_string(), Value::I64(100));
         let frac_input = Value::Object(Arc::new(frac_map));
@@ -1901,7 +1899,6 @@ mod tests {
         use super::super::domain_types::DomainTypeKind;
         use super::super::schema::{Constraint, DTOMode, FieldSpec, FieldType, Schema};
         use crate::parsing::ast::Value;
-        use crate::utils::collections::FastMap;
 
         // 1. String length bounds validation
         let mut schema = Schema::new("UserDTO").with_mode(DTOMode::Strict);
@@ -1909,7 +1906,7 @@ mod tests {
         f_name.constraints.push(Constraint::MaxLength(20));
         schema.add_field(f_name);
 
-        let mut long_name_map = FastMap::default();
+        let mut long_name_map = crate::utils::collections::ObjectMap::default();
         long_name_map.insert("name".to_string(), Value::Str("A".repeat(100)));
         let input_long = Value::Object(Arc::new(long_name_map));
 
@@ -1923,7 +1920,7 @@ mod tests {
             FieldType::Domain(DomainTypeKind::Email),
         ));
 
-        let mut bad_email_map = FastMap::default();
+        let mut bad_email_map = crate::utils::collections::ObjectMap::default();
         bad_email_map.insert("email".to_string(), Value::Str("not-an-email".to_string()));
         let bad_email_input = Value::Object(Arc::new(bad_email_map));
 

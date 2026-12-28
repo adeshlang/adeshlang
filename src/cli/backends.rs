@@ -100,8 +100,8 @@ pub fn load_import_exports(
                 }
             }
             None => {
-                let mut obj: rustc_hash::FxHashMap<String, Value> =
-                    rustc_hash::FxHashMap::default();
+                let mut obj: crate::utils::collections::ObjectMap<Value> =
+                    crate::utils::collections::ObjectMap::default();
                 for (k, v) in &module_exports {
                     exports.insert(format!("{}::{}", alias, k), v.clone());
                     obj.insert(k.clone(), v.clone());

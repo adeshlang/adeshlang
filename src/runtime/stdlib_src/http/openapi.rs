@@ -2,7 +2,6 @@
 
 use crate::parsing::ast::Value;
 use crate::runtime::stdlib_src::http::schema::{FieldType, Schema};
-use crate::utils::collections::FastMap;
 use std::sync::Arc;
 
 /// OpenAPI Document Generator
@@ -11,11 +10,11 @@ pub struct OpenAPIGenerator;
 impl OpenAPIGenerator {
     /// Converts an AdeshLang DTO Schema to OpenAPI 3.0.3 / JSON Schema Object
     pub fn schema_to_json_schema(schema: &Schema) -> Value {
-        let mut map = FastMap::default();
+        let mut map = crate::utils::collections::ObjectMap::default();
         map.insert("type".to_string(), Value::Str("object".to_string()));
         map.insert("title".to_string(), Value::Str(schema.name.clone()));
 
-        let mut props_map = FastMap::default();
+        let mut props_map = crate::utils::collections::ObjectMap::default();
         let mut required_list: Vec<Value> = Vec::new();
 
         for spec in &schema.fields {
@@ -28,7 +27,7 @@ impl OpenAPIGenerator {
                 required_list.push(Value::Str(spec.name.clone()));
             }
 
-            let mut field_schema = FastMap::default();
+            let mut field_schema = crate::utils::collections::ObjectMap::default();
             match &spec.field_type {
                 FieldType::String => {
                     field_schema.insert("type".to_string(), Value::Str("string".to_string()));
@@ -55,7 +54,7 @@ impl OpenAPIGenerator {
                 }
                 FieldType::Array(inner) => {
                     field_schema.insert("type".to_string(), Value::Str("array".to_string()));
-                    let mut inner_map = FastMap::default();
+                    let mut inner_map = crate::utils::collections::ObjectMap::default();
                     inner_map.insert("type".to_string(), Value::Str(format!("{:?}", inner)));
                     field_schema.insert("items".to_string(), Value::Object(Arc::new(inner_map)));
                 }
@@ -80,16 +79,16 @@ impl OpenAPIGenerator {
 
     /// Generates a complete OpenAPI 3.0.3 specification root object
     pub fn generate_openapi_spec(title: &str, version: &str, schemas: Vec<&Schema>) -> Value {
-        let mut root = FastMap::default();
+        let mut root = crate::utils::collections::ObjectMap::default();
         root.insert("openapi".to_string(), Value::Str("3.0.3".to_string()));
 
-        let mut info = FastMap::default();
+        let mut info = crate::utils::collections::ObjectMap::default();
         info.insert("title".to_string(), Value::Str(title.to_string()));
         info.insert("version".to_string(), Value::Str(version.to_string()));
         root.insert("info".to_string(), Value::Object(Arc::new(info)));
 
-        let mut components = FastMap::default();
-        let mut schemas_map = FastMap::default();
+        let mut components = crate::utils::collections::ObjectMap::default();
+        let mut schemas_map = crate::utils::collections::ObjectMap::default();
 
         for s in schemas {
             schemas_map.insert(s.name.clone(), Self::schema_to_json_schema(s));

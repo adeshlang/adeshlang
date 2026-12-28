@@ -27,7 +27,6 @@ use crate::runtime::stdlib_src::crypto::signatures::{
     ed25519_generate, ed25519_sign, ed25519_verify,
 };
 use crate::runtime::stdlib_src::registry::BuiltinRegistry;
-use crate::utils::collections::FastMap;
 use std::sync::Arc;
 
 pub fn register_all(registry: &mut BuiltinRegistry) {
@@ -411,7 +410,7 @@ fn builtin_seal(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, St
     let algo = AeadAlgo::Aes256Gcm;
     let (nonce, ciphertext) = seal_random_nonce(&algo, &key, &plaintext, None)?;
 
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert("nonce".to_string(), bytes_to_value(&nonce));
     obj.insert("ciphertext".to_string(), bytes_to_value(&ciphertext));
     Ok(Value::Object(Arc::new(obj)))
@@ -419,7 +418,7 @@ fn builtin_seal(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, St
 
 fn builtin_ed25519_generate(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {
     let kp = ed25519_generate();
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert("privateKey".to_string(), bytes_to_value(&kp.private_bytes));
     obj.insert("publicKey".to_string(), bytes_to_value(&kp.public_bytes));
     Ok(Value::Object(Arc::new(obj)))
@@ -457,7 +456,7 @@ fn builtin_ed25519_verify(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result
 
 fn builtin_x25519_generate(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {
     let kp = x25519_generate();
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert("secretKey".to_string(), bytes_to_value(&kp.secret_bytes));
     obj.insert("publicKey".to_string(), bytes_to_value(&kp.public_bytes));
     Ok(Value::Object(Arc::new(obj)))
@@ -535,7 +534,7 @@ fn builtin_generate_self_signed_cert(
         let _ = std::fs::write("cert.pem", &cert_pem);
         let _ = std::fs::write("key.pem", &key_pem);
 
-        let mut obj = FastMap::default();
+        let mut obj = crate::utils::collections::ObjectMap::default();
         obj.insert("certPem".to_string(), Value::Str(cert_pem.clone()));
         obj.insert("keyPem".to_string(), Value::Str(key_pem.clone()));
         obj.insert("cert".to_string(), Value::Str(cert_pem));
@@ -556,7 +555,7 @@ fn builtin_parse_cert(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Val
         .and_then(|v| get_str(v))
         .ok_or("Crypto.parseCert requires (pemString)")?;
     let cert = parse_x509_pem(pem)?;
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert("subject".to_string(), Value::Str(cert.subject));
     obj.insert("issuer".to_string(), Value::Str(cert.issuer));
     obj.insert("serialNumber".to_string(), Value::Str(cert.serial_hex));
@@ -653,7 +652,7 @@ fn builtin_crypto_uuid(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<V
 }
 
 pub fn build_crypto_module_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "uuid".to_string(),
         Value::Function(crate::parsing::ast::NativeFn(Arc::new(builtin_crypto_uuid))),

@@ -6,7 +6,6 @@
 use super::errors::{NetworkErrorKind, make_net_error};
 use super::ip::IPAddress;
 use crate::parsing::ast::Value;
-use crate::utils::collections::FastMap;
 use std::net::{IpAddr, UdpSocket as StdUdpSocket};
 use std::sync::{Arc, Mutex};
 
@@ -41,7 +40,7 @@ pub fn udp_bind(host_or_ip: &str, port: u16) -> Result<Value, Value> {
 }
 
 pub fn build_udp_socket_value(id: u64, socket_arc: Arc<Mutex<Option<StdUdpSocket>>>) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("id".to_string(), Value::U64(id));
     map.insert("type".to_string(), Value::Str("UdpSocket".to_string()));
 
@@ -124,7 +123,7 @@ pub fn build_udp_socket_value(id: u64, socket_arc: Arc<Mutex<Option<StdUdpSocket
                 Ok((n, src_addr)) => {
                     buf.truncate(n);
                     let val_arr: Vec<Value> = buf.into_iter().map(Value::U8).collect();
-                    let mut packet = FastMap::default();
+                    let mut packet = crate::utils::collections::ObjectMap::default();
                     packet.insert("data".to_string(), Value::Array(val_arr));
                     packet.insert(
                         "remoteAddress".to_string(),

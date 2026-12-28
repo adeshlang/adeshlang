@@ -437,7 +437,7 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
         }
         adesh_runtime::RuntimeValue::Enum(value) => adesh_rv_to_bridge_rv(&value.to_object()),
         adesh_runtime::RuntimeValue::Object(map) => {
-            let mut out = FastMap::default();
+            let mut out = crate::utils::collections::ObjectMap::default();
             for (k, val) in map {
                 out.insert(k.to_string(), adesh_rv_to_bridge_rv(val));
             }
@@ -541,9 +541,9 @@ pub(super) fn ast_value_to_runtime_value(v: &Value) -> RuntimeValue {
             // NativeFn method tables must not be flattened to empty Objects —
             // callers that need dispatch use `store_nativefn_namespace` instead.
             if m.values().any(|v| matches!(v, Value::Function(_))) {
-                return RuntimeValue::Object(FxHashMap::default());
+                return RuntimeValue::Object(crate::utils::collections::ObjectMap::default());
             }
-            let mut map = FxHashMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, val) in m.iter() {
                 map.insert(k.clone(), ast_value_to_runtime_value(val));
             }
@@ -614,7 +614,7 @@ fn try_unpack_packed_enum(raw: u64) -> Option<RuntimeValue> {
     let tag_h = adesh_runtime::packed_enum_field(raw, "tag")?;
     let enum_name = adesh_runtime::get_string_val(enum_h).or_else(|| get_string_value(enum_h))?;
     let tag_name = adesh_runtime::get_string_val(tag_h).or_else(|| get_string_value(tag_h))?;
-    let mut map = crate::utils::collections::FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("tag".to_string(), RuntimeValue::String(tag_name));
     map.insert("__enum".to_string(), RuntimeValue::String(enum_name));
     if let Some(val_raw) = adesh_runtime::packed_enum_field(raw, "value") {
@@ -909,7 +909,7 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
                 return crate::backends::jit::native::runtime_bridge::shown_instance(text);
             }
 
-            let mut map = FxHashMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, v) in obj.iter() {
                 map.insert(
                     k.clone(),
@@ -929,10 +929,10 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
 /// args: [key1_handle, value1_handle, key2_handle, value2_handle, ...]
 /// Returns handle to the created object
 pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize) -> u64 {
-    use crate::utils::collections::FastMap;
-
     if arg_count == 0 {
-        return aot_store_value(RuntimeValue::Object(FastMap::default()));
+        return aot_store_value(RuntimeValue::Object(
+            crate::utils::collections::ObjectMap::default(),
+        ));
     }
 
     if args_ptr.is_null() || arg_count % 2 != 0 {
@@ -941,7 +941,7 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
 
     let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
 
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
 
     // Process key-value pairs
     for chunk in args.chunks(2) {
@@ -968,15 +968,13 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
 /// Merge all properties from `source_handle` into `target_handle` (overwriting
 /// existing keys on collision) and return the resulting object handle.
 pub extern "C" fn aot_object_spread(target_handle: u64, source_handle: u64) -> u64 {
-    use crate::utils::collections::FastMap;
-
     if adesh_runtime::is_adesh_runtime_handle(target_handle) {
         return unsafe { adesh_runtime::aot_object_spread(target_handle, source_handle) };
     }
 
     let source_map = match aot_get_value(source_handle) {
         Some(RuntimeValue::Object(obj)) => obj,
-        _ => FastMap::default(),
+        _ => crate::utils::collections::ObjectMap::default(),
     };
 
     let mut updated_in_place = false;
@@ -992,7 +990,7 @@ pub extern "C" fn aot_object_spread(target_handle: u64, source_handle: u64) -> u
 
     let mut target_map = match aot_get_value(target_handle) {
         Some(RuntimeValue::Object(obj)) => obj,
-        _ => FastMap::default(),
+        _ => crate::utils::collections::ObjectMap::default(),
     };
     target_map.extend(source_map);
     aot_store_value(RuntimeValue::Object(target_map))
@@ -1720,7 +1718,7 @@ pub unsafe extern "C" fn aot_call_method(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i128)
             .unwrap_or(0);
-        let mut m = FastMap::default();
+        let mut m = crate::utils::collections::ObjectMap::default();
         m.insert(
             "__date_ts".into(),
             RuntimeValue::BigInt(num_bigint::BigInt::from(ts_ms)),
@@ -1868,7 +1866,9 @@ pub unsafe extern "C" fn aot_collections_new(
                 constructors.get(&type_name)
             {
                 if let Ok(inst) = ctor(&mut env, ast_args) {
-                    let handle = aot_store_value(RuntimeValue::Object(FastMap::default()));
+                    let handle = aot_store_value(RuntimeValue::Object(
+                        crate::utils::collections::ObjectMap::default(),
+                    ));
                     with_aot_collection_instances(|map| {
                         map.insert(handle, inst);
                     });
@@ -1887,7 +1887,9 @@ pub unsafe extern "C" fn aot_collections_new(
 fn store_nativefn_namespace(obj: Value) -> u64 {
     // Placeholder RuntimeValue so handle tagging / wrap_ptr identity works.
     // Field reads prefer the NativeFn map below.
-    let handle = aot_store_value(RuntimeValue::Object(FastMap::default()));
+    let handle = aot_store_value(RuntimeValue::Object(
+        crate::utils::collections::ObjectMap::default(),
+    ));
     with_aot_collection_instances(|map| {
         map.insert(handle, obj);
     });
@@ -1905,7 +1907,8 @@ fn build_stdlib_namespace_object(name: &str) -> Option<Value> {
     // Fall back: assemble `{ method: NativeFn }` from `Name.method` registry entries
     // (used for JSON, which is registered as `JSON.parse` etc., not as a factory).
     let prefix = format!("{name}.");
-    let mut methods: rustc_hash::FxHashMap<String, Value> = rustc_hash::FxHashMap::default();
+    let mut methods: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     for full in registry.all_names() {
         if let Some(method) = full.strip_prefix(&prefix) {
             if let Some(func) = registry.get(full) {
@@ -2047,7 +2050,7 @@ pub extern "C" fn jit_file_open(path: u64, flags: i64, mode: i64) -> u64 {
     if fd < 0 {
         return 0;
     }
-    let mut fields = crate::utils::collections::FastMap::default();
+    let mut fields = crate::utils::collections::ObjectMap::default();
     fields.insert("fd".to_string(), RuntimeValue::Int(fd));
     aot_store_value(RuntimeValue::Object(fields))
 }
@@ -3208,7 +3211,7 @@ pub unsafe extern "C" fn aot_print_with_options(
         Some((r, g, b))
     }
 
-    fn build_style_prefix(opts: &FastMap<String, RuntimeValue>) -> String {
+    fn build_style_prefix(opts: &crate::utils::collections::ObjectMap<RuntimeValue>) -> String {
         let mut codes: Vec<String> = Vec::new();
         let get_bool = |name: &str| -> bool {
             opts.iter()
@@ -4758,7 +4761,7 @@ pub extern "C" fn aot_unbox_int(handle: u64) -> u64 {
 /// Construct an Error object with a `message` property
 pub extern "C" fn aot_make_error(msg_handle: u64) -> u64 {
     let msg_val = unpack_aot_arg(msg_handle);
-    let mut map = rustc_hash::FxHashMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("message".to_string(), msg_val);
     map.insert(
         "name".to_string(),
@@ -4780,7 +4783,7 @@ pub extern "C" fn aot_make_enum_object(
     else {
         return aot_store_value(RuntimeValue::Null);
     };
-    let mut map = rustc_hash::FxHashMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("__enum".to_string(), RuntimeValue::String(enum_name));
     map.insert("tag".to_string(), RuntimeValue::String(variant));
     if has_payload != 0 {
@@ -4793,7 +4796,7 @@ pub extern "C" fn aot_make_enum_object(
 /// that is none.
 fn with_enum_fields<T: Default>(
     word: u64,
-    ask: impl Fn(&crate::utils::collections::FastMap<String, RuntimeValue>) -> T,
+    ask: impl Fn(&crate::utils::collections::ObjectMap<RuntimeValue>) -> T,
 ) -> T {
     let ask = |value: &RuntimeValue| match value {
         RuntimeValue::Object(fields) => ask(fields),

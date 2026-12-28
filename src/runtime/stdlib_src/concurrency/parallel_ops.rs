@@ -21,7 +21,6 @@ use crate::runtime::simd::ops::like_inputs;
 use crate::runtime::stdlib_src::concurrency::helpers::{CrossThread, call_fn};
 use crate::stdlib::registry::BuiltinRegistry;
 use rayon::prelude::*;
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, Mutex};
 
 pub fn register(registry: &mut BuiltinRegistry) {
@@ -35,7 +34,7 @@ pub fn register(registry: &mut BuiltinRegistry) {
 
 /// Build the Parallel module object bound by `import Parallel;`
 pub fn build_parallel_module_object() -> Value {
-    let mut methods = HashMap::default();
+    let mut methods = crate::utils::collections::ObjectMap::default();
 
     // Core transform operations
     methods.insert(
@@ -904,7 +903,7 @@ fn builtin_scope(env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, St
         return Err("Parallel.scope requires (fn(scope))".to_string());
     }
     let tasks: Arc<Mutex<Vec<CrossThread>>> = Arc::new(Mutex::new(Vec::new()));
-    let mut scope_map = HashMap::default();
+    let mut scope_map = crate::utils::collections::ObjectMap::default();
 
     let t = tasks.clone();
     scope_map.insert(

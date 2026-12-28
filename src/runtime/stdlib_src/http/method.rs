@@ -64,7 +64,7 @@ static GLOBAL_METHOD_REGISTRY: Lazy<HttpMethodRegistry> = Lazy::new(HttpMethodRe
 impl HttpMethodRegistry {
     pub fn new() -> Self {
         let registry = Self {
-            methods: Arc::new(RwLock::new(HashMap::new())),
+            methods: Arc::new(RwLock::new(HashMap::default())),
         };
         registry.register_builtin_defaults();
         registry

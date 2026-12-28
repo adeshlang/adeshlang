@@ -1,6 +1,6 @@
 # Object Key Order: Architecture Report and Migration Plan
 
-Status: proposal for review. No refactoring has been done yet.
+Status: implemented with Adesh's own index map. Objects, dictionaries and maps keep insertion order on every engine. A `BTreeMap` still lists keys sorted by name. No new crate was added.
 
 Goal: make insertion order the single object key-order contract in the
 interpreter, native JIT (NJIT), AOT and WASM.

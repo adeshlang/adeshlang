@@ -1,16 +1,20 @@
-//! The fields of an object, in the order of their names.
+//! The fields of an object, in the order they were inserted.
 //!
 //! Most objects are instances with a few fields. Those are one short vector,
-//! which is searched from the start: that is faster than a tree, and creating
-//! or dropping an object costs one allocation. An object that is used as a
-//! dictionary becomes a tree once it grows.
+//! which is searched from the start: that is faster than a hash table, and
+//! creating or dropping an object costs one allocation. An object that is used
+//! as a dictionary becomes an index map once it grows: the entries stay in
+//! insertion order, and a hash table finds a name without scanning them.
+//!
+//! Updating a name keeps its place. Removing a name closes the gap. Inserting
+//! that name again appends it.
 
 use crate::RuntimeValue;
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::ops::{Bound, Deref};
+use std::ops::Deref;
 
 /// The name of a field.
 #[derive(Clone)]
@@ -126,29 +130,129 @@ impl fmt::Debug for Name {
     }
 }
 
-/// The fields of an object in the order in which every engine prints them: by
-/// name, and the type of an enum value after its tag and payload. The order of
-/// a hash map depends on how the object was built.
-pub fn in_print_order<V, S>(
-    fields: &std::collections::HashMap<String, V, S>,
-) -> Vec<(&String, &V)> {
-    let mut fields: Vec<_> = fields.iter().collect();
-    fields.sort_unstable_by_key(|(name, _)| (*name == "__enum", *name));
+/// Fields in the order they are stored, with the type of an enum value after
+/// its tag and payload. Callers that still hold a hash map get that map's
+/// order; callers that hold an ordered map keep insertion order.
+pub fn in_print_order<'a, V>(
+    fields: impl IntoIterator<Item = (&'a String, &'a V)>,
+) -> Vec<(&'a String, &'a V)> {
+    let mut fields: Vec<_> = fields.into_iter().collect();
+    if let Some(at) = fields
+        .iter()
+        .position(|(name, _)| name.as_str() == "__enum")
+    {
+        let item = fields.remove(at);
+        fields.push(item);
+    }
     fields
 }
 
 /// The most fields that are kept in a vector.
 const MOST_IN_VECTOR: usize = 16;
 
-/// A map from names to values with the interface of a [`BTreeMap`].
+const EMPTY: u32 = u32::MAX;
+
+/// A map from names to values. Objects and dictionaries iterate in insertion
+/// order. A [`crate::RuntimeValue::BTreeMap`] sorts when it is printed or asked
+/// for its keys.
 #[derive(Clone)]
 pub struct FieldMap(Repr);
 
 #[derive(Clone)]
 enum Repr {
-    /// Sorted by name, without duplicates.
+    /// Insertion order, without duplicates.
     Few(Vec<(Name, RuntimeValue)>),
-    Many(BTreeMap<Name, RuntimeValue>),
+    Many(Indexed),
+}
+
+#[derive(Clone)]
+struct Indexed {
+    entries: Vec<(Name, RuntimeValue)>,
+    buckets: Vec<u32>,
+}
+
+fn hash_name(name: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325;
+    for byte in name.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+impl Indexed {
+    fn with_capacity(capacity: usize) -> Self {
+        let mut buckets = 8;
+        while buckets < capacity.saturating_mul(2) {
+            buckets *= 2;
+        }
+        Self {
+            entries: Vec::with_capacity(capacity),
+            buckets: vec![EMPTY; buckets],
+        }
+    }
+
+    fn from_entries(entries: Vec<(Name, RuntimeValue)>) -> Self {
+        let mut indexed = Self::with_capacity(entries.len());
+        for (name, value) in entries {
+            indexed.push(name, value);
+        }
+        indexed
+    }
+
+    fn slot(&self, name: &str) -> usize {
+        let mask = self.buckets.len() - 1;
+        let mut slot = (hash_name(name) as usize) & mask;
+        loop {
+            let entry = self.buckets[slot];
+            if entry == EMPTY || self.entries[entry as usize].0.is(name) {
+                return slot;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        if self.buckets.is_empty() {
+            return None;
+        }
+        let entry = self.buckets[self.slot(name)];
+        (entry != EMPTY).then_some(entry as usize)
+    }
+
+    fn bucket_count(entries: usize) -> usize {
+        let mut buckets = 8;
+        while buckets < entries.saturating_mul(2).max(8) {
+            buckets *= 2;
+        }
+        buckets
+    }
+
+    fn rehash(&mut self) {
+        let buckets = Self::bucket_count(self.entries.len());
+        self.buckets = vec![EMPTY; buckets];
+        for (index, (name, _)) in self.entries.iter().enumerate() {
+            let slot = self.slot(name);
+            self.buckets[slot] = index as u32;
+        }
+    }
+
+    fn push(&mut self, name: Name, value: RuntimeValue) {
+        if self.buckets.is_empty() || (self.entries.len() + 1) * 2 > self.buckets.len() {
+            self.entries.push((name, value));
+            self.rehash();
+            return;
+        }
+        let slot = self.slot(&name);
+        self.buckets[slot] = self.entries.len() as u32;
+        self.entries.push((name, value));
+    }
+
+    fn remove_at(&mut self, index: usize) -> RuntimeValue {
+        let value = self.entries.remove(index).1;
+        self.rehash();
+        value
+    }
 }
 
 impl Default for FieldMap {
@@ -165,7 +269,7 @@ impl FieldMap {
     pub fn len(&self) -> usize {
         match &self.0 {
             Repr::Few(fields) => fields.len(),
-            Repr::Many(fields) => fields.len(),
+            Repr::Many(fields) => fields.entries.len(),
         }
     }
 
@@ -178,7 +282,7 @@ impl FieldMap {
         let name = name.as_ref();
         match &self.0 {
             Repr::Few(fields) => fields.iter().find(|(key, _)| key.is(name)).map(|(_, v)| v),
-            Repr::Many(fields) => fields.get(name),
+            Repr::Many(fields) => fields.find(name).map(|index| &fields.entries[index].1),
         }
     }
 
@@ -190,7 +294,10 @@ impl FieldMap {
                 .iter_mut()
                 .find(|(key, _)| key.is(name))
                 .map(|(_, v)| v),
-            Repr::Many(fields) => fields.get_mut(name),
+            Repr::Many(fields) => {
+                let index = fields.find(name)?;
+                Some(&mut fields.entries[index].1)
+            }
         }
     }
 
@@ -207,15 +314,17 @@ impl FieldMap {
         if let Repr::Few(fields) = &mut self.0
             && fields.len() == MOST_IN_VECTOR
         {
-            self.0 = Repr::Many(std::mem::take(fields).into_iter().collect());
+            self.0 = Repr::Many(Indexed::from_entries(std::mem::take(fields)));
         }
         match &mut self.0 {
             Repr::Few(fields) => {
-                let at = fields.partition_point(|(key, _)| *key < name);
-                fields.insert(at, (name, value));
+                fields.push((name, value));
                 None
             }
-            Repr::Many(fields) => fields.insert(name, value),
+            Repr::Many(fields) => {
+                fields.push(name, value);
+                None
+            }
         }
     }
 
@@ -226,7 +335,10 @@ impl FieldMap {
                 let at = fields.iter().position(|(key, _)| key.is(name))?;
                 Some(fields.remove(at).1)
             }
-            Repr::Many(fields) => fields.remove(name),
+            Repr::Many(fields) => {
+                let index = fields.find(name)?;
+                Some(fields.remove_at(index))
+            }
         }
     }
 
@@ -235,26 +347,27 @@ impl FieldMap {
     }
 
     pub fn has_name_with_prefix(&self, prefix: &str) -> bool {
-        match &self.0 {
-            Repr::Few(fields) => fields.iter().any(|(name, _)| name.starts_with(prefix)),
-            Repr::Many(fields) => fields
-                .range::<str, _>((Bound::Included(prefix), Bound::Unbounded))
-                .next()
-                .is_some_and(|(name, _)| name.starts_with(prefix)),
-        }
+        self.iter().any(|(name, _)| name.starts_with(prefix))
+    }
+
+    /// Pairs sorted by name, for a `BTreeMap`.
+    pub fn sorted(&self) -> Vec<(&Name, &RuntimeValue)> {
+        let mut fields: Vec<_> = self.iter().collect();
+        fields.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        fields
     }
 
     pub fn iter(&self) -> Iter<'_> {
         match &self.0 {
             Repr::Few(fields) => Iter::Few(fields.iter()),
-            Repr::Many(fields) => Iter::Many(fields.iter()),
+            Repr::Many(fields) => Iter::Many(fields.entries.iter()),
         }
     }
 
     pub fn iter_mut(&mut self) -> IterMut<'_> {
         match &mut self.0 {
             Repr::Few(fields) => IterMut::Few(fields.iter_mut()),
-            Repr::Many(fields) => IterMut::Many(fields.iter_mut()),
+            Repr::Many(fields) => IterMut::Many(fields.entries.iter_mut()),
         }
     }
 
@@ -283,7 +396,10 @@ impl fmt::Debug for FieldMap {
 
 impl PartialEq for FieldMap {
     fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len() && self.iter().eq(other.iter())
+        self.len() == other.len()
+            && self
+                .iter()
+                .all(|(name, value)| other.get(name) == Some(value))
     }
 }
 
@@ -301,7 +417,7 @@ macro_rules! iterator {
             fn next(&mut self) -> Option<Self::Item> {
                 match self {
                     Self::Few(fields) => fields.next().map($each),
-                    Self::Many(fields) => fields.next(),
+                    Self::Many(fields) => fields.next().map($each),
                 }
             }
 
@@ -317,7 +433,7 @@ macro_rules! iterator {
             fn next_back(&mut self) -> Option<Self::Item> {
                 match self {
                     Self::Few(fields) => fields.next_back().map($each),
-                    Self::Many(fields) => fields.next_back(),
+                    Self::Many(fields) => fields.next_back().map($each),
                 }
             }
         }
@@ -331,7 +447,7 @@ iterator!(
     ['a],
     (&'a Name, &'a RuntimeValue),
     std::slice::Iter<'a, (Name, RuntimeValue)>,
-    std::collections::btree_map::Iter<'a, Name, RuntimeValue>,
+    std::slice::Iter<'a, (Name, RuntimeValue)>,
     |(name, value)| (name, value)
 );
 iterator!(
@@ -339,7 +455,7 @@ iterator!(
     ['a],
     (&'a Name, &'a mut RuntimeValue),
     std::slice::IterMut<'a, (Name, RuntimeValue)>,
-    std::collections::btree_map::IterMut<'a, Name, RuntimeValue>,
+    std::slice::IterMut<'a, (Name, RuntimeValue)>,
     |(name, value)| (&*name, value)
 );
 iterator!(
@@ -347,7 +463,7 @@ iterator!(
     [],
     (Name, RuntimeValue),
     std::vec::IntoIter<(Name, RuntimeValue)>,
-    std::collections::btree_map::IntoIter<Name, RuntimeValue>,
+    std::vec::IntoIter<(Name, RuntimeValue)>,
     |field| field
 );
 
@@ -357,7 +473,7 @@ impl IntoIterator for FieldMap {
     fn into_iter(self) -> IntoIter {
         match self.0 {
             Repr::Few(fields) => IntoIter::Few(fields.into_iter()),
-            Repr::Many(fields) => IntoIter::Many(fields.into_iter()),
+            Repr::Many(fields) => IntoIter::Many(fields.entries.into_iter()),
         }
     }
 }
@@ -422,44 +538,74 @@ impl From<BTreeMap<String, RuntimeValue>> for FieldMap {
 mod tests {
     use super::*;
 
-    /// The same operations on a tree, over the size where the form changes.
     #[test]
-    fn printing_sorts_by_name_and_puts_the_enum_last() {
-        let of = |names: &[&str]| {
-            let map: std::collections::HashMap<_, _> =
-                names.iter().map(|name| (name.to_string(), ())).collect();
-            let fields = in_print_order(&map);
+    fn printing_keeps_insertion_order_and_puts_the_enum_last() {
+        let names = ["b".to_string(), "__struct".to_string(), "a".to_string()];
+        let fields = in_print_order(names.iter().map(|name| (name, &())));
+        assert_eq!(
             fields
                 .iter()
-                .map(|(name, ())| name.to_string())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(of(&["b", "__struct", "a"]), ["__struct", "a", "b"]);
-        assert_eq!(of(&["__enum", "value", "tag"]), ["tag", "value", "__enum"]);
+                .map(|(name, ())| name.as_str())
+                .collect::<Vec<_>>(),
+            ["b", "__struct", "a"]
+        );
+        let names = ["__enum".to_string(), "value".to_string(), "tag".to_string()];
+        let fields = in_print_order(names.iter().map(|name| (name, &())));
+        assert_eq!(
+            fields
+                .iter()
+                .map(|(name, ())| name.as_str())
+                .collect::<Vec<_>>(),
+            ["value", "tag", "__enum"]
+        );
     }
 
     #[test]
-    fn it_is_an_ordered_map() {
+    fn it_keeps_insertion_order() {
+        let mut map = FieldMap::new();
+        map.insert("b", RuntimeValue::Int(1));
+        map.insert("a", RuntimeValue::Int(2));
+        map.insert("c", RuntimeValue::Int(3));
+        map.insert("a", RuntimeValue::Int(9));
+        let names: Vec<_> = map.keys().map(|name| name.as_str().to_string()).collect();
+        assert_eq!(names, ["b", "a", "c"]);
+        assert_eq!(map.get("a"), Some(&RuntimeValue::Int(9)));
+        assert_eq!(map.remove("a"), Some(RuntimeValue::Int(9)));
+        map.insert("a", RuntimeValue::Int(4));
+        let names: Vec<_> = map.keys().map(|name| name.as_str().to_string()).collect();
+        assert_eq!(names, ["b", "c", "a"]);
+    }
+
+    #[test]
+    fn it_matches_a_model_across_the_index() {
         let mut state = 7u64;
         for names in [3, 40] {
             let mut map = FieldMap::new();
             let mut model = BTreeMap::new();
+            let mut order = Vec::new();
             for step in 0..2000 {
                 state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
                 let name = format!("f{}", (state >> 33) % names);
                 if (state >> 60).is_multiple_of(3) {
                     assert_eq!(map.remove(&name), model.remove(&name));
+                    order.retain(|held| held != &name);
                 } else {
                     let value = RuntimeValue::Int(step);
+                    if !model.contains_key(&name) {
+                        order.push(name.clone());
+                    }
                     let old = map.insert(name.clone(), value.clone());
                     assert_eq!(old, model.insert(name, value));
                 }
                 assert_eq!(map.len(), model.len());
-                let fields = map.iter().map(|(name, value)| (name.as_str(), value));
-                assert!(fields.eq(model.iter().map(|(name, value)| (name.as_str(), value))));
-            }
-            for name in (0..names).map(|i| format!("f{i}")) {
-                assert_eq!(map.get(&name), model.get(&name));
+                let fields: Vec<_> = map
+                    .iter()
+                    .map(|(name, _)| name.as_str().to_string())
+                    .collect();
+                assert_eq!(fields, order);
+                for name in &order {
+                    assert_eq!(map.get(name), model.get(name));
+                }
             }
             assert_eq!(map, model.into());
         }

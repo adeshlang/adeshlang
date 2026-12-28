@@ -1267,6 +1267,24 @@ pub extern "C" fn aot_new_struct(name: *const c_char, fields: u64) -> u64 {
     crate::aot_store_value(RuntimeValue::Object(fields.into()))
 }
 
+/// Put `__struct` after the fields, so a heap struct prints like the interpreter.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_finish_struct(object: u64) -> u64 {
+    if crate::instance_slots::contains(object) {
+        return object;
+    }
+    crate::with_value_mut(object, |value| {
+        let RuntimeValue::Object(fields) = value else {
+            return;
+        };
+        let Some(tag) = fields.remove(crate::STRUCT_TAG_KEY) else {
+            return;
+        };
+        fields.insert(crate::STRUCT_TAG_KEY, tag);
+    });
+    object
+}
+
 /// `obj instanceof class`: `class` is a class-name C string or string handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_instanceof(obj: u64, class: u64) -> i64 {

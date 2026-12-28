@@ -661,7 +661,7 @@ impl RuntimeValue {
             }
             RuntimeValue::BTreeMap(m) => {
                 let mut out = String::from("BTreeMap({");
-                for (i, (k, v)) in m.iter().enumerate() {
+                for (i, (k, v)) in m.sorted().into_iter().enumerate() {
                     if i > 0 {
                         out.push_str(", ");
                     }
@@ -2426,7 +2426,11 @@ fn pretty_print_inner(
             print_array_impl(&items, options, output, depth, current_indent);
         }
         RuntimeValue::BTreeMap(m) => {
-            print_object_impl(m, options, output, depth, current_indent);
+            let mut ordered = crate::fields::FieldMap::new();
+            for (name, value) in m.sorted() {
+                ordered.insert(name.clone(), value.clone());
+            }
+            print_object_impl(&ordered, options, output, depth, current_indent);
         }
         RuntimeValue::BinaryHeap(_) => {
             let _ = write!(
@@ -2541,8 +2545,7 @@ fn print_object_impl(
     );
 
     let new_indent = current_indent + 1;
-    let mut keys: Vec<_> = obj.keys().filter(|k| k.as_str() != CLASS_TAG_KEY).collect();
-    keys.sort();
+    let keys: Vec<_> = obj.keys().filter(|k| k.as_str() != CLASS_TAG_KEY).collect();
 
     let max_key_len = if options.align_values {
         keys.iter().map(|k| k.len()).max().unwrap_or(0)
@@ -2613,7 +2616,7 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
         }
 
         let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
-        let mut obj = BTreeMap::new();
+        let mut obj = FieldMap::new();
         let mut replaced = Vec::new();
 
         for chunk in args.chunks(2) {
@@ -6486,13 +6489,18 @@ fn method_in_place(
             "len" | "length" => RuntimeValue::Int(map.len() as i64),
             "keys" => {
                 let keys = map
-                    .keys()
-                    .map(|k| RuntimeValue::String(k.to_string()))
+                    .sorted()
+                    .into_iter()
+                    .map(|(k, _)| RuntimeValue::String(k.to_string()))
                     .collect();
                 RuntimeValue::Array(keys)
             }
             "values" => {
-                let vals = map.values().cloned().collect();
+                let vals = map
+                    .sorted()
+                    .into_iter()
+                    .map(|(_, value)| value.clone())
+                    .collect();
                 RuntimeValue::Array(vals)
             }
             "clear" => {

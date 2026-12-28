@@ -122,12 +122,12 @@ impl PromiseRuntime {
     #[inline]
     pub fn new() -> Self {
         PromiseRuntime {
-            promises: RwLock::new(FastMap::default()),
+            promises: RwLock::new(crate::utils::collections::ObjectMap::default()),
             next_id: AtomicU64::new(1),
             microtasks: Mutex::new(VecDeque::with_capacity(16)),
-            watchers_by_pid: RwLock::new(FastMap::default()),
-            aggregates: RwLock::new(FastMap::default()),
-            aggregate_types: RwLock::new(FastMap::default()),
+            watchers_by_pid: RwLock::new(crate::utils::collections::ObjectMap::default()),
+            aggregates: RwLock::new(crate::utils::collections::ObjectMap::default()),
+            aggregate_types: RwLock::new(crate::utils::collections::ObjectMap::default()),
             pending_timers: AtomicU64::new(0),
         }
     }

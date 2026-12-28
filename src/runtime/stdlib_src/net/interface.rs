@@ -3,7 +3,6 @@
 //! Enumerates local network interfaces across platforms.
 
 use crate::parsing::ast::Value;
-use crate::utils::collections::FastMap;
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
 
@@ -20,7 +19,7 @@ pub struct NetworkInterfaceInfo {
 
 impl NetworkInterfaceInfo {
     pub fn to_value(&self) -> Value {
-        let mut map = FastMap::default();
+        let mut map = crate::utils::collections::ObjectMap::default();
         map.insert("name".to_string(), Value::Str(self.name.clone()));
         map.insert("index".to_string(), Value::U32(self.index));
         let addrs: Vec<Value> = self.addresses.iter().cloned().map(Value::Str).collect();

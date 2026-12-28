@@ -15,7 +15,6 @@ use crate::runtime::simd::ops::{
 };
 use crate::runtime::simd::value::{SimdValue, make_simd};
 use crate::stdlib::registry::BuiltinRegistry;
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, Mutex};
 
 pub fn register_all(registry: &mut BuiltinRegistry) {
@@ -33,7 +32,7 @@ pub fn register(registry: &mut BuiltinRegistry) {
 
 /// Build the Simd module object bound by `import Simd;`
 pub fn build_simd_module_object() -> Value {
-    let mut methods = HashMap::default();
+    let mut methods = crate::utils::collections::ObjectMap::default();
 
     methods.insert(
         "sum".to_string(),
@@ -199,7 +198,7 @@ fn builtin_vector(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, 
 
 fn wrap_vector(data: Vec<Value>) -> Value {
     let state = Arc::new(Mutex::new(data));
-    let mut methods = HashMap::default();
+    let mut methods = crate::utils::collections::ObjectMap::default();
 
     let st = state.clone();
     methods.insert(

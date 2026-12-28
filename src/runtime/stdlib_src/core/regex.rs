@@ -3,7 +3,6 @@
 //! Exposes a production-grade Regular Expression system.
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::stdlib::registry::BuiltinRegistry;
-use crate::utils::collections::FastMap as HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +18,7 @@ const FLAG_EXTENDED: i64 = 8;
 const FLAG_UNICODE: i64 = 16;
 
 pub fn make_some(val: Value) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__enum".into(), Value::Str("Option".to_string()));
     m.insert("tag".into(), Value::Str("Some".to_string()));
     m.insert("value".into(), val);
@@ -27,14 +26,14 @@ pub fn make_some(val: Value) -> Value {
 }
 
 pub fn make_none() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__enum".into(), Value::Str("Option".to_string()));
     m.insert("tag".into(), Value::Str("None".to_string()));
     Value::Object(Arc::new(m))
 }
 
 pub fn make_ok(val: Value) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__enum".into(), Value::Str("Result".to_string()));
     m.insert("tag".into(), Value::Str("Ok".to_string()));
     m.insert("value".into(), val);
@@ -42,7 +41,7 @@ pub fn make_ok(val: Value) -> Value {
 }
 
 pub fn make_err(msg: Value) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__enum".into(), Value::Str("Result".to_string()));
     m.insert("tag".into(), Value::Str("Err".to_string()));
     m.insert("value".into(), msg);
@@ -50,7 +49,7 @@ pub fn make_err(msg: Value) -> Value {
 }
 
 pub fn make_match_obj(text: String, start: usize, end: usize) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__type".into(), Value::Str("Match".to_string()));
     m.insert("text_val".into(), Value::Str(text));
     m.insert("start_val".into(), Value::Number(start as f64));
@@ -58,16 +57,22 @@ pub fn make_match_obj(text: String, start: usize, end: usize) -> Value {
     Value::Object(Arc::new(m))
 }
 
-pub fn make_captures_obj(groups: Vec<Value>, names: HashMap<String, Value>) -> Value {
-    let mut m = HashMap::default();
+pub fn make_captures_obj(
+    groups: Vec<Value>,
+    names: crate::utils::collections::ObjectMap<Value>,
+) -> Value {
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__type".into(), Value::Str("Captures".to_string()));
     m.insert("groups".into(), Value::Array(groups));
-    m.insert("names_map".into(), Value::Object(Arc::new(names)));
+    m.insert(
+        "names_map".into(),
+        Value::Object(Arc::new(names.into_iter().collect())),
+    );
     Value::Object(Arc::new(m))
 }
 
 pub fn make_regex_obj(pattern: String, id: u64, flags: i64) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__type".into(), Value::Str("Regex".to_string()));
     m.insert("pattern_val".into(), Value::Str(pattern));
     m.insert("id_val".into(), Value::Number(id as f64));
@@ -173,7 +178,7 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
         "core",
         "Regex namespace for regular expressions",
         |_env: &mut dyn BuiltinEnv, _args: Vec<Value>| {
-            let mut methods = HashMap::default();
+            let mut methods = crate::utils::collections::ObjectMap::default();
 
             // Creators
             methods.insert(
@@ -220,7 +225,10 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
 }
 
 // Intercept Regex, Match and Captures methods in the interpreter
-pub fn get_regex_prop(obj: &HashMap<String, Value>, key: &str) -> Option<Result<Value, String>> {
+pub fn get_regex_prop(
+    obj: &crate::utils::collections::ObjectMap<Value>,
+    key: &str,
+) -> Option<Result<Value, String>> {
     let type_val = obj.get("__type")?;
     let type_str = match type_val {
         Value::Str(s) => s.as_str(),
@@ -372,7 +380,7 @@ pub fn get_regex_prop(obj: &HashMap<String, Value>, key: &str) -> Option<Result<
                                     groups.push(make_none());
                                 }
                             }
-                            let mut names = HashMap::default();
+                            let mut names = crate::utils::collections::ObjectMap::default();
                             for name in re.capture_names().flatten() {
                                 if let Some(m) = caps.name(name) {
                                     names.insert(
@@ -418,7 +426,7 @@ pub fn get_regex_prop(obj: &HashMap<String, Value>, key: &str) -> Option<Result<
                                     groups.push(make_none());
                                 }
                             }
-                            let mut names = HashMap::default();
+                            let mut names = crate::utils::collections::ObjectMap::default();
                             for name in re.capture_names().flatten() {
                                 if let Some(m) = caps.name(name) {
                                     names.insert(

@@ -3,7 +3,6 @@
 //! Safe socket option configurations for TCP and UDP sockets.
 
 use crate::parsing::ast::Value;
-use crate::utils::collections::FastMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,7 +25,7 @@ impl SocketOptions {
     }
 
     pub fn to_value(&self) -> Value {
-        let mut map = FastMap::default();
+        let mut map = crate::utils::collections::ObjectMap::default();
 
         if let Some(val) = self.reuse_address {
             map.insert("reuseAddress".to_string(), Value::Bool(val));

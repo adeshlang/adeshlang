@@ -98,8 +98,6 @@ that an engine never gives up, so their destructor does not run:
 The rules are in `src/parsing/kept_values.rs`. When in doubt it keeps a value: never
 trade that for a use after release.
 
-A3. **Order of dictionaries**: `docs/OBJECT_KEY_ORDER_PLAN.md`.
-
 A4. **A second error during cleanup.** When a `defer` throws while another error is on
 its way, the interpreter and the JITs go on with the newer error; executables stop with
 "double exception during unwind cleanup". Tests expect that stop

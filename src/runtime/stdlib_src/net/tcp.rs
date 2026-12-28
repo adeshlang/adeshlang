@@ -5,7 +5,6 @@
 
 use super::errors::{NetworkErrorKind, make_net_error};
 use crate::parsing::ast::{NativeFn, Value};
-use crate::utils::collections::FastMap;
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -230,7 +229,7 @@ pub fn tcp_listen(host_or_ip: &str, port: u16) -> Result<Value, Value> {
 }
 
 pub fn build_tcp_stream_value(id: u64, stream_arc: Arc<Mutex<Option<StdTcpStream>>>) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     if let Ok(guard) = stream_arc.lock() {
         if let Some(stream) = guard.as_ref() {
             let _ = stream.set_nodelay(true);
@@ -645,7 +644,7 @@ pub fn build_tcp_listener_value(
     id: u64,
     listener_arc: Arc<Mutex<Option<StdTcpListener>>>,
 ) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("id".to_string(), Value::U64(id));
     map.insert("type".to_string(), Value::Str("TcpListener".to_string()));
     map.insert(

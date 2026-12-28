@@ -7,7 +7,6 @@ use crate::stdlib::registry::BuiltinRegistry;
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -1034,7 +1033,7 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
         "math",
         "Math namespace for numeric utilities",
         |_env: &mut dyn BuiltinEnv, _args: Vec<Value>| {
-            let mut methods = HashMap::default();
+            let mut methods = crate::utils::collections::ObjectMap::default();
 
             // Constants
             methods.insert("PI".to_string(), Value::Number(std::f64::consts::PI));
@@ -1361,7 +1360,7 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
         "math",
         "Complex Math namespace for complex number operations",
         |_env: &mut dyn BuiltinEnv, _args: Vec<Value>| {
-            let mut methods = HashMap::default();
+            let mut methods = crate::utils::collections::ObjectMap::default();
 
             // Constants
             methods.insert("pi".to_string(), Value::Number(std::f64::consts::PI));

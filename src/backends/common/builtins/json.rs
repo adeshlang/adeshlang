@@ -3,7 +3,6 @@
 //! Provides runtime implementations for JSON.parse, JSON.stringify, JSON.stringifyPretty, etc.
 
 use super::RuntimeValue;
-use crate::utils::collections::FastMap;
 
 const DEFAULT_MAX_DEPTH: usize = 128;
 
@@ -26,7 +25,7 @@ pub(crate) fn serde_json_to_runtime(v: &serde_json::Value) -> RuntimeValue {
         JV::String(s) => RuntimeValue::String(s.clone()),
         JV::Array(a) => RuntimeValue::Array(a.iter().map(serde_json_to_runtime).collect()),
         JV::Object(m) => {
-            let mut obj = FastMap::default();
+            let mut obj = crate::utils::collections::ObjectMap::default();
             for (k, vv) in m.iter() {
                 obj.insert(k.clone(), serde_json_to_runtime(vv));
             }
@@ -197,7 +196,7 @@ pub(crate) fn runtime_json_pretty(args: &[RuntimeValue]) -> RuntimeValue {
 }
 
 pub(crate) fn runtime_json_object(_args: &[RuntimeValue]) -> RuntimeValue {
-    RuntimeValue::Object(FastMap::default())
+    RuntimeValue::Object(crate::utils::collections::ObjectMap::default())
 }
 
 pub(crate) fn runtime_json_array(_args: &[RuntimeValue]) -> RuntimeValue {

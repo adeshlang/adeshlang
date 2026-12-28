@@ -2,7 +2,6 @@
 
 use crate::execution::runtime::public_call_user;
 use crate::parsing::ast::{BuiltinEnv, NativeFn, NoopEnv, Value};
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,7 +47,7 @@ impl SendJob {
     }
 }
 
-pub fn insert_fn<F>(methods: &mut HashMap<String, Value>, name: &str, f: F)
+pub fn insert_fn<F>(methods: &mut crate::utils::collections::ObjectMap<Value>, name: &str, f: F)
 where
     F: Fn(&mut dyn BuiltinEnv, Vec<Value>) -> Result<Value, String> + Send + Sync + 'static,
 {
@@ -74,7 +73,7 @@ pub fn as_str(v: &Value) -> Option<&str> {
 }
 
 pub fn err_obj(kind: &str, message: impl Into<String>) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("ok".into(), Value::Bool(false));
     m.insert("kind".into(), Value::Str(kind.into()));
     m.insert("message".into(), Value::Str(message.into()));
@@ -82,7 +81,7 @@ pub fn err_obj(kind: &str, message: impl Into<String>) -> Value {
 }
 
 pub fn ok_obj(value: Value) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("ok".into(), Value::Bool(true));
     m.insert("value".into(), value);
     Value::Object(Arc::new(m))
@@ -210,7 +209,7 @@ pub fn memory_order_from(v: Option<&Value>) -> Result<std::sync::atomic::Orderin
 }
 
 /// Tag an object so property dumps can identify it.
-pub fn with_kind(mut methods: HashMap<String, Value>, kind: &str) -> Value {
+pub fn with_kind(mut methods: crate::utils::collections::ObjectMap<Value>, kind: &str) -> Value {
     methods.insert("__kind".into(), Value::Str(kind.into()));
     Value::Object(Arc::new(methods))
 }
