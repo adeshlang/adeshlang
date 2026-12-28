@@ -22,6 +22,7 @@ fn returns_copy(method: &str) -> bool {
 fn is_reader(expr: &HirExpr) -> bool {
     match expr {
         HirExpr::Index(..) => true,
+        HirExpr::MethodCall(_, method, _) => method == adesh_runtime::weak_instance::UPGRADE,
         HirExpr::MemberAccess(target, _) => is_reader(target),
         _ => false,
     }
@@ -36,7 +37,10 @@ pub fn reads_part(expr: &HirExpr) -> bool {
 /// Whether an owner comes with the value of `expr`. For a call that is not
 /// known: a function may return what a variable of its caller holds.
 pub fn gives_owner(expr: &HirExpr) -> bool {
-    matches!(expr, HirExpr::NewInstance(..)) || reads_part(expr)
+    matches!(expr, HirExpr::NewInstance(..))
+        || matches!(expr, HirExpr::MethodCall(_, method, _)
+            if method == adesh_runtime::weak_instance::UPGRADE)
+        || reads_part(expr)
 }
 
 /// What the lowering of a JIT knows about a method call.
@@ -68,6 +72,11 @@ pub fn parts_of(expr: &HirExpr, method_of: impl Fn(&HirExpr, &str) -> Method) ->
     let mut elements: Vec<&HirExpr> = Vec::new();
     match expr {
         HirExpr::MemberAccess(target, _) | HirExpr::Index(target, _) => parts.push(target),
+        HirExpr::MethodCall(target, method, _)
+            if adesh_runtime::weak_instance::is_operation(method) =>
+        {
+            parts.push(target);
+        }
         HirExpr::MethodCall(target, method, args) => match method_of(expr, method) {
             Method::BuiltIn if stores_argument(method) => elements.extend(args),
             Method::DeclaredPlain => parts.push(target),
@@ -94,7 +103,8 @@ pub fn parts_of_statement(
         HirStmt::Assign { target, value, .. } => (target, value),
         // Nothing uses the copy that the method returns.
         HirStmt::Expr(call @ HirExpr::MethodCall(_, method, _))
-            if returns_copy(method) && method_of(call, method) == Method::BuiltIn =>
+            if (returns_copy(method) || method == adesh_runtime::weak_instance::UPGRADE)
+                && method_of(call, method) == Method::BuiltIn =>
         {
             return vec![call];
         }

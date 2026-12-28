@@ -1267,6 +1267,20 @@ pub(crate) fn infer_expr_type(
                         return Ok(Ty::Nullable(Box::new(inner_ty)));
                     }
 
+                    if name == "__weak" && args.len() == 1 {
+                        infer_expr_type(
+                            &args[0],
+                            env,
+                            fns,
+                            fns_type_params,
+                            fns_ret_types,
+                            aliases,
+                            generic_aliases,
+                            type_params,
+                        )?;
+                        return Ok(Ty::Any);
+                    }
+
                     if name == "__array_init"
                         || name == "__array_init_raw"
                         || name == "__array_repeat"

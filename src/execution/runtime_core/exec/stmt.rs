@@ -365,21 +365,9 @@ impl Exec {
             }
             StmtKind::WeakDeclaration(decl, _is_export) => {
                 let val = self.eval_expr(&decl.expr)?;
-                match val {
-                    Value::Share(sr) => {
-                        let weak_val =
-                            Value::Weak(crate::memory::arc::create_weak_from_strong(&sr));
-                        self.envs[self.current].insert_value(decl.name.clone(), weak_val);
-                        Ok(ExecFlow::Next)
-                    }
-                    Value::Weak(wr) => {
-                        self.envs[self.current].insert_value(decl.name.clone(), Value::Weak(wr));
-                        Ok(ExecFlow::Next)
-                    }
-                    _ => Err(err(
-                        "Cannot create weak reference from non-shared value".to_string()
-                    )),
-                }
+                let weak_val = crate::memory::arc::weak_of(val).map_err(err)?;
+                self.envs[self.current].insert_value(decl.name.clone(), weak_val);
+                Ok(ExecFlow::Next)
             }
             StmtKind::Let(name, init, type_ann, _is_export, is_const, is_readonly) => {
                 if let Some(prev) = self.envs[self.current].consts.get(name) {

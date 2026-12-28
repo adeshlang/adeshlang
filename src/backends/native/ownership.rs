@@ -376,6 +376,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 HirExpr::Lambda(..) | HirExpr::Call(..) => Owned,
                 _ => Unknown,
             },
+            HirExpr::MethodCall(_, method, _)
+                if adesh_runtime::weak_instance::is_operation(method) =>
+            {
+                Owned
+            }
             // Returns like any other compiled function.
             HirExpr::MethodCall(target, method, _)
                 if Self::is_super_expr(target) || self.finds_method_by_class(target, method) =>
@@ -1629,6 +1634,39 @@ impl<'a> FunctionLoweringContext<'a> {
         let word = self.call_for_word(unbox, &[boxed]);
         self.emit_call_with_args("aot_release_replaced", &[boxed, word]);
         Some(word)
+    }
+
+    /// One of the operations of [`adesh_runtime::weak_instance`].
+    pub(super) fn lower_weak_instance_call(
+        &mut self,
+        call: &HirExpr,
+        target: &HirExpr,
+        operation: &str,
+    ) -> VirtualRegister {
+        let ty = self.infer_expr_type(call);
+        if self.counts_owners() {
+            let mut held = Held::default();
+            let receiver = self.lower_copied(target, &mut held);
+            let [words, count] = self.store_words(&[]);
+            let name = self.literal_address(operation);
+            let want_result = self.emit_imm_vreg(1);
+            let boxed = self.call_for_word(
+                "aot_call_named",
+                &[receiver, name, words, count, want_result],
+            );
+            self.end_held(held);
+            self.emit_index_error_check_of(boxed);
+            let word = self.call_for_word(unbox_symbol(ty.as_ref()), &[boxed]);
+            self.emit_call_with_args("aot_release_replaced", &[boxed, word]);
+            return word;
+        }
+        let receiver = self.lower_to_handle(target);
+        let text = self.literal_address(operation);
+        let name = self.call_for_word("aot_make_string", &[text]);
+        let [words, count] = self.store_words(&[]);
+        let boxed = self.call_for_word("aot_call_method", &[receiver, name, words, count]);
+        self.emit_index_error_check_of(boxed);
+        self.call_for_word("aot_unbox", &[boxed])
     }
 
     /// Call a method that no class of the program has declared for `receiver`.

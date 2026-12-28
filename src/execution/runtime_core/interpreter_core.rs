@@ -4772,6 +4772,9 @@ impl Interpreter {
     /// 4. Removes successfully packed fields from HashMap (keeps dynamic ones as fallback)
     #[allow(dead_code)]
     pub(crate) fn auto_initialize_instance_layout(&mut self, inst: &mut UserInstance) {
+        if inst.lifetime.is_unpacked() {
+            return;
+        }
         use crate::types::field_layout::FieldLayout;
         use crate::typesystem::layouts::field_layout::LayoutComputer;
 
@@ -11735,20 +11738,9 @@ impl Interpreter {
             unreachable!("the caller matched the kind")
         };
         let val = self.eval_expr(&decl.expr, env, loader)?;
-        match val {
-            Value::Share(sr) => {
-                let weak_val = Value::Weak(crate::memory::arc::create_weak_from_strong(&sr));
-                self.envs[env].insert_value(decl.name.clone(), weak_val);
-                Ok(Flow::Next)
-            }
-            Value::Weak(wr) => {
-                self.envs[env].insert_value(decl.name.clone(), Value::Weak(wr));
-                Ok(Flow::Next)
-            }
-            _ => Err(RunErr::Msg(err(
-                "Cannot create weak reference from non-shared value".to_string(),
-            ))),
-        }
+        let weak_val = crate::memory::arc::weak_of(val).map_err(|e| RunErr::Msg(err(e)))?;
+        self.envs[env].insert_value(decl.name.clone(), weak_val);
+        Ok(Flow::Next)
     }
 
     /// Executes [`StmtKind::ThreadLocalLet`].
@@ -20070,21 +20062,9 @@ impl ExecLegacy {
             }
             StmtKind::WeakDeclaration(decl, _is_export) => {
                 let val = self.eval_expr(&decl.expr)?;
-                match val {
-                    Value::Share(sr) => {
-                        let weak_val =
-                            Value::Weak(crate::memory::arc::create_weak_from_strong(&sr));
-                        self.envs[self.current].insert_value(decl.name.clone(), weak_val);
-                        Ok(ExecFlow::Next)
-                    }
-                    Value::Weak(wr) => {
-                        self.envs[self.current].insert_value(decl.name.clone(), Value::Weak(wr));
-                        Ok(ExecFlow::Next)
-                    }
-                    _ => Err(err(
-                        "Cannot create weak reference from non-shared value".to_string()
-                    )),
-                }
+                let weak_val = crate::memory::arc::weak_of(val).map_err(err)?;
+                self.envs[self.current].insert_value(decl.name.clone(), weak_val);
+                Ok(ExecFlow::Next)
             }
             StmtKind::Let(name, init, type_ann, _is_export, is_const, is_readonly) => {
                 if self.envs[self.current].values.contains_key(name) {

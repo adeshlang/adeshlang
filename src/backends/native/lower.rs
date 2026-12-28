@@ -9311,6 +9311,16 @@ impl<'a> FunctionLoweringContext<'a> {
                     crate::ir::hir::ArrayKind::Dynamic,
                 ))
             }
+            HirExpr::MethodCall(_, method, _)
+                if adesh_runtime::weak_instance::is_operation(method) =>
+            {
+                use adesh_runtime::weak_instance::{IS_ALIVE, STRONG_COUNT, WEAK_COUNT};
+                match method.as_str() {
+                    IS_ALIVE => Some(HirType::Bool),
+                    STRONG_COUNT | WEAK_COUNT => Some(HirType::Int),
+                    _ => None,
+                }
+            }
             HirExpr::MethodCall(target, method, args)
                 if self.float_method(target, method, args).is_some() =>
             {
@@ -14842,6 +14852,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::MethodCall(target, method_name, args) => {
+                if adesh_runtime::weak_instance::is_operation(method_name) {
+                    return self.lower_weak_instance_call(expr, target, method_name);
+                }
                 if let Some(spec) = self.float_method(target, method_name, args) {
                     return self.emit_stdlib_call(spec, std::slice::from_ref(target));
                 }
