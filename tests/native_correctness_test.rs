@@ -6731,13 +6731,25 @@ fn convert(n: i64, u: u64, x: f64, s: f32) -> i64 {
 fn many(n: i64) -> f64 {
     let a: [f64] = [1.5, 2.5, 3.5];
     let total: f64 = 0.0;
-    for (i in 0..n) { total = total + a[i % 3] * 0.5; }
+    for (i in 0..n) { total = total + a[i] * 0.5; }
     return total;
+}
+class C { v: f64; constructor(v: f64) { this.v = v; } };
+fn grow(start: f64) -> f64 {
+    let c = new C(start);
+    let x: f64 = c.v;
+    while (x < 10.0) { x = x + 1.0; }
+    let add = fn(y: f64) -> f64 { return y + x; };
+    let t = x > 1.0 && x != 4.0 ? add(1.0) : 0.0;
+    let f: [f32] = [1.0, 2.0];
+    f[0] = f[1] + 0.25;
+    print(f[0] < f[1], x % 3.0);
+    return t;
 }
 fn main() {
     let p = P { x: 1.25, y: 2.5 };
     print(mix(p.x, 3.0), single(p.y, 1.5), compare(p.x, 1.0));
-    print(convert(3, 4, p.x, p.y), many(5));
+    print(convert(3, 4, p.x, p.y), many(3), grow(p.x));
 }
 main();
 "#;

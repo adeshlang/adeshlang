@@ -2417,7 +2417,7 @@ impl CodegenBackend for RiscVBackend {
         let mut text_relocs = Vec::new();
 
         for func in &module.functions {
-            crate::opt::verifier::MachineIRVerifier::verify(func)?;
+            crate::opt::verifier::MachineIRVerifier::verify_with_32_gprs(func)?;
             let func_offset = text_bytes.len() as u64;
             let (code, func_relocs) = self.generate_function_with_relocs(func)?;
             let size = code.len() as u64;

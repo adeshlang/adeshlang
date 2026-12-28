@@ -2126,7 +2126,7 @@ impl CodegenBackend for AArch64Backend {
         let mut text_relocations: Vec<AdobRelocation> = Vec::new();
 
         for func in &module.functions {
-            crate::opt::verifier::MachineIRVerifier::verify(func)?;
+            crate::opt::verifier::MachineIRVerifier::verify_with_32_gprs(func)?;
             let offset = text_bytes.len() as u64;
             let (code, relocs) = self.generate_function_with_relocations(func)?;
             let size = code.len() as u64;
