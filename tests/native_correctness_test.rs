@@ -6695,3 +6695,76 @@ fn a_container_destroys_its_instances() {
         assert_eq!(text(&output.stdout), expected, "{engine}");
     }
 }
+
+/// A class field declared as a narrow integer refuses a number that does not
+/// fit, whoever stores it.
+#[test]
+fn narrow_class_fields_check_their_range() {
+    assert_prints(
+        r#"
+class Byte {
+  v: u8 = 0;
+  w: i16;
+  constructor(x) { this.w = x; }
+  fn set(n) { this.v = n; }
+}
+class Sub extends Byte { constructor(x) { super(x); } }
+class Other { v: i64 = 0; }
+class Pair { p: u8; q: i8; constructor(p, q) { this.p = p; this.q = q; } }
+class Bad { z: u8 = id(256); }
+fn id(x) { return x; }
+fn put(o, n) { o.v = n; return o.v; }
+fn main() {
+  let b = new Byte(id(5));
+  print(b.w);
+  b.v = id(255);
+  try { b.v = id(256); print("no"); } catch (e) { print("range", b.v); }
+  try { b.v++; print("no"); } catch (e) { print("inc", b.v); }
+  try { b.v += 1; print("no"); } catch (e) { print("add", b.v); }
+  try { b.set(id(-1)); print("no"); } catch (e) { print("method", b.v); }
+  try { b.v = id(1.5); print("no"); } catch (e) { print("fraction", b.v); }
+  b.v = id(7.0); print(b.v);
+  try { print(put(new Sub(1), id(300))); } catch (e) { print("sub"); }
+  print(put(new Other(), id(300)));
+  let o = {v: 1}; o.v = id(300); print(o.v);
+  try { let p = new Pair(id(1), id(128)); print(p.q); } catch (e) { print("pair"); }
+  let p = new Pair(id(9), id(-128)); print(p.p, p.q);
+  try { let x = new Bad(); print(x.z); } catch (e) { print("default"); }
+  let n: i64 = 40000;
+  try { b.w = n; print("no"); } catch (e) { print("typed", b.w); }
+}
+main();
+"#,
+        "5\nrange 255\ninc 255\nadd 255\nmethod 255\nfraction 255\n7\nsub\n300\n300\n\
+         pair\n9 -128\ndefault\ntyped 5",
+    );
+    let types: [(&str, i64, i64); 6] = [
+        ("i8", -128, 127),
+        ("i16", -32768, 32767),
+        ("i32", -2147483648, 2147483647),
+        ("u8", 0, 255),
+        ("u16", 0, 65535),
+        ("u32", 0, 4294967295),
+    ];
+    let mut source = String::from("fn id(x) { return x; }\n");
+    let mut expected = Vec::new();
+    for (ty, lo, hi) in types {
+        source.push_str(&format!(
+            "class F{ty} {{ f: {ty} = 0; }}\n\
+             fn t{ty}() {{ let c = new F{ty}();\n\
+             for (n in [{lo}, {hi}, {}, {}]) {{\n\
+             try {{ c.f = id(n); print(c.f); }} catch (e) {{ print(\"error\", c.f); }} }} }}\n\
+             t{ty}();\n",
+            lo - 1,
+            hi + 1
+        ));
+        expected.push(format!("{lo}\n{hi}\nerror {hi}\nerror {hi}"));
+    }
+    assert_prints(&source, &expected.join("\n"));
+    assert_fails(
+        "class C { a: u8 = 0; }\nfn id(x) { return x; }\nlet c = new C(); print(\"start\");\n\
+         c.a = id(256); print(\"UNREACHABLE\");",
+        "start",
+        "out of range for u8",
+    );
+}

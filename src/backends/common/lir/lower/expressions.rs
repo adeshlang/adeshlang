@@ -2828,6 +2828,9 @@ fn lower_expr_parts(
             } else {
                 super::statements::write_back_nested(lir, func, ctx, obj, result)?;
             }
+            if lir.narrow_fields.owners(field).is_some() {
+                insert_exception_check(lir, func, ctx)?;
+            }
 
             Ok(val_val)
         }
@@ -2908,6 +2911,7 @@ fn lower_expr_parts(
                 );
                 for (field, value) in inherited_defaults(lir, class_name) {
                     let value = lower_expr(lir, func, ctx, &value)?;
+                    let is_narrow = lir.narrow_fields.kind_in(class_name, &field).is_some();
                     let key = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstString(key, field));
                     // Changes the new instance in place.
@@ -2920,6 +2924,9 @@ fn lower_expr_parts(
                             vec![result, key, value],
                         ),
                     );
+                    if is_narrow {
+                        insert_exception_check(lir, func, ctx)?;
+                    }
                 }
                 let ctor_candidates = [
                     format!("{class_name}___ctor__"),

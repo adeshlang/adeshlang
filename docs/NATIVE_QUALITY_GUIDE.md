@@ -144,8 +144,9 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
    show that no data race is possible.
 6. `split`, `throw` and `catch`, and untyped arrays and dictionaries are slow.
 7. Floating point on AArch64 and RISC-V.
-8. Compiled code does not check the range of numbers stored in class fields
-   with a narrow type.
+8. `--njit` does not check the range of numbers stored in struct fields with a
+   narrow type, and compiled code stores values that are no numbers in narrow
+   class fields where the interpreter sometimes raises an error.
 9. Linker: read each input once, work in parallel, fold sections by comparing
    their relocations, and use or remove `IncrementalState`.
 10. Not planned until a measurement asks for it: SSA form, splitting of live

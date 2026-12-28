@@ -477,6 +477,9 @@ fn lower_stmt_parts(
                     } else {
                         write_back_nested(lir, func, ctx, obj, updated_obj)?;
                     }
+                    if lir.narrow_fields.owners(field).is_some() {
+                        insert_exception_check(lir, func, ctx)?;
+                    }
                 }
                 _ => {
                     let val = lower_expr(lir, func, ctx, value)?;

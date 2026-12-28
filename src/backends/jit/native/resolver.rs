@@ -612,6 +612,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_iter_items as *const u8,
         );
         symbols.insert(
+            "aot_store_narrow_field".to_string(),
+            crate::backends::aot::runtime_bridge::aot_store_narrow_field as *const u8,
+        );
+        symbols.insert(
             "aot_declared_word".to_string(),
             crate::backends::aot::runtime_bridge::aot_declared_word as *const u8,
         );

@@ -209,6 +209,9 @@ thread_local! {
     /// The fields that each class or struct declares as floats, inherited ones
     /// included.
     static JIT_FLOAT_FIELDS: RefCell<FastMap<String, Vec<String>>> = RefCell::new(FastMap::default());
+    /// The class fields that hold narrow integers.
+    static JIT_NARROW_FIELDS: RefCell<crate::parsing::narrow_fields::NarrowFields> =
+        RefCell::new(Default::default());
     /// The closures of functions that capture nothing, by name.
     static JIT_FUNCTION_VALUES: RefCell<FastMap<String, u64>> = RefCell::new(FastMap::default());
     static JIT_CLOSURES: RefCell<FastMap<u64, (String, Vec<u64>)>> = RefCell::new(FastMap::default());
@@ -401,13 +404,70 @@ pub fn register_jit_float_fields(class: String, fields: Vec<String>) {
     });
 }
 
+pub fn register_jit_narrow_fields(fields: &crate::parsing::narrow_fields::NarrowFields) {
+    JIT_NARROW_FIELDS.with(|known| *known.borrow_mut() = fields.clone());
+}
+
+/// `value` as the shared object `handle` holds it in `field`. `None` if it does
+/// not fit the narrow integer that the field is declared as; the error is then
+/// pending.
+fn shared_field_value(handle: u64, field: &str, value: RuntimeValue) -> Option<RuntimeValue> {
+    if !crate::execution::arc_bridge::is_arc_handle(handle)
+        || !JIT_NARROW_FIELDS.with(|known| known.borrow().owners(field).is_some())
+    {
+        return Some(value);
+    }
+    let object = crate::execution::arc_bridge::arc_manager()
+        .lock()
+        .ok()
+        .and_then(|manager| manager.get_value(handle).ok());
+    match object.as_ref().map(ast_value_to_runtime_value) {
+        Some(RuntimeValue::Object(object)) => narrow_value(&object, field, value),
+        _ => Some(value),
+    }
+}
+
+/// `value` as `object` holds it in `field` if that is declared as a narrow
+/// integer. `None` if it does not fit; the error is then pending.
+fn narrow_value(
+    object: &FastMap<String, RuntimeValue>,
+    field: &str,
+    value: RuntimeValue,
+) -> Option<RuntimeValue> {
+    let number = JIT_NARROW_FIELDS.with(|known| {
+        let known = known.borrow();
+        let owners = known.owners(field)?;
+        let class = match object.get("__class").or_else(|| object.get("__class__"))? {
+            RuntimeValue::String(class) => class,
+            RuntimeValue::Object(class) => match class.get("name")? {
+                RuntimeValue::String(class) => class,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        owners.get(class).copied()
+    });
+    let Some(number) = number else {
+        return Some(value);
+    };
+    match crate::backends::aot::runtime_bridge::narrow_field_value(&value, number) {
+        Ok(Some(integer)) => Some(RuntimeValue::Int(integer as i64)),
+        Ok(None) => Some(value),
+        Err(message) => {
+            set_pending_exception(format!("Type error for field '{field}': {message}"));
+            None
+        }
+    }
+}
+
 /// `value` as `object` holds it in `field`: a field that is declared as a float
-/// holds no integer.
+/// holds no integer. `None` if it does not fit a narrow integer field.
 fn field_value(
     object: &FastMap<String, RuntimeValue>,
     field: &str,
     value: RuntimeValue,
-) -> RuntimeValue {
+) -> Option<RuntimeValue> {
+    let value = narrow_value(object, field, value)?;
     let is_declared_float = || {
         JIT_FLOAT_FIELDS.with(|classes| {
             let classes = classes.borrow();
@@ -423,10 +483,10 @@ fn field_value(
         value,
         RuntimeValue::Int(_) | RuntimeValue::I64(_) | RuntimeValue::BigInt(_)
     );
-    match value.as_float() {
+    Some(match value.as_float() {
         Some(number) if is_integer && is_declared_float() => RuntimeValue::Float(number),
         _ => value,
-    }
+    })
 }
 
 pub const HANDLE_TAG: u64 = adesh_runtime::HANDLE_TAG;
@@ -1580,18 +1640,18 @@ pub unsafe extern "C" fn jit_object_set_int(
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
 
-    if crate::execution::arc_bridge::arc_set_object_field(
-        obj_handle,
-        &field_name,
-        &RuntimeValue::Int(value),
-    ) {
+    let Some(value) = shared_field_value(obj_handle, &field_name, RuntimeValue::Int(value)) else {
+        return obj_handle;
+    };
+    if crate::execution::arc_bridge::arc_set_object_field(obj_handle, &field_name, &value) {
         return obj_handle;
     }
 
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
-            let value = field_value(obj, &field_name, RuntimeValue::Int(value));
-            obj.insert(field_name, value);
+            if let Some(value) = field_value(obj, &field_name, value) {
+                obj.insert(field_name, value);
+            }
             true
         } else {
             false
@@ -1610,17 +1670,19 @@ pub unsafe extern "C" fn jit_object_set_float(
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
 
-    if crate::execution::arc_bridge::arc_set_object_field(
-        obj_handle,
-        &field_name,
-        &RuntimeValue::Float(value),
-    ) {
+    let Some(value) = shared_field_value(obj_handle, &field_name, RuntimeValue::Float(value))
+    else {
+        return obj_handle;
+    };
+    if crate::execution::arc_bridge::arc_set_object_field(obj_handle, &field_name, &value) {
         return obj_handle;
     }
 
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
-            obj.insert(field_name, RuntimeValue::Float(value));
+            if let Some(value) = narrow_value(obj, &field_name, value) {
+                obj.insert(field_name, value);
+            }
             true
         } else {
             false
@@ -1668,7 +1730,10 @@ pub unsafe extern "C" fn jit_object_set_handle(
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
 
-    let nested_value = stored_word(value_handle);
+    let Some(nested_value) = shared_field_value(obj_handle, &field_name, stored_word(value_handle))
+    else {
+        return obj_handle;
+    };
 
     if crate::execution::arc_bridge::arc_set_object_field(obj_handle, &field_name, &nested_value) {
         return obj_handle;
@@ -1676,8 +1741,9 @@ pub unsafe extern "C" fn jit_object_set_handle(
 
     let ok = with_value_mut(obj_handle, |slot| {
         if let RuntimeValue::Object(obj) = slot {
-            let value = field_value(obj, &field_name, nested_value);
-            obj.insert(field_name.clone(), value);
+            if let Some(value) = field_value(obj, &field_name, nested_value) {
+                obj.insert(field_name.clone(), value);
+            }
             true
         } else {
             false
@@ -2995,6 +3061,9 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
         return 0;
     };
     let val = get_value(val_handle).unwrap_or_else(|| unpack_jit_arg(val_handle));
+    let Some(val) = shared_field_value(obj_handle, &field, val) else {
+        return obj_handle;
+    };
 
     if crate::execution::arc_bridge::arc_set_object_field(obj_handle, &field, &val) {
         return obj_handle;
@@ -3002,8 +3071,9 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
 
     let updated = with_value_mut(obj_handle, |v| {
         if let RuntimeValue::Object(obj) = v {
-            let val = field_value(obj, &field, val.clone());
-            obj.insert(field.clone(), val);
+            if let Some(val) = field_value(obj, &field, val.clone()) {
+                obj.insert(field.clone(), val);
+            }
             true
         } else {
             false
@@ -3044,7 +3114,9 @@ unsafe extern "C" fn jit_set_literal_int(
 ) -> u64 {
     let field = unsafe { std::ffi::CStr::from_ptr(ptr) };
     let Ok(name) = field.to_str() else { return 0 };
-    let val = field_word(value);
+    let Some(val) = shared_field_value(obj, name, field_word(value)) else {
+        return obj;
+    };
     if crate::execution::arc_bridge::arc_set_object_field(obj, name, &val) {
         return obj;
     }
@@ -3052,7 +3124,9 @@ unsafe extern "C" fn jit_set_literal_int(
         let RuntimeValue::Object(fields) = v else {
             return 0;
         };
-        let val = field_value(fields, name, val);
+        let Some(val) = field_value(fields, name, val) else {
+            return obj;
+        };
         if let Some(slot) = fields.get_mut(name) {
             *slot = val;
         } else {

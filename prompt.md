@@ -128,7 +128,12 @@ B2. Fast arrays and slots end when the program starts a thread. This is the larg
 gain left for real programs, and the riskiest: show that no data race is possible.
 B3. `split`, `throw` and `catch`, untyped arrays and dictionaries are slow.
 B4. Floating point on AArch64 and RISC-V, where most such programs are rejected.
-B5. Range checks for numbers in class fields of a narrow type.
+B5. Range checks for numbers in class fields declared `i8`, `i16`, `i32`, `u8`, `u16`
+or `u32` work on every engine (`src/parsing/narrow_fields.rs`, test
+`narrow_class_fields_check_their_range`). Left: `--njit` does not check narrow struct
+fields; compiled code does not check class fields declared `u64`, `i64`, `u128` or
+`i128`; and compiled code stores `null`, text or a boolean in a narrow class field
+where the interpreter sometimes raises "found another type".
 B6. Linker: read each input once, link in parallel with the same output for any
 number of threads, fold sections by comparing relocations, and use or delete
 `IncrementalState`.

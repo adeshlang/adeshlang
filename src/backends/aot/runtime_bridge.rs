@@ -4066,6 +4066,75 @@ pub(crate) fn bigint_word(number: &num_bigint::BigInt, kind: u64) -> Result<u64,
     }
 }
 
+/// What [`adesh_runtime::words::narrow_field_value`] is to executables, for the
+/// values of the JITs.
+pub(crate) fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Option<u64>, String> {
+    use adesh_runtime::RuntimeValue as Value;
+    let number = match value {
+        RuntimeValue::Float(n) | RuntimeValue::F64(n) => Value::F64(*n),
+        RuntimeValue::F32(n) => Value::F32(*n),
+        RuntimeValue::U128(n) => Value::U128(*n),
+        RuntimeValue::BigInt(n) => return bigint_word(n, kind).map(Some),
+        RuntimeValue::Bool(_) => return Ok(None),
+        other => match crate::backends::common::builtins::comparison::whole_number(other) {
+            Some(n) => Value::I128(n),
+            None => return Ok(None),
+        },
+    };
+    adesh_runtime::words::narrow_field_value(&number, kind)
+}
+
+/// What [`adesh_runtime::words::aot_store_narrow_field`] is to executables, for
+/// the values of the Adesh JIT.
+pub extern "C" fn aot_store_narrow_field(object: u64, table: u64, word: u64, kind: u64) -> u64 {
+    use adesh_runtime::words::{self, kind as kinds};
+    if table == 0 {
+        return 0;
+    }
+    // SAFETY: the compiler passes a NUL-terminated table in read-only data.
+    let Ok(table) = (unsafe { std::ffi::CStr::from_ptr(table as *const c_char) }).to_str() else {
+        return 0;
+    };
+    let (classes, field) = words::read_narrow_field_table(table);
+    let name = field.as_ptr() as *const c_char;
+    let class = if crate::execution::arc_bridge::is_arc_handle(object)
+        || adesh_runtime::is_adesh_runtime_handle(object)
+    {
+        match unpack_aot_arg(object) {
+            RuntimeValue::Object(fields) => {
+                match fields.get("__class").or_else(|| fields.get("__class__")) {
+                    Some(RuntimeValue::String(class)) => Some(class.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    } else {
+        bridge_class_name(object)
+    };
+    let number = class.and_then(|class| words::narrow_kind_of(classes, &class));
+    let value = match kind {
+        kinds::U64 => RuntimeValue::U64(word),
+        kinds::F64 => RuntimeValue::F64(f64::from_bits(word)),
+        kinds::F32 => RuntimeValue::F32(f32::from_bits(word as u32)),
+        kinds::INT..=kinds::U8 => RuntimeValue::I64(word as i64),
+        _ => unpack_aot_arg(word),
+    };
+    let checked = match number {
+        Some(number) => narrow_field_value(&value, number),
+        None => Ok(None),
+    };
+    match checked {
+        Ok(Some(integer)) => aot_set_field_i64(object, name, integer as i64),
+        Ok(None) if kind <= kinds::OWNED => aot_set_field_str(object, name, word),
+        Ok(None) => match value {
+            RuntimeValue::I64(n) => aot_set_field_i64(object, name, n),
+            value => aot_set_field_str(object, name, aot_store_value(value)),
+        },
+        Err(message) => raise_index_error(&format!("Type error for field '{field}': {message}")),
+    }
+}
+
 /// What [`adesh_runtime::words::aot_word_of_kind`] is to executables, for
 /// booleans and characters.
 pub extern "C" fn aot_word_of_kind(value: u64, _kind: u64) -> u64 {
