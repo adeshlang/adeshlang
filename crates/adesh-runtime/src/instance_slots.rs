@@ -1311,7 +1311,8 @@ pub(crate) fn load_float(handle: u64, name: u64) -> Option<u64> {
 /// for reads and writes.
 #[cold]
 pub(crate) unsafe fn remember(handle: u64, name: u64, cache: *mut FieldCache) {
-    if !may_be_in_slot(handle) {
+    // Compiled code does not look at `cache` while there are other threads.
+    if !may_be_in_slot(handle) || !crate::typed_array::is_single_threaded() {
         return;
     }
     let slots = SLOTS.lock();
@@ -1344,6 +1345,16 @@ pub(crate) unsafe fn remember(handle: u64, name: u64, cache: *mut FieldCache) {
 pub(crate) fn end_inline_access() {
     let _slots = SLOTS.lock();
     adesh_rt_slots.bytes.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) fn has_inline_access() -> bool {
+    adesh_rt_slots.bytes.load(Ordering::Acquire) != 0
+}
+
+/// The other threads have ended, and compiled code may use the slots again.
+pub(crate) fn resume_inline_access() {
+    SLOTS.lock().publish();
 }
 
 /// Store a word of one of the kinds in [`crate::words::kind`] in the field

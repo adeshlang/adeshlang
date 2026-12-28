@@ -6222,6 +6222,7 @@ pub extern "C" fn aot_parallel_for_each(start: i64, end: i64, callback: u64) -> 
         let chunk = total / threads + i64::from(total % threads != 0);
         let error = std::sync::Arc::new(RuntimeMutex::new(None));
         let first_error = std::sync::Arc::clone(&error);
+        typed_array::enter_threads();
         AdeshThreadPool::global().parallel_for_each(start, end, chunk, move |i| {
             if callback.try_call(&[i]).is_some() {
                 return true;
@@ -6233,6 +6234,7 @@ pub extern "C" fn aot_parallel_for_each(start: i64, end: i64, callback: u64) -> 
             }
             false
         });
+        typed_array::exit_threads();
         let thrown = error.lock().take();
         if thrown.is_none() {
             return 0;

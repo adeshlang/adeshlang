@@ -38,8 +38,9 @@
 //!
 //! # Threads
 //! Compiled code reads headers without a lock. Typed storage exists only while
-//! the program has one thread that runs its code: [`leave_single_thread`] must
-//! be called before another one starts.
+//! the program has one thread that runs its code: [`enter_threads`] must be
+//! called before another one starts, and [`exit_threads`] once that one has
+//! ended. [`leave_single_thread`] ends it for good.
 
 use crate::abi::AdeshArray;
 use crate::words::kind;
@@ -651,16 +652,40 @@ pub(crate) fn is_number_kind(word: u64) -> bool {
 
 static MANY_THREADS: AtomicBool = AtomicBool::new(false);
 
+/// How many other threads may run code of the program.
+static OTHER_THREADS: RuntimeMutex<usize> = RuntimeMutex::new(0);
+
 pub(crate) fn is_single_threaded() -> bool {
     !MANY_THREADS.load(Ordering::Acquire)
 }
 
-/// Give up typed storage for good, because another thread is about to run code
-/// of the program. The caller must still be the only thread that does.
+/// Give up typed storage for good, because other threads are about to run code
+/// of the program.
 pub fn leave_single_thread() {
-    if !MANY_THREADS.swap(true, Ordering::AcqRel) {
+    enter_threads();
+}
+
+/// Give up typed storage while another thread runs code of the program. Call
+/// this before that thread starts.
+pub(crate) fn enter_threads() {
+    let mut others = OTHER_THREADS.lock();
+    *others += 1;
+    if *others == 1 {
+        MANY_THREADS.store(true, Ordering::Release);
         crate::retire_typed_arrays();
         crate::instance_slots::end_inline_access();
+    }
+}
+
+/// Undo one [`enter_threads`] after its thread has ended. Once none is left,
+/// the caller is the only thread that runs code of the program, and typed
+/// storage and inline access to slots come back.
+pub(crate) fn exit_threads() {
+    let mut others = OTHER_THREADS.lock();
+    *others -= 1;
+    if *others == 0 {
+        MANY_THREADS.store(false, Ordering::Release);
+        crate::instance_slots::resume_inline_access();
     }
 }
 

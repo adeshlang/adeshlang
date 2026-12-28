@@ -516,7 +516,7 @@ pub extern "C" fn adesh_thread_spawn(callee: usize, arg: u64) -> u64 {
 
 /// Run `body` in a new thread, and return the number for [`adesh_thread_join`].
 pub fn start_thread(body: impl FnOnce() -> u64 + Send + 'static) -> u64 {
-    crate::typed_array::leave_single_thread();
+    crate::typed_array::enter_threads();
     let id = NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed);
     let handle = std::thread::Builder::new()
         .stack_size(crate::stack::PROGRAM_STACK_SIZE)
@@ -538,7 +538,9 @@ pub extern "C" fn adesh_thread_join(handle_id: u64) -> u64 {
         map.remove(&handle_id)
     };
     if let Some(h) = handle {
-        h.join().unwrap_or(0)
+        let result = h.join().unwrap_or(0);
+        crate::typed_array::exit_threads();
+        result
     } else {
         0
     }
@@ -547,8 +549,57 @@ pub extern "C" fn adesh_thread_join(handle_id: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{AdeshThreadPool, Job};
+    use crate::typed_array::is_single_threaded;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn fast_storage_comes_back_after_the_last_thread() {
+        crate::test_process::alone(|| {
+            let class = c"Joined".as_ptr();
+            crate::instance_slots::create(class, 1).expect("a slot");
+            let array = crate::aot_store_value(crate::RuntimeValue::Array(
+                vec![crate::RuntimeValue::I64(1); 8].into(),
+            ));
+            let is_fast = || {
+                let typed = crate::with_typed_array(array, crate::words::kind::I64, |_| ());
+                let slots = crate::instance_slots::has_inline_access();
+                assert_eq!(typed.is_some(), slots);
+                slots
+            };
+            assert!(is_fast());
+            let first = super::start_thread(|| u64::from(is_single_threaded()));
+            let second = super::start_thread(|| {
+                let inner = super::start_thread(|| 0);
+                super::adesh_thread_join(inner) + u64::from(is_single_threaded())
+            });
+            assert!(!is_fast());
+            assert_eq!(super::adesh_thread_join(first), 0);
+            assert!(!is_fast());
+            assert_eq!(super::adesh_thread_join(second), 0);
+            assert!(is_fast());
+            // A thread that was joined already changes nothing.
+            assert_eq!(super::adesh_thread_join(second), 0);
+            assert!(is_fast());
+
+            static SEEN: AtomicUsize = AtomicUsize::new(0);
+            extern "C" fn look(_: i64) {
+                if is_single_threaded() {
+                    SEEN.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            assert_eq!(
+                crate::aot_parallel_for_each(0, 100, look as *const () as u64),
+                0
+            );
+            assert_eq!(SEEN.load(Ordering::Relaxed), 0);
+            assert!(is_fast());
+
+            crate::typed_array::leave_single_thread();
+            super::adesh_thread_join(super::start_thread(|| 0));
+            assert!(!is_fast());
+        });
+    }
 
     #[test]
     fn pool_reuses_workers_and_contains_task_panics() {
