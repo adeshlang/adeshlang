@@ -43,6 +43,7 @@ pub fn call(
     table: &'static dyn InstanceTable,
     is_live: impl Fn(u64) -> bool,
 ) -> Outcome {
+    let operation = adesh_runtime::weak_instance::plain(operation);
     let held = table.read(receiver).as_ref().and_then(observed);
     if operation == NEW {
         if is_live(receiver) {

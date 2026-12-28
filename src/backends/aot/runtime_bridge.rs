@@ -3496,6 +3496,26 @@ pub extern "C" fn aot_release_instance(value: u64) {
     }
 }
 
+/// Release what [`adesh_runtime::weak_instance::UPGRADE_OR_ARC`] gave.
+pub extern "C" fn aot_release_upgraded(value: u64) {
+    use crate::execution::arc_bridge;
+    if arc_bridge::is_arc_handle(value) {
+        arc_bridge::adesh_rt_arc_drop(value);
+    } else {
+        aot_free_handle(value);
+    }
+}
+
+/// Release what [`adesh_runtime::weak_instance::NEW_OR_ARC`] gave.
+pub extern "C" fn aot_release_weak(value: u64) {
+    use crate::execution::arc_bridge;
+    if arc_bridge::is_arc_handle(value) {
+        arc_bridge::adesh_rt_weak_drop(value);
+    } else {
+        aot_free_handle(value);
+    }
+}
+
 pub extern "C" fn aot_free_handle(handle: u64) {
     if release_owner(handle) {
         aot_remove_value(handle);

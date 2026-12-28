@@ -21,6 +21,11 @@ pub const STRONG_COUNT: &str = "__weak_instance_strong_count";
 /// `receiver.weak_count()`.
 pub const WEAK_COUNT: &str = "__weak_instance_weak_count";
 
+/// [`NEW`] in a program with `share`: the result may be an ARC weak reference.
+pub const NEW_OR_ARC: &str = "__weak_instance_new_or_arc";
+/// [`UPGRADE`] in a program with `share`: the result may be an ARC reference.
+pub const UPGRADE_OR_ARC: &str = "__weak_instance_upgrade_or_arc";
+
 /// The hidden field of a weak reference.
 pub const KEY: &str = "__weak_instance";
 
@@ -31,6 +36,80 @@ pub const NOT_AN_INSTANCE: &str = "Cannot create weak reference from non-shared 
 #[inline]
 pub fn is_operation(method: &str) -> bool {
     method.starts_with("__weak_instance_")
+}
+
+/// Whether `operation` makes a weak reference.
+pub fn is_new(operation: &str) -> bool {
+    matches!(operation, NEW | NEW_OR_ARC)
+}
+
+/// Whether `operation` upgrades a reference.
+pub fn is_upgrade(operation: &str) -> bool {
+    matches!(operation, UPGRADE | UPGRADE_OR_ARC)
+}
+
+/// Whether the result of `operation` is a handle as it is.
+pub fn gives_handle(operation: &str) -> bool {
+    is_new(operation) || is_upgrade(operation)
+}
+
+/// The functions that release and retain the result of `operation` if it may
+/// be an ARC reference.
+pub fn mixed_ownership(operation: &str) -> Option<(&'static str, &'static str)> {
+    match operation {
+        NEW_OR_ARC => Some(("aot_release_weak", "aot_retain_weak")),
+        UPGRADE_OR_ARC => Some(("aot_release_upgraded", "aot_retain_upgraded")),
+        _ => None,
+    }
+}
+
+/// Release the result of [`UPGRADE_OR_ARC`].
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_release_upgraded(value: u64) {
+    if crate::is_arc_handle(value) {
+        crate::adesh_rt_arc_drop(value);
+    } else {
+        crate::release_value(value);
+    }
+}
+
+/// Add an owner to the result of [`UPGRADE_OR_ARC`].
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_retain_upgraded(value: u64) {
+    if crate::is_arc_handle(value) {
+        crate::adesh_rt_arc_clone(value);
+    } else {
+        crate::retain_value(value);
+    }
+}
+
+/// Release the result of [`NEW_OR_ARC`].
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_release_weak(value: u64) {
+    if crate::is_arc_handle(value) {
+        crate::adesh_rt_weak_drop(value);
+    } else {
+        crate::release_value(value);
+    }
+}
+
+/// Add an owner to the result of [`NEW_OR_ARC`].
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_retain_weak(value: u64) {
+    if crate::is_arc_handle(value) {
+        crate::adesh_rt_weak_clone(value);
+    } else {
+        crate::retain_value(value);
+    }
+}
+
+/// `operation` without the distinction of programs with `share`.
+pub fn plain(operation: &str) -> &str {
+    match operation {
+        NEW_OR_ARC => NEW,
+        UPGRADE_OR_ARC => UPGRADE,
+        other => other,
+    }
 }
 
 /// The operation for a method of a reference.
@@ -48,7 +127,7 @@ pub fn operation_for(method: &str) -> Option<&'static str> {
 pub fn method_of(operation: &str) -> &'static str {
     match operation {
         IS_ALIVE => "is_alive",
-        UPGRADE => "upgrade",
+        UPGRADE | UPGRADE_OR_ARC => "upgrade",
         STRONG_COUNT => "strong_count",
         WEAK_COUNT => "weak_count",
         _ => "weak",
@@ -91,6 +170,7 @@ fn reference(handle: u64) -> u64 {
 
 /// Run the operation `operation` on `receiver`. The caller owns the result.
 pub(crate) fn call(receiver: u64, operation: &str) -> u64 {
+    let operation = plain(operation);
     if operation == NEW {
         if object_lifetime::share(receiver).is_some() {
             return reference(receiver);

@@ -2547,6 +2547,15 @@ fn lower_expr_parts(
                     LirInst::CallBuiltin(result, "__call_method".to_string(), vec![receiver, name]),
                 );
                 ctx.value_types.insert(result, LirType::Ptr);
+                if let HirExpr::MethodCall(_, inner, _) = &**obj
+                    && let Some((release, _)) = adesh_runtime::weak_instance::mixed_ownership(inner)
+                {
+                    let unused = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(unused, release.to_string(), vec![receiver]),
+                    );
+                }
                 insert_exception_check(lir, func, ctx)?;
                 return Ok(result);
             }

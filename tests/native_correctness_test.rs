@@ -6776,6 +6776,17 @@ fn weak_references_to_instances_do_not_keep_them() {
         } f();"#,
         "<weak>\nweak\n[<weak>]\ndrop 1\nend",
     );
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let w = weak a;
+            weak v = a;
+            print(alive(w), alive(w), alive(v), alive(v));
+            let u = w.upgrade();
+            print(u.n);
+        } f();"#,
+        "true true true true\n1\ndrop 1\nend",
+    );
     // Shared references keep their meaning in the same program.
     run(
         r#"fn f() {
@@ -6789,5 +6800,22 @@ fn weak_references_to_instances_do_not_keep_them() {
             print(a.back.is_alive(), alive(a.back), a.back.upgrade().n);
         } f();"#,
         "true true\n2\ntrue true 1\ndrop 1\nend",
+    );
+    // What such an upgrade gives is released like any other.
+    run(
+        r#"fn count(w) { let u = w.upgrade(); return u.strong_count(); }
+        fn observe(x) { let seen = weak x; return seen.is_alive(); }
+        fn f() {
+            share s = 5;
+            weak sw = s;
+            print(count(sw), s.strong_count());
+            { let u = (weak s).upgrade(); print(u.strong_count()); }
+            print(observe(sw), s.strong_count(), s.weak_count());
+            let a = new N(1);
+            let w = weak a;
+            let b = w.upgrade();
+            print(b.n, observe(a));
+        } f();"#,
+        "2 1\n2\ntrue 1 1\n1 true\ndrop 1\nend",
     );
 }

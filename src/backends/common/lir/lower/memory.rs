@@ -289,6 +289,13 @@ fn emit_drop_for_var_path(func: &mut LirFunction, ctx: &mut LowerCtx, var_path: 
                 LirInst::CallBuiltin(tmp, "aot_release_instance".to_string(), vec![val]),
             );
         }
+        DropLoweringKind::Mixed(release) => {
+            let tmp = func.alloc_value();
+            func.push_to_block(
+                ctx.current_block,
+                LirInst::CallBuiltin(tmp, release.to_string(), vec![val]),
+            );
+        }
         DropLoweringKind::Unknown => {}
     }
 }
@@ -339,6 +346,13 @@ pub(super) fn emit_live_drops_until_depth(
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::CallBuiltin(tmp, "borrow_release".to_string(), vec![val]),
+                        );
+                    }
+                    DropLoweringKind::Mixed(release) => {
+                        let tmp = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(tmp, release.to_string(), vec![val]),
                         );
                     }
                     DropLoweringKind::Caught | DropLoweringKind::Unknown => {}

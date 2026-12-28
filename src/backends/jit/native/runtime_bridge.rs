@@ -3565,6 +3565,26 @@ pub extern "C" fn jit_release_handle(handle: u64) -> u64 {
     0
 }
 
+/// Release what [`adesh_runtime::weak_instance::UPGRADE_OR_ARC`] gave.
+pub extern "C" fn jit_release_upgraded(value: u64) -> u64 {
+    use crate::execution::arc_bridge;
+    if arc_bridge::is_arc_handle(value) {
+        arc_bridge::adesh_rt_arc_drop(value)
+    } else {
+        jit_release_handle(value)
+    }
+}
+
+/// Release what [`adesh_runtime::weak_instance::NEW_OR_ARC`] gave.
+pub extern "C" fn jit_release_weak(value: u64) -> u64 {
+    use crate::execution::arc_bridge;
+    if arc_bridge::is_arc_handle(value) {
+        arc_bridge::adesh_rt_weak_drop(value)
+    } else {
+        jit_release_handle(value)
+    }
+}
+
 /// Make the caller an owner of `value` if it is a class instance.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_retain_instance(value: u64) -> u64 {
@@ -6507,6 +6527,8 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
             jit_abort_class_if_exception as *const u8,
         ),
         ("jit_release_handle", jit_release_handle as *const u8),
+        ("jit_release_upgraded", jit_release_upgraded as *const u8),
+        ("jit_release_weak", jit_release_weak as *const u8),
         (
             "adesh_rt_stack_is_low",
             adesh_runtime::stack::adesh_rt_stack_is_low as *const u8,

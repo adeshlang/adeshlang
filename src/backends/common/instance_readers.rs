@@ -22,7 +22,7 @@ fn returns_copy(method: &str) -> bool {
 fn is_reader(expr: &HirExpr) -> bool {
     match expr {
         HirExpr::Index(..) => true,
-        HirExpr::MethodCall(_, method, _) => method == adesh_runtime::weak_instance::UPGRADE,
+        HirExpr::MethodCall(_, method, _) => adesh_runtime::weak_instance::is_upgrade(method),
         HirExpr::MemberAccess(target, _) => is_reader(target),
         _ => false,
     }
@@ -39,7 +39,7 @@ pub fn reads_part(expr: &HirExpr) -> bool {
 pub fn gives_owner(expr: &HirExpr) -> bool {
     matches!(expr, HirExpr::NewInstance(..))
         || matches!(expr, HirExpr::MethodCall(_, method, _)
-            if method == adesh_runtime::weak_instance::UPGRADE)
+            if adesh_runtime::weak_instance::is_upgrade(method))
         || reads_part(expr)
 }
 
@@ -75,6 +75,12 @@ pub fn parts_of(expr: &HirExpr, method_of: impl Fn(&HirExpr, &str) -> Method) ->
         HirExpr::MethodCall(target, method, _)
             if adesh_runtime::weak_instance::is_operation(method) =>
         {
+            // The operation releases such a receiver itself.
+            if matches!(&**target, HirExpr::MethodCall(_, inner, _)
+                if adesh_runtime::weak_instance::mixed_ownership(inner).is_some())
+            {
+                return parts;
+            }
             parts.push(target);
         }
         HirExpr::MethodCall(target, method, args) => match method_of(expr, method) {
@@ -103,7 +109,7 @@ pub fn parts_of_statement(
         HirStmt::Assign { target, value, .. } => (target, value),
         // Nothing uses the copy that the method returns.
         HirStmt::Expr(call @ HirExpr::MethodCall(_, method, _))
-            if (returns_copy(method) || method == adesh_runtime::weak_instance::UPGRADE)
+            if (returns_copy(method) || adesh_runtime::weak_instance::is_upgrade(method))
                 && method_of(call, method) == Method::BuiltIn =>
         {
             return vec![call];

@@ -10,7 +10,7 @@
 
 use crate::backends::native::scalar_structs::{Part, each_operand, each_part};
 use crate::parsing::hir::{HirClass, HirExpr, HirFunction, HirLiteral, HirModule, HirStmt};
-use adesh_runtime::weak_instance::{NEW, operation_for};
+use adesh_runtime::weak_instance::{NEW, NEW_OR_ARC, UPGRADE, UPGRADE_OR_ARC, operation_for};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -46,9 +46,12 @@ impl Visit for Found {
             ..
         } = stmt
         {
-            let is_arc = match init {
+            let is_arc = match &*init {
                 HirExpr::Share(_) | HirExpr::Downgrade(_) => true,
                 HirExpr::LoadVar(source) => self.arc_names.contains(source),
+                HirExpr::Call(_, args, _) if is_weak_call(init) => {
+                    matches!(&args[0], HirExpr::LoadVar(source) if self.arc_names.contains(source))
+                }
                 HirExpr::MethodCall(target, method, _) if method == "upgrade" => {
                     matches!(&**target, HirExpr::LoadVar(source) if self.arc_names.contains(source))
                 }
@@ -80,6 +83,17 @@ fn take(expr: &mut HirExpr) -> HirExpr {
 
 impl Visit for Rewrite<'_> {
     fn statement(&mut self, stmt: &mut HirStmt) {
+        if self.found.has_share
+            && let HirStmt::Let {
+                init: Some(init), ..
+            } = stmt
+            && is_weak_call(init)
+            && let HirExpr::Call(_, args, _) = init
+            && matches!(&args[0], HirExpr::LoadVar(name) if self.found.arc_names.contains(name))
+        {
+            *init = HirExpr::Downgrade(Box::new(args.remove(0)));
+            return;
+        }
         if let HirStmt::Let {
             init: Some(init),
             ty,
@@ -100,7 +114,11 @@ impl Visit for Rewrite<'_> {
         if is_weak_call(expr) {
             if let HirExpr::Call(_, args, _) = expr {
                 let target = args.remove(0);
-                *expr = HirExpr::MethodCall(Box::new(target), NEW.to_string(), Vec::new());
+                *expr = if !self.found.has_share {
+                    HirExpr::MethodCall(Box::new(target), NEW.to_string(), Vec::new())
+                } else {
+                    HirExpr::MethodCall(Box::new(target), NEW_OR_ARC.to_string(), Vec::new())
+                };
             }
             return;
         }
@@ -118,6 +136,11 @@ impl Visit for Rewrite<'_> {
         {
             return;
         }
+        let operation = if self.found.has_share && operation == UPGRADE {
+            UPGRADE_OR_ARC
+        } else {
+            operation
+        };
         *method = operation.to_string();
     }
 }

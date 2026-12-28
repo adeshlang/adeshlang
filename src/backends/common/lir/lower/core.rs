@@ -346,6 +346,8 @@ pub(super) enum DropLoweringKind {
     /// What a `catch` got. It has no static type: an instance is given up, any
     /// other value is left alone.
     Caught,
+    /// An ARC reference or a handle, released by this function.
+    Mixed(&'static str),
     Unknown,
 }
 

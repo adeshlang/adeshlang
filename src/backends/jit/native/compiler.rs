@@ -4790,6 +4790,21 @@ impl NativeJitCompiler {
                         value_map.insert(*dst, zero);
                         value_types.insert(*dst, AotValueType::Int);
                     }
+                    "aot_release_upgraded" | "aot_release_weak" => {
+                        let handle = args
+                            .first()
+                            .and_then(|id| value_map.get(id).copied())
+                            .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                        let symbol = if builtin_name == "aot_release_upgraded" {
+                            "jit_release_upgraded"
+                        } else {
+                            "jit_release_weak"
+                        };
+                        let _ = Self::call_runtime_fn_1(builder, module, symbol, handle)?;
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        value_map.insert(*dst, zero);
+                        value_types.insert(*dst, AotValueType::Int);
+                    }
                     "aot_release_handle" | "value_drop" => {
                         // Owned aggregate / string handle teardown. `value_drop`
                         // is kept as an alias for older LIR fixtures.
