@@ -20,6 +20,8 @@
 pub mod compiler;
 pub mod context;
 pub mod loader;
+mod loop_opt;
+mod print_floats;
 pub mod resolver;
 pub mod runtime;
 pub mod runtime_bridge;
@@ -229,23 +231,32 @@ pub fn try_run_adesh_jit_from_disk_cache(
     let compile_time = compile_start.elapsed();
 
     let exec_start = std::time::Instant::now();
-    let exec_res = unsafe {
-        match loaded
-            .get_function::<extern "C" fn() -> i64>("main")
-            .or_else(|_| loaded.get_function::<extern "C" fn() -> i64>("entry"))
-        {
-            Ok(entry_fn) => {
-                let _ = entry_fn();
-                Ok(())
-            }
-            Err(e) => Err(format!("JIT entry point error: {:?}", e)),
-        }
-    };
+    let exec_res = run_loaded_program(&loaded);
     let exec_time = exec_start.elapsed();
     Some(exec_res.map(|_| NativeJitProfileStats {
         compile_time,
         exec_time,
     }))
+}
+
+/// Run a loaded program's entry point. An exception that nothing caught is
+/// returned as an error.
+fn run_loaded_program(loaded: &adesh_codegen::jit::LoadedJitModule) -> Result<i64, String> {
+    use crate::backends::common::builtins::CURRENT_EXCEPTION;
+    CURRENT_EXCEPTION.with(|exc| *exc.borrow_mut() = None);
+    // SAFETY: the compiler emits `main` and `entry` with this signature, and
+    // `loaded` keeps their code mapped during the call.
+    let result = unsafe {
+        let entry = loaded
+            .get_function::<extern "C" fn() -> i64>("main")
+            .or_else(|_| loaded.get_function::<extern "C" fn() -> i64>("entry"))
+            .map_err(|e| format!("JIT entry point error: {e:?}"))?;
+        entry()
+    };
+    match CURRENT_EXCEPTION.with(|exc| exc.borrow_mut().take()) {
+        Some(error) => Err(error.as_string()),
+        None => Ok(result),
+    }
 }
 
 fn read_prev_ajc_image(
@@ -393,13 +404,7 @@ pub fn native_jit_run_with_stats_with_opt_level(
                     eprintln!("[engine] Adesh Native JIT");
                     let compile_time = compile_start.elapsed();
                     let exec_start = std::time::Instant::now();
-                    unsafe {
-                        let entry_fn = loaded
-                            .get_function::<extern "C" fn() -> i64>("main")
-                            .or_else(|_| loaded.get_function::<extern "C" fn() -> i64>("entry"))
-                            .map_err(|e| format!("JIT entry point error: {:?}", e))?;
-                        let _ = entry_fn();
-                    }
+                    run_loaded_program(&loaded)?;
                     let exec_time = exec_start.elapsed();
                     return Ok(NativeJitProfileStats {
                         compile_time,
@@ -422,11 +427,7 @@ pub fn native_jit_run_with_stats_with_opt_level(
                 let pending = crate::backends::common::builtins::CURRENT_EXCEPTION
                     .with(|exc| exc.borrow_mut().take());
                 if let Some(err) = pending {
-                    let msg = match err {
-                        crate::backends::common::builtins::RuntimeValue::String(s) => s,
-                        other => format!("{:?}", other),
-                    };
-                    return Err(format!("unhandled runtime exception: {}", msg));
+                    return Err(format!("unhandled runtime exception: {}", err.as_string()));
                 }
                 return Ok(NativeJitProfileStats {
                     compile_time,
@@ -662,11 +663,7 @@ fn native_jit_run_ast_with_stats_with_opt_level_timed(
     let pending =
         crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| exc.borrow_mut().take());
     if let Some(err) = pending {
-        let msg = match err {
-            crate::backends::common::builtins::RuntimeValue::String(s) => s,
-            other => format!("{:?}", other),
-        };
-        return Err(format!("unhandled runtime exception: {}", msg));
+        return Err(format!("unhandled runtime exception: {}", err.as_string()));
     }
 
     Ok(NativeJitProfileStats {
@@ -800,25 +797,9 @@ fn execute_hir_with_adesh_native_jit_timed(
     let compile_time = compile_start.elapsed();
 
     // 4. Obtain function pointer to main/entry and execute natively on CPU
-    crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| *exc.borrow_mut() = None);
     let exec_start = std::time::Instant::now();
-    let result = unsafe {
-        let entry_fn = loaded
-            .get_function::<extern "C" fn() -> i64>("main")
-            .or_else(|_| loaded.get_function::<extern "C" fn() -> i64>("entry"))
-            .map_err(|e| format!("JIT entry point error: {:?}", e))?;
-        entry_fn()
-    };
+    let result = run_loaded_program(&loaded)?;
     let exec_time = exec_start.elapsed();
-    if let Some(err) =
-        crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| exc.borrow_mut().take())
-    {
-        let msg = match err {
-            crate::backends::common::builtins::RuntimeValue::String(s) => s,
-            other => format!("{:?}", other),
-        };
-        return Err(msg);
-    }
 
     Ok((
         result,

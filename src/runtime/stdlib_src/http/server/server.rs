@@ -115,6 +115,7 @@ impl HttpServer {
                             let router_clone = router.clone();
                             std::thread::Builder::new()
                                 .name(format!("http-conn-{}", peer_addr))
+                                .stack_size(adesh_runtime::stack::PROGRAM_STACK_SIZE)
                                 .spawn(move || {
                                     let mut s = stream;
                                     let _ = handle_connection_router(
@@ -226,6 +227,7 @@ impl HttpServer {
 
                             std::thread::Builder::new()
                                 .name(format!("http-conn-{}", peer_addr))
+.stack_size(adesh_runtime::stack::PROGRAM_STACK_SIZE)
                                 .spawn(move || {
                                     let mut s = stream;
                                     if let Some((cert_pem, key_pem)) = &tls_cert_key_conn {

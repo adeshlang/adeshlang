@@ -1,0 +1,17 @@
+// Update the fields of one struct in a loop.
+struct Point {
+    x: i64;
+    y: i64;
+    z: i64;
+};
+
+fn main() {
+    let n = 20000;
+    let p = Point { x: 1, y: 2, z: 3 };
+    for (i in 0..n) {
+        p.x = (p.x + p.y) & 65535;
+        p.y = (p.y + p.z + i) & 65535;
+        p.z = p.z ^ p.x;
+    }
+    print(p.x + p.y + p.z);
+}

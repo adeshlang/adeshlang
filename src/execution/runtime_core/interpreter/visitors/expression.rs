@@ -182,8 +182,8 @@ pub trait ExpressionVisitor {
             ExprKind::Conditional(cond, then_expr, else_expr) => {
                 self.visit_conditional(cond, then_expr, else_expr)
             }
-            ExprKind::Update(is_prefix, is_incr, expr) => {
-                self.visit_update(*is_prefix, *is_incr, expr)
+            ExprKind::Update(is_increment, is_postfix, expr) => {
+                self.visit_update(!*is_postfix, *is_increment, expr)
             }
             ExprKind::Match(expr, arms) => self.visit_match(expr, arms),
             ExprKind::Format(expr, spec) => self.visit_format(expr, spec),

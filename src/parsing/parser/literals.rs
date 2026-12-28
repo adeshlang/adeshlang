@@ -245,7 +245,7 @@ impl Parser {
             let expr = if self.check(TokenKind::LeftBrace) {
                 let block_span = self.peek_span();
                 self.consume(TokenKind::LeftBrace, "Expect '{' for match arm block")?;
-                let body = self.block()?;
+                let body = self.function_body(None)?;
                 // Wrap block as: (() => { ... })()
                 let lambda = Expr {
                     kind: ExprKind::Fn(Vec::new(), std::sync::Arc::new(body), false),

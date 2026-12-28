@@ -1,4 +1,4 @@
-use crate::parsing::ast::Value;
+use crate::parsing::ast::{UserClass, UserInstance, Value};
 
 /// Format a value with a depth limit to prevent stack overflow on deeply nested structures.
 /// When max_depth is reached, nested values are abbreviated as <...>
@@ -72,8 +72,9 @@ fn fmt_with_depth_inner(v: &Value, max_depth: usize, depth: usize) -> String {
             } else if depth + 1 >= max_depth {
                 "{<...>}".to_string()
             } else {
+                let fields = adesh_runtime::fields::in_print_order(m);
                 let mut parts = Vec::new();
-                for (k, vv) in m.iter() {
+                for (k, vv) in fields {
                     let vstr = fmt_with_depth_inner(vv, max_depth, depth + 1);
                     parts.push(format!("{}: {}", k, vstr));
                 }
@@ -107,14 +108,7 @@ fn fmt_with_depth_inner(v: &Value, max_depth: usize, depth: usize) -> String {
             }
         }
         Value::Instance(i) => {
-            if i.class_name.ends_with("Error") || i.class_name == "Error" {
-                match i.get_field("name") {
-                    Some(Value::Str(s)) => s,
-                    _ => i.class_name.clone(),
-                }
-            } else {
-                format!("<{} instance>", i.class_name)
-            }
+            error_message(i).unwrap_or_else(|| format!("<{} instance>", i.class_name))
         }
         Value::LazyRange(s, e, step) => format!("range({}, {}, {})", s, e, step),
         Value::U8(n) => n.to_string(),
@@ -127,8 +121,8 @@ fn fmt_with_depth_inner(v: &Value, max_depth: usize, depth: usize) -> String {
         Value::I32(n) => n.to_string(),
         Value::I64(n) => n.to_string(),
         Value::I128(n) => n.to_string(),
-        Value::F32(n) => n.to_string(),
-        Value::F64(n) => n.to_string(),
+        Value::F32(n) => adesh_runtime::float_text(*n),
+        Value::F64(n) => adesh_runtime::float_text(*n),
         _ => format!("{:?}", v),
     }
 }
@@ -222,6 +216,23 @@ pub fn value_to_json(v: &Value) -> serde_json::Value {
     }
 }
 
+/// Whether instances of `class` are errors.
+pub(crate) fn is_error(class: &UserClass) -> bool {
+    let mut classes = std::iter::successors(Some(class), |class| class.parent.as_deref());
+    classes.any(|class| class.name == "Error")
+}
+
+/// The message of an error, which is also its text.
+pub(crate) fn error_message(instance: &UserInstance) -> Option<String> {
+    if !is_error(&instance.class) {
+        return None;
+    }
+    match instance.get_field("message") {
+        Some(Value::Str(message)) => Some(message),
+        _ => None,
+    }
+}
+
 pub fn fmt(v: &Value) -> String {
     match v {
         Value::Ref(inner, _) => fmt(inner),
@@ -239,7 +250,7 @@ pub fn fmt(v: &Value) -> String {
                 let int_val = *n as i64;
                 itoa::Buffer::new().format(int_val).to_string()
             } else {
-                ryu::Buffer::new().format(*n).to_string()
+                n.to_string()
             }
         }
         Value::Bool(b) => {
@@ -251,16 +262,7 @@ pub fn fmt(v: &Value) -> String {
             }
         }
         Value::Null => "null".to_string(),
-        Value::Instance(i) => {
-            if i.class_name.ends_with("Error") || i.class_name == "Error" {
-                match i.get_field("name") {
-                    Some(Value::Str(s)) => s,
-                    _ => i.class_name.clone(),
-                }
-            } else {
-                format!("{:?}", v)
-            }
-        }
+        Value::Instance(i) => error_message(i).unwrap_or_else(|| format!("{:?}", v)),
         Value::U8(n) => n.to_string(),
         Value::U16(n) => n.to_string(),
         Value::U32(n) => n.to_string(),
@@ -271,8 +273,8 @@ pub fn fmt(v: &Value) -> String {
         Value::I32(n) => n.to_string(),
         Value::I64(n) => n.to_string(),
         Value::I128(n) => n.to_string(),
-        Value::F32(n) => n.to_string(),
-        Value::F64(n) => n.to_string(),
+        Value::F32(n) => adesh_runtime::float_text(*n),
+        Value::F64(n) => adesh_runtime::float_text(*n),
         _ => format!("{:?}", v),
     }
 }
@@ -307,6 +309,8 @@ pub fn ast_value_to_format_value(v: &Value) -> adesh_format::FormatValue {
         Value::Char(c) => FormatValue::Char(*c),
         Value::Bool(b) => FormatValue::Bool(*b),
         Value::Null => FormatValue::Null,
+        // The interpreter keeps untyped integers in this form too.
+        Value::Number(n) if n.fract() == 0.0 && n.abs() < 1e30 => FormatValue::Int(*n as i128),
         Value::Number(n) => FormatValue::Number(*n),
         Value::BigInt(bi) => FormatValue::BigInt(bi.clone()),
         Value::I8(n) => FormatValue::Int(*n as i128),

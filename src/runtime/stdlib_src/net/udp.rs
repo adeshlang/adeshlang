@@ -292,9 +292,20 @@ mod lifecycle_tests {
         let address = socket.local_addr().expect("socket address");
         let socket = Arc::new(Mutex::new(Some(socket)));
         let value = build_udp_socket_value(1, socket.clone());
+        let held = Arc::downgrade(&socket);
         drop(socket);
         drop(value);
+        assert!(held.upgrade().is_none(), "something still holds the socket");
 
-        StdUdpSocket::bind(address).expect("dropped socket should release its port");
+        // Another test may be given the free port, or start a process that
+        // holds it until its exec, for a moment.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while let Err(error) = StdUdpSocket::bind(address) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "dropped socket should release its port: {error}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }

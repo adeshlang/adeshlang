@@ -69,7 +69,7 @@ export test fn test_single_payload() {
 export test fn test_multi_payload_array() {
     let move_msg = Message.Move(100, 200);
     assert_eq(move_msg.tag, "Move");
-    assert_eq(typeof move_msg.value, "array");
+    assert_eq(typeof move_msg.value, "[u8]");
     assert_eq(move_msg.value[0], 100);
     assert_eq(move_msg.value[1], 200);
     assert_eq(move_msg.value.len(), 2);

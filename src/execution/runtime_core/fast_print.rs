@@ -142,24 +142,28 @@ pub fn print_int_no_newline(value: i64) {
     });
 }
 
-/// Print an f64 float with zero heap allocation.
-/// Uses ryu for ultra-fast float->string conversion.
+/// Print a float: `3.0` for a whole number, so that it differs from an integer.
 #[inline(always)]
 pub fn print_float(value: f64) {
+    write_float_text(adesh_runtime::ShownFloat(value), true);
+}
+
+/// Print an untyped number, which is an integer if it is whole.
+#[inline(always)]
+fn print_number(value: f64) {
+    write_float_text(value, true);
+}
+
+#[inline(always)]
+fn write_float_text(value: impl std::fmt::Display, newline: bool) {
     FAST_BUFFER.with(|fb| {
         let buf = unsafe { fb.get_buffer() };
 
-        // Optimize: check if it's actually an integer
-        if value.fract() == 0.0 && value.is_finite() && value.abs() < 1e15 {
-            let mut itoa_buf = itoa::Buffer::new();
-            let formatted = itoa_buf.format(value as i64);
-            buf.extend_from_slice(formatted.as_bytes());
-        } else {
-            let mut ryu_buf = ryu::Buffer::new();
-            let formatted = ryu_buf.format(value);
-            buf.extend_from_slice(formatted.as_bytes());
+        // Writing to memory cannot fail.
+        let _ = write!(buf, "{value}");
+        if newline {
+            buf.extend_from_slice(NEWLINE);
         }
-        buf.extend_from_slice(NEWLINE);
 
         if buf.len() >= WRITE_BUFFER_SIZE - 64 {
             flush_fast_buffer_inner(buf);
@@ -319,7 +323,7 @@ pub fn print_value(value: &Value) {
             if n.fract() == 0.0 && n.is_finite() && n.abs() < 1e15 {
                 print_int(*n as i64);
             } else {
-                print_float(*n);
+                print_number(*n);
             }
         }
         Value::I64(n) => print_int(*n),
@@ -342,7 +346,7 @@ pub fn print_value(value: &Value) {
         Value::U16(n) => print_int(*n as i64),
         Value::U8(n) => print_int(*n as i64),
         Value::F64(n) => print_float(*n),
-        Value::F32(n) => print_float(*n as f64),
+        Value::F32(n) => write_float_text(adesh_runtime::ShownFloat(*n), true),
         Value::Bool(b) => print_bool(*b),
         Value::Str(s) => print_str(s),
         Value::Char(c) => print_char(*c),
@@ -359,21 +363,7 @@ pub fn print_value(value: &Value) {
 #[inline]
 pub fn print_value_no_newline(value: &Value) {
     match value {
-        Value::Number(n) => {
-            FAST_BUFFER.with(|fb| {
-                let buf = unsafe { fb.get_buffer() };
-                if n.fract() == 0.0 && n.is_finite() && n.abs() < 1e15 {
-                    let mut itoa_buf = itoa::Buffer::new();
-                    buf.extend_from_slice(itoa_buf.format(*n as i64).as_bytes());
-                } else {
-                    let mut ryu_buf = ryu::Buffer::new();
-                    buf.extend_from_slice(ryu_buf.format(*n).as_bytes());
-                }
-                if buf.len() >= WRITE_BUFFER_SIZE - 64 {
-                    flush_fast_buffer_inner(buf);
-                }
-            });
-        }
+        Value::Number(n) => write_float_text(n, false),
         Value::I64(n) => print_int_no_newline(*n),
         Value::I32(n) => print_int_no_newline(*n as i64),
         Value::I16(n) => print_int_no_newline(*n as i64),
@@ -391,31 +381,8 @@ pub fn print_value_no_newline(value: &Value) {
         Value::U32(n) => print_int_no_newline(*n as i64),
         Value::U16(n) => print_int_no_newline(*n as i64),
         Value::U8(n) => print_int_no_newline(*n as i64),
-        Value::F64(n) => {
-            FAST_BUFFER.with(|fb| {
-                let buf = unsafe { fb.get_buffer() };
-                if n.fract() == 0.0 && n.is_finite() && n.abs() < 1e15 {
-                    let mut itoa_buf = itoa::Buffer::new();
-                    buf.extend_from_slice(itoa_buf.format(*n as i64).as_bytes());
-                } else {
-                    let mut ryu_buf = ryu::Buffer::new();
-                    buf.extend_from_slice(ryu_buf.format(*n).as_bytes());
-                }
-                if buf.len() >= WRITE_BUFFER_SIZE - 64 {
-                    flush_fast_buffer_inner(buf);
-                }
-            });
-        }
-        Value::F32(n) => {
-            FAST_BUFFER.with(|fb| {
-                let buf = unsafe { fb.get_buffer() };
-                let mut ryu_buf = ryu::Buffer::new();
-                buf.extend_from_slice(ryu_buf.format(*n).as_bytes());
-                if buf.len() >= WRITE_BUFFER_SIZE - 64 {
-                    flush_fast_buffer_inner(buf);
-                }
-            });
-        }
+        Value::F64(n) => write_float_text(adesh_runtime::ShownFloat(*n), false),
+        Value::F32(n) => write_float_text(adesh_runtime::ShownFloat(*n), false),
         Value::Bool(b) => {
             FAST_BUFFER.with(|fb| {
                 let buf = unsafe { fb.get_buffer() };
@@ -473,8 +440,8 @@ pub fn print_values(values: &[Value], sep: &str, end: &str) {
                         let mut itoa_buf = itoa::Buffer::new();
                         buf.extend_from_slice(itoa_buf.format(*n as i64).as_bytes());
                     } else {
-                        let mut ryu_buf = ryu::Buffer::new();
-                        buf.extend_from_slice(ryu_buf.format(*n).as_bytes());
+                        // An untyped number: a whole one is an integer.
+                        buf.extend_from_slice(n.to_string().as_bytes());
                     }
                 }
                 Value::I64(n) => {
@@ -568,7 +535,7 @@ mod tests {
         print_float(3.14159);
         print_float(0.0);
         print_float(-1e10);
-        print_float(42.0); // Should use int path
+        print_float(42.0);
         flush_fast_buffer();
     }
 

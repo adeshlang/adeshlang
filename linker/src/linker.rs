@@ -47,6 +47,9 @@ fn hashed_library_candidates(search_dir: &Path, lib_name: &str) -> Vec<PathBuf> 
     candidates
 }
 
+/// Start of the error for a static link whose inputs use the C library.
+pub(crate) const NEEDS_C_LIBRARY: &str = "undefined symbol(s) in static link";
+
 pub struct Linker;
 
 impl Linker {
@@ -935,7 +938,7 @@ impl Linker {
                 return Err(LinkError::new(
                     ErrorCode::UndefinedSymbol,
                     format!(
-                        "undefined symbol(s) in static link: {} — these are C library symbols; \
+                        "{NEEDS_C_LIBRARY}: {} — these are C library symbols; \
                          pass --dynamic (or --pie) to import them from the system C library, \
                          or provide definitions in an input object/archive",
                         static_libc_imports.join(", ")
@@ -1282,6 +1285,7 @@ impl Linker {
                     interpreter: None,
                     needed_libs: Vec::new(),
                     soname: None,
+                    exports: None,
                 };
 
                 // Copy relocations: r_offset is the imported data object's
@@ -1368,6 +1372,13 @@ impl Linker {
                         needed.push("libm.so.6".to_string());
                     }
                     elf_info.needed_libs = needed;
+                    if !ctx.config.shared && !ctx.config.export_all {
+                        elf_info.exports = crate::elf::dynamic::executable_exports(
+                            &ctx.config.exports,
+                            &ctx.config.libraries,
+                            &elf_info.dynamic_relocs,
+                        );
+                    }
 
                     if ctx.config.shared {
                         elf_info.soname = ctx

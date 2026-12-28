@@ -22,7 +22,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -235,10 +235,18 @@ impl Drop for ObjectResourceOwner {
     }
 }
 
+/// Set before the first entry of [`object_owners`]: most programs have none.
+static ANY_OBJECT_OWNERS: AtomicBool = AtomicBool::new(false);
+
 fn object_owners() -> &'static Mutex<BTreeMap<u64, ObjectResourceOwner>> {
     static OWNERS: std::sync::OnceLock<Mutex<BTreeMap<u64, ObjectResourceOwner>>> =
         std::sync::OnceLock::new();
     OWNERS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Whether an object was ever bound to a resource.
+pub(crate) fn any_object_owners() -> bool {
+    ANY_OBJECT_OWNERS.load(Ordering::Acquire)
 }
 
 /// Bind a resource owner to an AOT object handle so abandoning the value closes it.
@@ -246,6 +254,9 @@ pub fn register_object_resource_owner(object_handle: u64, owner: ObjectResourceO
     if object_handle == 0 {
         owner.release_now();
         return;
+    }
+    if !ANY_OBJECT_OWNERS.swap(true, Ordering::AcqRel) {
+        crate::instance_slots::begin_epoch();
     }
     let mut table = lock_mutex(object_owners());
     if let Some(prev) = table.insert(object_handle, owner) {
@@ -255,7 +266,7 @@ pub fn register_object_resource_owner(object_handle: u64, owner: ObjectResourceO
 
 /// Invoked when an AOT handle is removed; releases any bound resource owner.
 pub fn release_object_resource_owner(object_handle: u64) {
-    if object_handle == 0 {
+    if object_handle == 0 || !any_object_owners() {
         return;
     }
     if let Some(owner) = lock_mutex(object_owners()).remove(&object_handle) {
@@ -496,7 +507,7 @@ fn make_string_handle(s: String) -> u64 {
 /// - 0x400 (1024): O_APPEND
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_open(path_raw: u64, flags: i64, mode: i64) -> i64 {
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         let path_str = arg_to_string(path_raw);
         open_path_into_table(&path_str, flags, mode).unwrap_or(-1)
     })
@@ -508,7 +519,7 @@ pub extern "C" fn sys_open(path_raw: u64, flags: i64, mode: i64) -> i64 {
 /// with `fileRelease(fd)` (or a language `__owner` token that closes on drop).
 #[unsafe(no_mangle)]
 pub extern "C" fn fileOpen(path_raw: u64, flags: i64, mode: i64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let path_str = arg_to_string(path_raw);
         let Some(guard) = FileOwnerGuard::open(&path_str, flags, mode) else {
             return 0;
@@ -534,13 +545,13 @@ pub extern "C" fn fileOpen(path_raw: u64, flags: i64, mode: i64) -> u64 {
 /// Idempotent close of a managed FD (1 on success, 0 if already closed/unknown).
 #[unsafe(no_mangle)]
 pub extern "C" fn fileRelease(fd: i64) -> i64 {
-    crate::ffi_guard(0, || if sys_close(fd) == 0 { 1 } else { 0 })
+    crate::ffi_guard(|| if sys_close(fd) == 0 { 1 } else { 0 })
 }
 
 /// `sys_read(fd: i64, buf_ptr: u64, count: usize) -> i64`
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_read(fd: i64, buf_ptr: u64, count: usize) -> i64 {
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         if count == 0 {
             return 0;
         }
@@ -610,7 +621,7 @@ pub extern "C" fn sys_read(fd: i64, buf_ptr: u64, count: usize) -> i64 {
 /// `sys_write(fd: i64, buf_ptr: u64, count: usize) -> i64`
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_write(fd: i64, buf_ptr: u64, count: usize) -> i64 {
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         let bytes: Vec<u8> = if aot_get_value(buf_ptr).is_some() {
             extract_bytes_from_arg(buf_ptr)
         } else if buf_ptr >= crate::MIN_PLAUSIBLE_CSTR_ADDR
@@ -675,7 +686,7 @@ pub extern "C" fn sys_write(fd: i64, buf_ptr: u64, count: usize) -> i64 {
 /// `sys_close(fd: i64) -> i64`
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_close(fd: i64) -> i64 {
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         if fd < 3 {
             return -1;
         }
@@ -695,7 +706,7 @@ pub extern "C" fn sys_close(fd: i64) -> i64 {
 /// - 2: SEEK_END
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_seek(fd: i64, offset: i64, whence: i64) -> i64 {
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         let seek_from = match whence {
             0 => {
                 if offset < 0 {
@@ -736,7 +747,7 @@ pub extern "C" fn sys_seek(fd: i64, offset: i64, whence: i64) -> i64 {
 /// `sys_socket(domain: i32, sock_type: i32, protocol: i32) -> i64`
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_socket(_domain: i32, _sock_type: i32, _protocol: i32) -> i64 {
-    crate::ffi_guard(-1, || allocate_fd().unwrap_or(-1))
+    crate::ffi_guard(|| allocate_fd().unwrap_or(-1))
 }
 
 /// Wrap a managed socket FD in `{ fd }` with an `ObjectResourceOwner::Socket`
@@ -744,7 +755,7 @@ pub extern "C" fn sys_socket(_domain: i32, _sock_type: i32, _protocol: i32) -> i
 /// interpreter TcpStream/TcpListener `__owner`).
 #[unsafe(no_mangle)]
 pub extern "C" fn socketOwned(fd: i64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         if fd == 0 || fd == -1 {
             return 0;
         }
@@ -768,7 +779,7 @@ pub extern "C" fn socketOwned(fd: i64) -> u64 {
 /// `sys_bind(fd: i64, addr_ptr: u64, port: u16) -> i64`
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_bind(fd: i64, addr_ptr: u64, port: u16) -> i64 {
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         if fd < 3 {
             return -1;
         }
@@ -796,7 +807,7 @@ pub extern "C" fn sys_bind(fd: i64, addr_ptr: u64, port: u16) -> i64 {
 /// `sys_connect(fd: i64, addr_ptr: u64, port: u16) -> i64`
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_connect(fd: i64, addr_ptr: u64, port: u16) -> i64 {
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         if fd < 3 {
             return -1;
         }
@@ -837,7 +848,7 @@ pub extern "C" fn sys_recv(fd: i64, buf_ptr: u64, count: usize) -> i64 {
 /// `sys_spawn(cmd_ptr: u64, args_ptr: u64) -> i64`
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_spawn(cmd_ptr: u64, args_ptr: u64) -> i64 {
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         let cmd_str = arg_to_string(cmd_ptr);
         if cmd_str.is_empty() {
             return -1;
@@ -866,7 +877,7 @@ pub extern "C" fn sys_spawn(cmd_ptr: u64, args_ptr: u64) -> i64 {
 /// `sys_wait(pid: i64) -> i64`
 #[unsafe(no_mangle)]
 pub extern "C" fn sys_wait(pid: i64) -> i64 {
-    crate::ffi_guard(-1, || {
+    crate::ffi_guard(|| {
         let child_arc = {
             let mut table = lock_rw_write(process_table());
             table.remove(&pid)
@@ -907,7 +918,7 @@ pub extern "C" fn processSpawn(
     _env_val: u64,
     _stdio_val: u64,
 ) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let cmd_str = arg_to_string(cmd_val);
         if cmd_str.is_empty() {
             return 0;
@@ -963,7 +974,7 @@ pub extern "C" fn processSpawn(
 /// `processWait(handle_id: u64) -> u64`
 #[unsafe(no_mangle)]
 pub extern "C" fn processWait(handle_id: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         // Interpreter parity: after a successful wait the live child is gone but
         // exit metadata remains until `processRelease` / owner drop.
         if let Some(code) = peek_exited_process(handle_id) {
@@ -1026,7 +1037,7 @@ pub extern "C" fn processWait(handle_id: u64) -> u64 {
 /// idempotent for already-waited or unknown handles (returns 0).
 #[unsafe(no_mangle)]
 pub extern "C" fn processRelease(handle_id: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         if release_managed_process(handle_id) {
             1
         } else {
@@ -1038,7 +1049,7 @@ pub extern "C" fn processRelease(handle_id: u64) -> u64 {
 /// `processWaitTimeout(handle_id: u64, timeout_ms: u64) -> u64`
 #[unsafe(no_mangle)]
 pub extern "C" fn processWaitTimeout(handle_id: u64, timeout_ms: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let child_arc = { get_managed_process(handle_id) };
 
         if let Some(child_arc) = child_arc {
@@ -1095,7 +1106,7 @@ pub extern "C" fn processTerminate(handle_id: u64) -> u64 {
 /// `processKill(handle_id: u64, _sig_code: u64) -> u64`
 #[unsafe(no_mangle)]
 pub extern "C" fn processKill(handle_id: u64, _sig_code: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
@@ -1114,7 +1125,7 @@ pub extern "C" fn processKill(handle_id: u64, _sig_code: u64) -> u64 {
 /// `processReadStdout(handle_id: u64) -> u64`
 #[unsafe(no_mangle)]
 pub extern "C" fn processReadStdout(handle_id: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
@@ -1133,7 +1144,7 @@ pub extern "C" fn processReadStdout(handle_id: u64) -> u64 {
 /// `processReadStderr(handle_id: u64) -> u64`
 #[unsafe(no_mangle)]
 pub extern "C" fn processReadStderr(handle_id: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
@@ -1152,7 +1163,7 @@ pub extern "C" fn processReadStderr(handle_id: u64) -> u64 {
 /// `processWriteStdin(handle_id: u64, data_val: u64) -> u64`
 #[unsafe(no_mangle)]
 pub extern "C" fn processWriteStdin(handle_id: u64, data_val: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
@@ -1172,7 +1183,7 @@ pub extern "C" fn processWriteStdin(handle_id: u64, data_val: u64) -> u64 {
 /// `processWriteLine(handle_id: u64, line_val: u64) -> u64`
 #[unsafe(no_mangle)]
 pub extern "C" fn processWriteLine(handle_id: u64, line_val: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let mut s = arg_to_string(line_val);
         s.push('\n');
         let str_val = make_string_handle(s);
@@ -1183,7 +1194,7 @@ pub extern "C" fn processWriteLine(handle_id: u64, line_val: u64) -> u64 {
 /// `processReadLine(handle_id: u64) -> u64`
 #[unsafe(no_mangle)]
 pub extern "C" fn processReadLine(handle_id: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
@@ -1203,7 +1214,7 @@ pub extern "C" fn processReadLine(handle_id: u64) -> u64 {
 /// `processReadBytes(handle_id: u64, count_val: u64) -> u64`
 #[unsafe(no_mangle)]
 pub extern "C" fn processReadBytes(handle_id: u64, count_val: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let count = extract_usize_arg(count_val);
         let Some(mut buf) = try_alloc_zeroed(count) else {
             return 0;
@@ -1217,7 +1228,7 @@ pub extern "C" fn processReadBytes(handle_id: u64, count_val: u64) -> u64 {
             {
                 let arr: Vec<RuntimeValue> =
                     buf[..n].iter().map(|&b| RuntimeValue::U8(b)).collect();
-                return aot_store_value(RuntimeValue::Array(arr));
+                return aot_store_value(RuntimeValue::Array(arr.into()));
             }
         }
         0
@@ -1227,7 +1238,7 @@ pub extern "C" fn processReadBytes(handle_id: u64, count_val: u64) -> u64 {
 /// `processGetInfo(pid_val: u64) -> u64`
 #[unsafe(no_mangle)]
 pub extern "C" fn processGetInfo(pid_val: u64) -> u64 {
-    crate::ffi_guard(0, || {
+    crate::ffi_guard(|| {
         let pid = if pid_val == 0 {
             std::process::id() as i64
         } else {
@@ -1337,7 +1348,7 @@ mod process_handle_tests {
         );
 
         let command = aot_store_value(RuntimeValue::String(command.into()));
-        let args = aot_store_value(RuntimeValue::Array(args));
+        let args = aot_store_value(RuntimeValue::Array(args.into()));
         let cwd = aot_store_value(RuntimeValue::String(String::new()));
         let spawned = processSpawn(command, args, cwd, 0, 0);
         assert_ne!(spawned, 0, "process spawn should return its result object");

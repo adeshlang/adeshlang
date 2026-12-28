@@ -34,11 +34,11 @@ fn matrix_parallel_example_matches_interpreter() {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/parallel/matrix_parallel.adesh");
     let expected = run(&path, "--backend=interpreter");
-    assert!(expected.contains("Parallel Row Sums of Matrix C:  [30, 78, 126, 174]"));
-    assert!(expected.contains("Parallel Batch Item Sums:  [24, 21, 18, 46]"));
-    assert!(expected.contains("Tensor Parallel Sum:  1360"));
+    assert!(expected.contains("Parallel Row Sums of Matrix C:  [30.0, 78.0, 126.0, 174.0]"));
+    assert!(expected.contains("Parallel Batch Item Sums:  [24.0, 21.0, 18.0, 46.0]"));
+    assert!(expected.contains("Tensor Parallel Sum:  1360.0"));
     assert!(expected.contains(
-        "Tensor Parallel Map (/10):  [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]"
+        "Tensor Parallel Map (/10):  [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0]"
     ));
     assert_jits_match(&path, &expected);
 }
@@ -72,7 +72,7 @@ print(f(3.0));
     let expected = run(file.path(), "--backend=interpreter");
     assert_eq!(
         expected,
-        "[]\n[0.5, 1, 1.5]\n64 0.25 31.75 1024\n64 0.5 63.5 2048\n[2.5]\n1.5"
+        "[]\n[0.5, 1.0, 1.5]\n64 0.25 31.75 1024.0\n64 0.5 63.5 2048.0\n[2.5]\n1.5"
     );
     assert_jits_match(file.path(), &expected);
 }
@@ -136,7 +136,90 @@ print(arrays);
     let expected = run(file.path(), "--backend=interpreter");
     assert_eq!(
         expected,
-        "[[4.75, 3], [9.5, 0]]\n[[[0, 0], [2.5, 0]], [[0, 7.5], [0, 0]]]\n[[1, 8], [9, 4]]"
+        "[[4.75, 3.0], [9.5, 0.0]]\n[[[0.0, 0.0], [2.5, 0.0]], [[0.0, 7.5], [0.0, 0.0]]]\n[[1, 8], [9, 4]]"
     );
+    assert_jits_match(file.path(), &expected);
+}
+
+#[test]
+fn parallel_and_simd_results_are_floats_if_an_input_is() {
+    let mut file = tempfile::Builder::new()
+        .suffix(".adesh")
+        .tempfile()
+        .unwrap();
+    file.write_all(
+        br#"
+import Parallel;
+import Simd;
+let f = [1.0, 2.0, 3.0];
+let i = [1, 2, 3];
+print(Parallel.sum(f), Parallel.product(f), Parallel.min(f), Parallel.max(f));
+print(Parallel.mean(f), Parallel.dot(f, f));
+print(Parallel.sum(i), Parallel.product(i), Parallel.min(i), Parallel.max(i));
+print(Parallel.mean(i), Parallel.dot(i, i));
+print(Simd.sum(f), Simd.min(f), Simd.max(f), Simd.mean(f), Simd.dot(f, f));
+print(Simd.sum(i), Simd.min(i), Simd.max(i), Simd.mean(i), Simd.dot(i, i));
+print(Simd.add(f, i), Simd.sub(f, f), Simd.mul(f, 2), Simd.div(f, f), Simd.abs(f));
+print(Simd.add(i, i), Simd.sub(i, i), Simd.mul(i, 2), Simd.div(i, i), Simd.abs(i));
+print(Simd.sqrt([4, 9]), Simd.fusedMulAdd(f, f, f), Simd.fusedMulAdd(i, i, i));
+"#,
+    )
+    .unwrap();
+    file.flush().unwrap();
+    let expected = [
+        "6.0 6.0 1.0 3.0",
+        "2.0 14.0",
+        "6 6 1 3",
+        "2 14",
+        "6.0 1.0 3.0 2.0 14.0",
+        "6 1 3 2 14",
+        "[2.0, 4.0, 6.0] [0.0, 0.0, 0.0] [2.0, 4.0, 6.0] [1.0, 1.0, 1.0] [1.0, 2.0, 3.0]",
+        "[2, 4, 6] [0, 0, 0] [2, 4, 6] [1, 1, 1] [1, 2, 3]",
+        "[2.0, 3.0] [2.0, 6.0, 12.0] [2, 6, 12]",
+    ]
+    .join("\n");
+    assert_eq!(run(file.path(), "--backend=interpreter"), expected);
+    assert_jits_match(file.path(), &expected);
+}
+
+#[test]
+fn arithmetic_on_library_results_follows_their_type() {
+    let mut file = tempfile::Builder::new()
+        .suffix(".adesh")
+        .tempfile()
+        .unwrap();
+    file.write_all(
+        br#"
+import Simd;
+let s = Simd.sum([0.5, 1.0]);
+let i = Simd.sum([1, 2]);
+print(s + 1, s * 2, s - 1, s / 2, s % 1, -s, s < 2, s == 1.5, s + s);
+print(i + 1, i * i, i + 0.5, -i, i / 2, i % 2, ~i);
+print(s / (i - 3));
+let z: f64 = Simd.sum([7]) / 2;
+print(z);
+let whole: i64 = Simd.sum([1, 2]);
+print(whole * 2);
+let q = 0.0;
+for (_k in 0..3) { q = q + s; }
+print(q);
+try { print(i / (i - 3)); } catch (_e) { print("caught"); }
+try { print(i % (i - 3)); } catch (_e) { print("caught"); }
+"#,
+    )
+    .unwrap();
+    file.flush().unwrap();
+    let expected = [
+        "2.5 3.0 0.5 0.75 0.5 -1.5 true true 3.0",
+        "4 9 3.5 -3 1 1 -4",
+        "inf",
+        "3.0",
+        "6",
+        "4.5",
+        "caught",
+        "caught",
+    ]
+    .join("\n");
+    assert_eq!(run(file.path(), "--backend=interpreter"), expected);
     assert_jits_match(file.path(), &expected);
 }

@@ -241,6 +241,20 @@ impl X86_64Encoder {
         }
     }
 
+    /// MOV qword [rbp + offset], imm32 (C7 /0 with REX.W), sign-extended
+    pub fn mov_rbp_offset_imm32(&mut self, offset: i32, imm: i32) {
+        self.emit_rex(true, 0, 5);
+        self.emit_u8(0xC7);
+        if (-128..=127).contains(&offset) {
+            self.emit_modrm(0b01, 0, 5);
+            self.emit_u8(offset as i8 as u8);
+        } else {
+            self.emit_modrm(0b10, 0, 5);
+            self.emit_i32(offset);
+        }
+        self.emit_i32(imm);
+    }
+
     /// MOV reg64, [base + index*scale + offset] (8B /r with REX.W)
     pub fn mov_r64_mem(&mut self, dst: u8, base: u8, offset: i32, index: Option<(u8, u8)>) {
         let x = index.map(|(r, _)| r).unwrap_or(0);
@@ -309,6 +323,14 @@ impl X86_64Encoder {
         self.emit_rex_full(true, dst, x, base);
         self.emit_u8(0x8D);
         self.emit_mem_operand(dst, base, offset, index);
+    }
+
+    /// CMP rsp, qword ptr [RIP + disp32] (REX.W + 3B /r, mod=00 rm=101).
+    pub fn cmp_rsp_rip_rel(&mut self, disp32: i32) {
+        self.emit_u8(0x48); // REX.W
+        self.emit_u8(0x3B);
+        self.emit_modrm(0b00, 4, 5); // reg=4 is RSP, rm=5 RIP-relative
+        self.emit_i32(disp32);
     }
 
     /// INC qword ptr [RIP + disp32] (REX.W + FF /0, mod=00 rm=101 RIP-relative).
@@ -432,6 +454,20 @@ impl X86_64Encoder {
         self.emit_modrm(0b11, dst, src);
     }
 
+    /// IMUL dst, src, imm (REX.W 69 /r id, or 6B /r ib)
+    pub fn imul_r64_r64_imm32(&mut self, dst: u8, src: u8, imm: i32) {
+        self.emit_rex(true, dst, src);
+        if let Ok(short) = i8::try_from(imm) {
+            self.emit_u8(0x6B);
+            self.emit_modrm(0b11, dst, src);
+            self.emit_u8(short as u8);
+        } else {
+            self.emit_u8(0x69);
+            self.emit_modrm(0b11, dst, src);
+            self.emit_i32(imm);
+        }
+    }
+
     /// IMUL reg64, [base + index*scale + offset] (0F AF /r with REX.W)
     pub fn imul_r64_mem(&mut self, dst: u8, base: u8, offset: i32, index: Option<(u8, u8)>) {
         let x = index.map(|(r, _)| r).unwrap_or(0);
@@ -498,6 +534,8 @@ impl X86_64Encoder {
             ConditionCode::Above => 0x47,
             ConditionCode::Parity => 0x4A,
             ConditionCode::NotParity => 0x4B,
+            ConditionCode::Overflow => 0x40,
+            ConditionCode::NoOverflow => 0x41,
         };
         self.emit_rex(true, dst, src);
         self.emit_u8(0x0F);
@@ -609,6 +647,41 @@ impl X86_64Encoder {
         self.emit_mem_operand(src, base, offset, index);
     }
 
+    /// `op qword [mem], imm` for the instructions of [`Self::op_r64_imm32`],
+    /// in its shortest form.
+    pub fn op_mem_imm(
+        &mut self,
+        ext: u8,
+        base: u8,
+        offset: i32,
+        index: Option<(u8, u8)>,
+        imm: i32,
+    ) {
+        let x = index.map_or(0, |(reg, _)| reg);
+        self.emit_rex_full(true, 0, x, base);
+        match i8::try_from(imm) {
+            Ok(imm) => {
+                self.emit_u8(0x83);
+                self.emit_mem_operand(ext, base, offset, index);
+                self.emit_u8(imm as u8);
+            }
+            Err(_) => {
+                self.emit_u8(0x81);
+                self.emit_mem_operand(ext, base, offset, index);
+                self.emit_i32(imm);
+            }
+        }
+    }
+
+    /// `mov qword [mem], imm32` (REX.W C7 /0), which extends the sign.
+    pub fn mov_mem_imm32(&mut self, base: u8, offset: i32, index: Option<(u8, u8)>, imm: i32) {
+        let x = index.map_or(0, |(reg, _)| reg);
+        self.emit_rex_full(true, 0, x, base);
+        self.emit_u8(0xC7);
+        self.emit_mem_operand(0, base, offset, index);
+        self.emit_i32(imm);
+    }
+
     /// Generic `op reg64, imm32` (0x81 /x).
     /// Extensions: 0 ADD, 1 OR, 4 AND, 5 SUB, 6 XOR, 7 CMP.
     pub fn op_r64_imm32(&mut self, ext: u8, dst: u8, imm: i32) {
@@ -696,6 +769,8 @@ impl X86_64Encoder {
             ConditionCode::AboveOrEqual => 0x93,                // SETAE
             ConditionCode::Parity => 0x9A,                      // SETP / SETPE
             ConditionCode::NotParity => 0x9B,                   // SETNP / SETPO
+            ConditionCode::Overflow => 0x90,
+            ConditionCode::NoOverflow => 0x91,
         };
         // Byte-register destinations SPL(4)/BPL(5)/SIL(6)/DIL(7) require a REX
         // prefix even with no extension bits set (without REX those encodings
@@ -729,6 +804,8 @@ impl X86_64Encoder {
             ConditionCode::AboveOrEqual => 0x83,
             ConditionCode::Parity => 0x8A,
             ConditionCode::NotParity => 0x8B,
+            ConditionCode::Overflow => 0x80,
+            ConditionCode::NoOverflow => 0x81,
         };
         self.emit_u8(0x0F);
         self.emit_u8(code);
@@ -1752,6 +1829,13 @@ mod tests {
     /// register, disp32 follows" and would consume the next instruction's
     /// bytes. It must use mod=01 with a zero disp8 instead.
     #[test]
+    fn compares_the_stack_pointer_with_memory() {
+        let mut enc = X86_64Encoder::new();
+        enc.cmp_rsp_rip_rel(0x11223344);
+        assert_eq!(enc.buffer, [0x48, 0x3B, 0x25, 0x44, 0x33, 0x22, 0x11]);
+    }
+
+    #[test]
     fn test_sib_base_r13_zero_displacement_emits_disp8() {
         let mut enc = X86_64Encoder::new();
 
@@ -1812,6 +1896,27 @@ mod tests {
     }
 
     /// Item 15: the sign-extended 8-bit immediate form is one byte shorter.
+    #[test]
+    fn test_op_mem_imm_encoding() {
+        let encode = |ext, base, offset, index, imm| {
+            let mut enc = X86_64Encoder::new();
+            enc.op_mem_imm(ext, base, offset, index, imm);
+            enc.buffer
+        };
+        // cmp qword [rcx + 8], 4
+        assert_eq!(encode(7, 1, 8, None, 4), [0x48, 0x83, 0x79, 0x08, 0x04]);
+        // cmp qword [r11 + 8], 1000
+        assert_eq!(
+            encode(7, 11, 8, None, 1000),
+            [0x49, 0x81, 0x7B, 0x08, 0xE8, 0x03, 0x00, 0x00]
+        );
+        // sub qword [rbx + r9 * 8], -1
+        assert_eq!(
+            encode(5, 3, 0, Some((9, 3)), -1),
+            [0x4A, 0x83, 0x2C, 0xCB, 0xFF]
+        );
+    }
+
     #[test]
     fn test_op_r64_imm8_encoding() {
         let mut enc = X86_64Encoder::new();

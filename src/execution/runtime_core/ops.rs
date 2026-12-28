@@ -113,7 +113,56 @@ pub fn bin_num(a: Value, b: Value, f: fn(f64, f64) -> f64) -> Result<Value, Stri
         return Ok(Value::Number(f(*x, *y)));
     }
     // FALLBACK: One or both values need conversion
-    Ok(Value::Number(f(num(a)?, num(b)?)))
+    let float = is_float(&a) || is_float(&b);
+    let result = f(num(a)?, num(b)?);
+    Ok(if float {
+        Value::F64(result)
+    } else {
+        Value::Number(result)
+    })
+}
+
+/// Whether a value is a floating-point number even if it is whole. A `Number`
+/// is an untyped number, such as an integer literal.
+pub fn is_float(value: &Value) -> bool {
+    match value {
+        Value::F32(_) | Value::F64(_) => true,
+        Value::Ref(inner, _) => is_float(inner),
+        _ => false,
+    }
+}
+
+/// A number computed from `args`: a float if one of them is.
+pub fn like_args(args: &[Value], result: f64) -> Value {
+    if args.iter().any(is_float) {
+        Value::F64(result)
+    } else {
+        Value::Number(result)
+    }
+}
+
+/// Arithmetic on a float and another number, whose result is a float. `None`
+/// if neither is a float, for other operators, and for two floats of one type,
+/// which have their own path.
+pub fn mixed_float_op(op: TokenKind, a: &Value, b: &Value) -> Option<Value> {
+    let of_one_type = matches!(
+        (a, b),
+        (Value::F32(_), Value::F32(_)) | (Value::F64(_), Value::F64(_))
+    );
+    if !(is_float(a) || is_float(b)) || (of_one_type && op != TokenKind::StarStar) {
+        return None;
+    }
+    let (x, y) = (num(a.clone()).ok()?, num(b.clone()).ok()?);
+    Some(Value::F64(match op {
+        TokenKind::Plus => x + y,
+        TokenKind::Minus => x - y,
+        TokenKind::Star => x * y,
+        // The callers decide what a division by zero does.
+        TokenKind::Slash if y != 0.0 => x / y,
+        TokenKind::Percent if y != 0.0 => x % y,
+        TokenKind::StarStar => x.powf(y),
+        _ => return None,
+    }))
 }
 
 pub fn cmp_num(a: Value, b: Value, f: fn(f64, f64) -> bool) -> Result<Value, String> {
@@ -348,8 +397,10 @@ pub fn equals(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Bool(x), Bool(y)) => x == y,
         (Char(x), Char(y)) => x == y,
-        (Char(x), Str(y)) => y.len() == 1 && y.chars().next() == Some(*x),
-        (Str(x), Char(y)) => x.len() == 1 && x.chars().next() == Some(*y),
+        (Char(c), Str(text)) | (Str(text), Char(c)) => {
+            let mut chars = text.chars();
+            chars.next() == Some(*c) && chars.next().is_none()
+        }
         (Str(x), Str(y)) => std::ptr::eq(x.as_str(), y.as_str()) || x == y,
         (Null, Null) => true,
         (Array(x), Array(y)) => {
@@ -377,6 +428,12 @@ pub fn equals(a: &Value, b: &Value) -> bool {
             }
             x.iter()
                 .all(|(k, v)| y.get(k).map_or(false, |yv| equals(v, yv)))
+        }
+        // A variant without payload, by its name or made by a call.
+        (EnumCtor(ax, vx), EnumCtor(ay, vy)) => ax.name == ay.name && vx == vy,
+        (EnumCtor(e, variant), Object(o)) | (Object(o), EnumCtor(e, variant)) => {
+            let is = |key: &str, text: &str| matches!(o.get(key), Some(Str(s)) if s == text);
+            o.len() == 2 && is("__enum", &e.name) && is("tag", variant)
         }
         (Complex(ar, ai), Complex(br, bi)) => (ar - br).abs() < 1e-12 && (ai - bi).abs() < 1e-12,
         (Share(x), Share(y)) => x.ptr_eq(y),
@@ -838,6 +895,19 @@ pub fn apply_assign_op(cur: Value, op: TokenKind, rhs: Value) -> Result<Value, S
     if let Some(op) = crate::runtime::abi::bitwise::BitOp::from_token(op) {
         return crate::runtime::abi::bitwise::binary(op, &cur, &rhs);
     }
+    let arithmetic = match op {
+        TokenKind::PlusEqual => Some(TokenKind::Plus),
+        TokenKind::MinusEqual => Some(TokenKind::Minus),
+        TokenKind::StarEqual => Some(TokenKind::Star),
+        TokenKind::SlashEqual => Some(TokenKind::Slash),
+        TokenKind::PercentEqual => Some(TokenKind::Percent),
+        _ => None,
+    };
+    if let Some(result) =
+        arithmetic.and_then(|op| crate::runtime::abi::int_arith::checked_int_op(op, &cur, &rhs))
+    {
+        return result;
+    }
     match op {
         TokenKind::Equal => Ok(rhs),
         TokenKind::PlusEqual => match (cur, rhs) {
@@ -845,7 +915,7 @@ pub fn apply_assign_op(cur: Value, op: TokenKind, rhs: Value) -> Result<Value, S
             (Value::BigInt(a), Value::BigInt(b)) => Ok(Value::BigInt(a + b)),
             (Value::Str(a), v) => Ok(Value::Str(format!("{}{}", a, fmt(&v)))),
             (a, Value::Str(b)) => Ok(Value::Str(format!("{}{}", fmt(&a), b))),
-            _ => Err("+= type error".to_string()),
+            (a, b) => bin_num(a, b, |a, b| a + b).map_err(|_| "+= type error".to_string()),
         },
         TokenKind::MinusEqual => bin_num(cur, rhs, |a, b| a - b),
         TokenKind::StarEqual => bin_num(cur, rhs, |a, b| a * b),
@@ -858,7 +928,7 @@ pub fn apply_assign_op(cur: Value, op: TokenKind, rhs: Value) -> Result<Value, S
                 let e = b.to_usize().ok_or_else(|| "bigint exponent".to_string())?;
                 Ok(Value::BigInt(a.pow(e.try_into().unwrap())))
             }
-            _ => Err("**= type error".to_string()),
+            (a, b) => bin_num(a, b, f64::powf).map_err(|_| "**= type error".to_string()),
         },
         TokenKind::NullCoalesceEqual => match cur {
             Value::Null => Ok(rhs),

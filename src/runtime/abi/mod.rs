@@ -22,6 +22,7 @@
 
 pub mod bitwise;
 pub mod conversions;
+pub mod int_arith;
 pub mod ops;
 pub mod ops_nanvalue;
 pub mod versioning;

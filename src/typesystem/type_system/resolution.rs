@@ -50,7 +50,8 @@ pub fn resolve_type(
                 };
             }
             if name == "Option" && resolved_args.len() == 1 {
-                return Ty::OptionTy(Box::new(resolved_args[0].clone()));
+                // The type of `Some(value)` and `None`, also written `T?`.
+                return Ty::Nullable(Box::new(resolved_args[0].clone()));
             }
             if name == "Result" && resolved_args.len() == 2 {
                 return Ty::ResultTy(

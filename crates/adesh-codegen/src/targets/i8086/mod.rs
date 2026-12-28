@@ -15,6 +15,7 @@
 use crate::backend::CodegenBackend;
 use crate::calling_convention::ParallelMoveResolver;
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::legalize::legalize_32bit_to_16bit_pairs;
 use crate::machine_ir::{
     ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
@@ -27,7 +28,6 @@ use adesh_object::{
     RelocationKind, SectionKind, SymbolBinding, SymbolKind, SymbolVisibility, TargetCapabilities,
     TargetDescriptor, section_flags,
 };
-use std::collections::{HashMap, HashSet};
 
 /// 8086 16-bit segment registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -728,6 +728,8 @@ fn condition_code(cc: ConditionCode) -> u8 {
         ConditionCode::AboveOrEqual => 0x3,
         ConditionCode::Parity => 0xA,
         ConditionCode::NotParity => 0xB,
+        ConditionCode::Overflow => 0x0,
+        ConditionCode::NoOverflow => 0x1,
     }
 }
 
@@ -834,7 +836,7 @@ impl CodegenBackend for I8086Backend {
                 }
             }
         }
-        let mut referenced = HashSet::new();
+        let mut referenced = HashSet::default();
         for func in &lowered.functions {
             let mut allocated = func.clone();
             legalize_32bit_to_16bit_pairs(&mut allocated, "i8086")?;
@@ -960,7 +962,7 @@ impl CodegenBackend for I8086Backend {
             for inst in std::mem::take(&mut block.instructions) {
                 match inst {
                     MachineInstruction::ParallelMove { moves } => {
-                        let live = liveness
+                        let live: Vec<PhysicalRegister> = liveness
                             .live_after_inst(inst_index)
                             .into_iter()
                             .flatten()
@@ -983,7 +985,7 @@ impl CodegenBackend for I8086Backend {
             block.instructions = expanded;
         }
 
-        let mut labels = HashMap::new();
+        let mut labels = HashMap::default();
         for block in &allocated.blocks {
             if labels.insert(block.label.clone(), block.id).is_some() {
                 return Err(CodegenError::new(
@@ -1383,18 +1385,20 @@ impl CodegenBackend for I8086Backend {
                     }
                     MachineInstruction::SetCc { dst, cc } => {
                         // 8086 has no `SETcc` instruction (`0x0F 0x90` is 80386+).
-                        // `mov reg, 1` does NOT touch FLAGS; `jcc +2` skips `xor reg, reg`.
+                        // `mov` does not touch FLAGS, which a following branch or
+                        // setcc may still read; `xor reg, reg` would.
+                        // `mov reg, 1; jcc +3; mov reg, 0`.
                         let cc_byte = condition_code(*cc);
                         if let Some(dst_reg) = register_number(dst) {
                             encode_mov_r16_imm16(&mut out, dst_reg, 1)?;
-                            out.extend_from_slice(&[0x70 | cc_byte, 0x02]);
-                            out.extend_from_slice(&[0x31, 0xC0 | (dst_reg << 3) | dst_reg]);
+                            out.extend_from_slice(&[0x70 | cc_byte, 0x03]);
+                            encode_mov_r16_imm16(&mut out, dst_reg, 0)?;
                         } else if let Some(addr) = memory_location(dst) {
                             let scratch = if addr.uses_reg(0) { 1 } else { 0 };
                             encode_push_r16(&mut out, scratch);
                             encode_mov_r16_imm16(&mut out, scratch, 1)?;
-                            out.extend_from_slice(&[0x70 | cc_byte, 0x02]);
-                            out.extend_from_slice(&[0x31, 0xC0 | (scratch << 3) | scratch]);
+                            out.extend_from_slice(&[0x70 | cc_byte, 0x03]);
+                            encode_mov_r16_imm16(&mut out, scratch, 0)?;
                             let adjusted = if addr.base == 4 {
                                 MemAddr {
                                     offset: addr.offset.wrapping_add(2),
@@ -1566,7 +1570,7 @@ impl CodegenBackend for I8086Backend {
         if !module.string_pool.is_empty() {
             let rodata_index = obj.sections.len() as u32;
             let mut rodata = Vec::new();
-            let mut offsets: HashMap<&str, u64> = HashMap::new();
+            let mut offsets: HashMap<&str, u64> = HashMap::default();
             for (idx, s) in module.string_pool.iter().enumerate() {
                 let off = *offsets.entry(s.as_str()).or_insert_with(|| {
                     let cur = rodata.len() as u64;
@@ -1862,6 +1866,33 @@ mod tests {
                 0x01, 0xD8, 0x11, 0xCA, 0x29, 0xD8, 0x19, 0xCA, 0xD1, 0xE0, 0xD1, 0xD2
             ]
         );
+    }
+
+    /// The branch reads the flags of the comparison after `setcc` did, and `xor`
+    /// would have replaced them.
+    #[test]
+    fn setcc_keeps_the_flags_for_a_later_reader() {
+        let mut backend = I8086Backend::new(target());
+        let mut func = MachineFunction::new("f");
+        func.blocks[0].push(MachineInstruction::Compare {
+            lhs: MachineOperand::phys(0),
+            rhs: MachineOperand::phys(3),
+        });
+        func.blocks[0].push(MachineInstruction::SetCc {
+            dst: MachineOperand::phys(2),
+            cc: ConditionCode::LessThan,
+        });
+        func.blocks[0].push(MachineInstruction::BranchCc {
+            cc: ConditionCode::LessThan,
+            target: "less".into(),
+        });
+        func.blocks[0].push(MachineInstruction::Return);
+        let less = func.create_block("less");
+        func.blocks[less as usize].push(MachineInstruction::Return);
+        let code = backend.generate_function(&func).expect("encodes");
+        // mov dx, 1; jl +3; mov dx, 0
+        let setcc = [0xBA, 1, 0, 0x7C, 3, 0xBA, 0, 0];
+        assert!(code.windows(8).any(|w| w == setcc), "{code:02x?}");
     }
 
     #[test]

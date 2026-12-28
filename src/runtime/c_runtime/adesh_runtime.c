@@ -458,10 +458,27 @@ const char* adesh_int_to_string(long long val) {
     return result;
 }
 
+// Write the shortest text that reads back as `val`, and `3.0` rather than `3`
+// for a whole number. Returns the length; `out` holds at least 32 bytes.
+static int adesh_format_double(char* out, double val, int single) {
+    int n = 0;
+    for (int digits = 1; digits <= 17; ++digits) {
+        n = snprintf(out, 32, "%.*g", digits, val);
+        const double back = strtod(out, NULL);
+        if (single ? (float)back == (float)val : back == val) break;
+    }
+    if (val == val && strpbrk(out, ".en") == NULL) {
+        out[n++] = '.';
+        out[n++] = '0';
+        out[n] = '\0';
+    }
+    return n;
+}
+
 // Convert double to string
 const char* adesh_double_to_string(double val) {
     char* result = (char*)malloc(32);
-    snprintf(result, 32, "%g", val);
+    if (result) adesh_format_double(result, val, 0);
     return result;
 }
 
@@ -494,12 +511,11 @@ const char* adesh_array_to_string(const void* ptr, long long len, long long elem
             if (elem_size == 4) {
                 float v;
                 memcpy(&v, elem, sizeof(float));
-                // print with minimal trailing zeros
-                p += snprintf(p, 32, "%g", (double)v);
+                p += adesh_format_double(p, (double)v, 1);
             } else {
                 double v;
                 memcpy(&v, elem, sizeof(double));
-                p += snprintf(p, 32, "%g", v);
+                p += adesh_format_double(p, v, 0);
             }
         } else {
             switch (elem_size) {

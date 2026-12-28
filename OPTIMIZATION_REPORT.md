@@ -39,7 +39,7 @@ This document serves as the master tracking specification to transform AdeshLang
   - [x] Support flexible alignment in `AdeshArray` layout rather than hardcoding alignment 8.
 - [x] **1.4 Prevent Priority Inversion and CPU Burn in Runtime Mutex** (`crates/adesh-runtime/src/lib.rs`)
   - [x] Replace naive `AtomicBool` busy-spinning loop in `RuntimeMutex` with adaptive exponential backoff.
-  - [x] Add thread yield (`std::thread::yield_now()`) and OS futex / `WaitOnAddress` fallback.
+  - [ ] Add thread yield (`std::thread::yield_now()`) and OS futex / `WaitOnAddress` fallback. Not done: the lock spins with bounded exponential backoff only, because thread calls of `std` do not work in freestanding Mach-O images.
 - [x] **1.5 Enforce Strict Compiler Lints & Safety Audits** (`Cargo.toml`)
   - [x] Remove `[workspace.lints.clippy] all = "allow"` and `[workspace.lints.rust] warnings = "allow"`.
   - [x] Enable `deny(unsafe_op_in_unsafe_fn)`, `warn(rust_2024_compatibility)`, and Clippy `correctness` + `perf` groups.

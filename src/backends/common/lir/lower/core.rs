@@ -4,13 +4,18 @@
 //! context structures, and core initialization logic.
 
 use super::super::{BlockId, LirFunction, LirInst, LirModule, LirType, ValueId};
+use crate::backends::common::instance_readers::Readers;
 use crate::parsing::drop_insertion::DropPlan;
-use crate::parsing::hir::{HirClass, HirFunction, HirModule, HirStmt};
+use crate::parsing::hir::{HirClass, HirExpr, HirFunction, HirMethod, HirModule, HirStmt};
 use crate::parsing::hir_passes::plan_function_drops;
+use crate::utils::collections::FastSet;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::functions::{lower_class_def, lower_decorator_application, lower_hir_function};
+use super::functions::{
+    Assigned, collect_assigned_from_stmt, lower_class_def, lower_decorator_application,
+    lower_hir_function,
+};
 use super::statements::lower_stmt;
 
 /// Global counter for generating unique lambda names
@@ -23,11 +28,45 @@ pub(super) fn next_lambda_name() -> String {
     format!("__lambda_{}", id)
 }
 
+fn note_float_fields(
+    lir: &mut LirModule,
+    name: &str,
+    fields: &[(String, crate::parsing::hir::HirType)],
+) {
+    let floats: Vec<String> = fields
+        .iter()
+        .filter(|(_, ty)| {
+            use crate::parsing::hir::HirType;
+            matches!(ty, HirType::Float | HirType::F64 | HirType::F32)
+        })
+        .map(|(field, _)| field.clone())
+        .collect();
+    if !floats.is_empty() {
+        lir.float_fields.insert(name.to_string(), floats);
+    }
+}
+
 fn seed_class_metadata(lir: &mut LirModule, class: &HirClass) {
     lir.class_names.insert(class.name.clone());
     if let Some(parent) = &class.extends {
         lir.class_parents.insert(class.name.clone(), parent.clone());
         lir.class_names.insert(parent.clone());
+    }
+    let methods = class.methods.iter().chain(&class.static_methods);
+    let methods = methods.map(|method| method.name.clone()).collect();
+    lir.class_methods.insert(class.name.clone(), methods);
+    for method in &class.static_methods {
+        let symbol = format!("{}_{}", class.name, method.name);
+        lir.static_methods.insert(symbol);
+    }
+    note_float_fields(lir, &class.name, &class.field_types);
+    let defaults: Vec<_> = class
+        .fields
+        .iter()
+        .filter_map(|(field, value)| Some((field.clone(), value.clone()?)))
+        .collect();
+    if !defaults.is_empty() {
+        lir.field_defaults.insert(class.name.clone(), defaults);
     }
     let has_ctor = class
         .methods
@@ -52,6 +91,8 @@ pub(super) struct LowerCtx {
     pub(super) var_types: std::collections::HashMap<String, LirType>, // Track the type of each variable by name
     pub(super) ptr_elem_sizes: std::collections::HashMap<ValueId, i64>, // Track pointer element sizes by value
     pub(super) var_ptr_elem_sizes: std::collections::HashMap<String, i64>, // Track pointer element sizes per variable
+    /// Variables whose value something else keeps: their scope leaves it alone.
+    pub(super) kept_locals: HashSet<String>,
     pub(super) drop_kinds: std::collections::HashMap<String, DropLoweringKind>, // Track RC vs Weak for drop lowering
     pub(super) in_unsafe_context: bool, // Track whether we're inside an unsafe block
     /// Stack of defer scopes. Each scope is a list of defer blocks registered in that scope.
@@ -75,6 +116,18 @@ pub(super) struct LowerCtx {
     /// Stored as 1-element array "cells" so captures share the binding
     /// (interpreter-style by-reference capture) instead of by-value copies.
     pub(super) boxed_vars: HashSet<String>,
+    /// Variables declared with an integer type.
+    pub(super) int_vars: std::collections::HashMap<String, LirType>,
+    /// Integer type of values that came from a declared variable or from
+    /// checked arithmetic. Other values count as `i64`.
+    pub(super) int_values: std::collections::HashMap<ValueId, LirType>,
+    /// Values and variables that can hold a BigInt instead of a word.
+    pub(super) big_values: HashSet<ValueId>,
+    pub(super) big_vars: HashSet<String>,
+    /// Instances that the expressions being compiled own only while they run.
+    pub(super) readers: Readers<ValueId>,
+    /// The variables of loops over containers.
+    pub(super) loop_vars: HashSet<String>,
 }
 
 pub(super) fn default_enum_variants() -> std::collections::HashMap<String, (String, String)> {
@@ -290,12 +343,153 @@ pub(super) enum DropLoweringKind {
     /// Heap-backed language values (arrays/objects/strings) that need a
     /// runtime drop helper when the lowering plan ends their lifetime.
     Owned,
+    /// What a `catch` got. It has no static type: an instance is given up, any
+    /// other value is left alone.
+    Caught,
     Unknown,
 }
 
+/// The variables of the module without a declared type that hold floats: those
+/// that get nothing else, wherever the program assigns them, and those that
+/// start as one. The type checker keeps the latter floats, and a value that it
+/// does not know is checked when it is stored.
+fn float_globals(hir: &HirModule, results: &FastSet<String>) -> FastSet<String> {
+    let mut floats = FastSet::default();
+    let mut starts_as_float = FastSet::default();
+    for stmt in &hir.statements {
+        if let HirStmt::Let {
+            name,
+            ty: None,
+            init: Some(init),
+            ..
+        } = stmt
+        {
+            if is_float(init, &starts_as_float, results) {
+                starts_as_float.insert(name.clone());
+            }
+            floats.insert(name.clone());
+        }
+    }
+    let nested_classes = hir.statements.iter().filter_map(|stmt| match stmt {
+        HirStmt::ClassDef(class) => Some(class),
+        _ => None,
+    });
+    let methods = hir
+        .classes
+        .iter()
+        .chain(nested_classes)
+        .flat_map(|class| &class.methods);
+    let functions = hir
+        .functions
+        .iter()
+        .flat_map(|function| function.body.iter())
+        .chain(methods.flat_map(|method| method.body.iter()))
+        .map(|stmt| (stmt, false));
+    let module = hir.statements.iter().map(|stmt| (stmt, true));
+    let program: Vec<(&HirStmt, bool)> = functions.chain(module).collect();
+    // One that is no float can disprove others.
+    loop {
+        let before = floats.len();
+        for (stmt, in_module) in &program {
+            collect_assigned_from_stmt(stmt, &mut |assigned| match assigned {
+                // A function has its own variables.
+                Assigned::Declared(..) | Assigned::Loop(_) if !in_module => {}
+                Assigned::Declared(name, value) | Assigned::Value(name, value) => {
+                    if !starts_as_float.contains(name) && !is_float(value, &floats, results) {
+                        floats.remove(name);
+                    }
+                }
+                Assigned::Loop(name) | Assigned::Unpacked(name) => {
+                    starts_as_float.remove(name);
+                    floats.remove(name);
+                }
+                Assigned::Updated(_) => {}
+            });
+        }
+        if floats.len() == before {
+            return floats;
+        }
+    }
+}
+
+/// Whether `expr` is a float for certain, if the variables `floats` and what
+/// the functions `results` return are.
+fn is_float(expr: &HirExpr, floats: &FastSet<String>, results: &FastSet<String>) -> bool {
+    use crate::parsing::hir::{BinOp, HirLiteral, UnaryOp};
+    match expr {
+        HirExpr::Literal(HirLiteral::Float(_) | HirLiteral::F64(_)) => true,
+        HirExpr::LoadVar(name) => floats.contains(name),
+        HirExpr::Call(callee, ..) => {
+            matches!(callee.as_ref(), HirExpr::LoadVar(name) if results.contains(name))
+        }
+        HirExpr::UnaryOp(UnaryOp::Neg, inner) => is_float(inner, floats, results),
+        HirExpr::BinaryOp(l, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, r) => {
+            let is_number = |expr: &HirExpr| {
+                is_float(expr, floats, results)
+                    || matches!(
+                        expr,
+                        HirExpr::Literal(HirLiteral::Int(_) | HirLiteral::I64(_))
+                    )
+            };
+            (is_float(l, floats, results) || is_float(r, floats, results))
+                && is_number(l)
+                && is_number(r)
+        }
+        _ => false,
+    }
+}
+
 /// Main entry point: Convert HIR module to LIR module
+/// Whether the program names a field or key like the count of a container, other
+/// than by reading it.
+fn names_count_field(hir: &HirModule) -> bool {
+    /// Looks at the debug form, which has every name in quotes, also in
+    /// constructs added later. What it takes for a field only costs time.
+    #[derive(Default)]
+    struct Names {
+        /// The end of what was written before.
+        tail: String,
+        found: bool,
+    }
+    impl std::fmt::Write for Names {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for c in text.chars() {
+                if let Some(name) = self.tail.strip_suffix('"')
+                    && let Some((before, name)) = name.rsplit_once('"')
+                    && matches!(name, "len" | "length" | "capacity" | "metadata_size")
+                {
+                    // `MemberAccess(target, "length")`
+                    self.found |= !(before.ends_with(", ") && c == ')');
+                }
+                if self.tail.len() >= 40 {
+                    let keep = self.tail.char_indices().nth_back(19);
+                    self.tail.drain(..keep.map_or(0, |(at, _)| at));
+                }
+                self.tail.push(c);
+            }
+            if self.found {
+                Err(std::fmt::Error)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let mut names = Names::default();
+    // An error only means that the search is over.
+    let _ = std::fmt::write(&mut names, format_args!("{hir:?}"));
+    names.found
+}
+
 pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
+    let copying = crate::backends::native::struct_params::copy_changed_structs(hir);
+    // A function of this representation has one variable for each name.
+    let hir = copying.as_ref().unwrap_or(hir);
+    let mut renamed = crate::backends::native::loop_variables::assign_captured(hir)
+        .unwrap_or_else(|| hir.clone());
+    crate::backends::native::scalar_structs::rename_hiding_in_module(&mut renamed);
+    let hir = &renamed;
     let mut lir = LirModule::new();
+    lir.has_count_fields = names_count_field(hir);
 
     // Collect global variables from top-level statements
     // This allows backends (like Native JIT) to allocate storage for them
@@ -319,9 +513,57 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
         }
     }
 
+    let nested = hir.statements.iter().filter_map(|stmt| match stmt {
+        HirStmt::FunctionDef {
+            name, decorators, ..
+        } if decorators.is_empty() => Some(name),
+        _ => None,
+    });
+    let plain = hir.functions.iter().filter(|f| f.decorators.is_empty());
+    let names = plain.map(|function| &function.name).chain(nested);
+    lir.function_names = names.cloned().collect();
+    let nested = hir.statements.iter().filter_map(|stmt| match stmt {
+        HirStmt::FunctionDef { name, ret_type, .. } => Some((name, ret_type)),
+        _ => None,
+    });
+    let plain = hir.functions.iter().map(|f| (&f.name, &f.ret_type));
+    lir.joined_results = plain
+        .chain(nested)
+        .filter(|(_, ty)| super::types::is_joined_by_add(ty.as_ref()))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let nested = hir.statements.iter().filter_map(|stmt| match stmt {
+        HirStmt::FunctionDef {
+            name,
+            ret_type,
+            is_async,
+            decorators,
+            ..
+        } => Some((name, ret_type, *is_async || !decorators.is_empty())),
+        _ => None,
+    });
+    let plain = (hir.functions.iter())
+        .map(|f| (&f.name, &f.ret_type, f.is_async || !f.decorators.is_empty()));
+    use crate::parsing::hir::HirType;
+    let (floats, others): (Vec<_>, Vec<_>) = plain.chain(nested).partition(|(_, ty, wrapped)| {
+        !wrapped && matches!(ty, Some(HirType::F64 | HirType::Float | HirType::F32))
+    });
+    lir.float_results = floats.into_iter().map(|(name, ..)| name.clone()).collect();
+    for (name, ..) in others {
+        lir.float_results.remove(name);
+    }
+    lir.float_globals = float_globals(hir, &lir.float_results);
+    for name in &lir.float_globals {
+        lir.globals.insert(name.clone(), LirType::F64);
+    }
+
     for class in &hir.classes {
         lir.globals.insert(class.name.clone(), LirType::Ptr);
         seed_class_metadata(&mut lir, class);
+    }
+    for declared in &hir.structs {
+        let name = crate::parsing::hir_lower::clean_type_name(&declared.name);
+        note_float_fields(&mut lir, name, &declared.fields);
     }
     // Also seed inheritance / ctor presence from top-level ClassDef statements
     // so `super` / `new Class` resolve even when `fn main` lowers before class
@@ -338,6 +580,7 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     }
 
     let drop_plans = plan_function_drops(hir);
+    lir.kept_values = crate::parsing::kept_values::KeptValues::of(hir);
 
     // Collect decorated functions - they need special handling
     let mut decorated_functions: Vec<&HirFunction> = Vec::new();
@@ -366,6 +609,18 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
                 modified_func.name = "__user_main".to_string();
             }
             let lir_func = lower_hir_function(&mut lir, &modified_func, drop_plan)?;
+            lir.add_function(lir_func);
+        }
+    }
+
+    let nested = hir.statements.iter().filter_map(|s| match s {
+        HirStmt::ClassDef(class) => Some(class),
+        _ => None,
+    });
+    for class in hir.classes.iter().chain(nested) {
+        for method in &class.static_methods {
+            let function = static_method_function(class, method);
+            let lir_func = lower_hir_function(&mut lir, &function, None)?;
             lir.add_function(lir_func);
         }
     }
@@ -419,6 +674,29 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     Ok(lir)
 }
 
+/// A static method has no `this`, so it is a function like any other.
+fn static_method_function(class: &HirClass, method: &HirMethod) -> HirFunction {
+    let params = method.params.iter();
+    HirFunction {
+        name: format!("{}_{}", class.name, method.name),
+        params: params
+            .map(|(name, ty)| (name.clone(), ty.clone(), None))
+            .collect(),
+        body: method.body.clone(),
+        ret_type: method.ret_type.clone(),
+        is_async: method.is_async,
+        decorators: Vec::new(),
+        is_exported: false,
+        move_params: Vec::new(),
+        is_test: false,
+        test_ignore: false,
+        test_expect_fail: false,
+        test_timeout: None,
+        is_unsafe: method.is_unsafe,
+        generic: None,
+    }
+}
+
 fn lower_main(
     lir: &mut LirModule,
     stmts: &[HirStmt],
@@ -453,6 +731,7 @@ fn lower_main(
         ptr_elem_sizes: std::collections::HashMap::new(),
         var_ptr_elem_sizes: std::collections::HashMap::new(),
         drop_kinds: std::collections::HashMap::new(),
+        kept_locals: lir.kept_values.locals_of(stmts, &[]),
         in_unsafe_context: false,
         defer_scopes: vec![Vec::new()],
         drop_scopes: vec![Vec::new()],
@@ -460,6 +739,12 @@ fn lower_main(
         try_defer_depths: Vec::new(),
         suppress_exception_checks: false,
         boxed_vars: HashSet::new(),
+        int_vars: std::collections::HashMap::new(),
+        big_values: std::collections::HashSet::new(),
+        big_vars: std::collections::HashSet::new(),
+        readers: Readers::default(),
+        loop_vars: HashSet::new(),
+        int_values: std::collections::HashMap::new(),
     };
 
     // First, lower class definitions so class variables are available

@@ -598,7 +598,10 @@ impl Exec {
                     return Err(err("push(element)"));
                 }
                 let mut result = arr.clone();
-                result.push(method_args[1].clone());
+                result.push(match obj {
+                    Value::DynArray(da) => da.element(method_args[1].clone()),
+                    _ => method_args[1].clone(),
+                });
                 Ok(wrap_result(result))
             }
             "pop" => {

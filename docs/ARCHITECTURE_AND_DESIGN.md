@@ -426,8 +426,9 @@ Recursive call sites:
 
 **Existing protections:**
 - `exec_depth` field in `Interpreter` struct
-- Dynamic limit via `max_recursion_depth()` (typically 1000-5000)
-- Error on exceed: "recursion depth exceeded: {depth} > {limit}"
+- Before each call and block, `check_stack()` asks how much stack the thread has left (`adesh_runtime::stack`)
+- Error when less than 1 MiB is left: "stack overflow: too many nested calls in {name}". A program can catch it
+- Threads that run code of the program have a stack of 64 MiB on 64-bit systems
 - Call stack tracking in `interpreter/state/call_stack.rs`
 
 **Statement execution** (`exec_stmt()`) **is already iterative:**

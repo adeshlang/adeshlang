@@ -112,7 +112,7 @@ pub(crate) fn runtime_make_object(args: &[RuntimeValue]) -> RuntimeValue {
         // Process arguments as key-value pairs
         for chunk in args.chunks(2) {
             if chunk.len() == 2 {
-                let key = chunk[0].as_string();
+                let key = chunk[0].key_text();
                 let value = chunk[1].clone();
                 obj.insert(key, value);
             }
@@ -157,7 +157,7 @@ pub(crate) fn runtime_get_field(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Null;
     }
-    let key = args[1].as_string();
+    let key = args[1].key_text();
     match &args[0] {
         RuntimeValue::Object(obj) => obj.get(&key).cloned().unwrap_or(RuntimeValue::Null),
         RuntimeValue::Array(arr) => match key.as_str() {
@@ -211,7 +211,7 @@ pub(crate) fn runtime_get_field(args: &[RuntimeValue]) -> RuntimeValue {
             _ => RuntimeValue::Null,
         },
         RuntimeValue::String(s) => match key.as_str() {
-            "len" | "length" => RuntimeValue::Int(s.len() as i64),
+            "len" | "length" => RuntimeValue::Int(s.chars().count() as i64),
             _ => RuntimeValue::Null,
         },
         RuntimeValue::U64(handle) => {
@@ -291,7 +291,7 @@ pub(crate) fn runtime_set_field(args: &[RuntimeValue]) -> RuntimeValue {
     match &args[0] {
         RuntimeValue::Object(obj) => {
             let mut new_obj = (*obj).clone();
-            let key = args[1].as_string();
+            let key = args[1].key_text();
             new_obj.insert(key, args[2].clone());
             RuntimeValue::Object(new_obj)
         }
@@ -310,7 +310,7 @@ pub(crate) fn runtime_dict_set(args: &[RuntimeValue]) -> RuntimeValue {
     match &args[0] {
         RuntimeValue::Object(obj) => {
             let mut new_obj = (*obj).clone();
-            let key = args[1].as_string();
+            let key = args[1].key_text();
             new_obj.insert(key, args[2].clone());
             RuntimeValue::Object(new_obj)
         }
@@ -358,6 +358,42 @@ pub(crate) fn runtime_optional_get(args: &[RuntimeValue]) -> RuntimeValue {
 /// Math methods on numeric receivers (`x.abs()`, `x.sqrt()`, `x.pow(2)`), shared by every
 /// backend that dispatches `receiver.method(..)` through the runtime. Returns `None` for
 /// receivers or methods that are not numeric so other dispatch rules still apply.
+/// The methods that numbers have in every engine. `None` for others.
+fn number_method(obj: &RuntimeValue, method: &str, rest: &[RuntimeValue]) -> Option<RuntimeValue> {
+    use adesh_runtime::RuntimeValue as Value;
+    let convert = |value: &RuntimeValue| match *value {
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => Value::Int(n),
+        RuntimeValue::Float(n) | RuntimeValue::F64(n) => Value::F64(n),
+        RuntimeValue::I32(n) => Value::I32(n),
+        RuntimeValue::I16(n) => Value::I16(n),
+        RuntimeValue::I8(n) => Value::I8(n),
+        RuntimeValue::U64(n) => Value::U64(n),
+        RuntimeValue::U32(n) => Value::U32(n),
+        RuntimeValue::U16(n) => Value::U16(n),
+        RuntimeValue::U8(n) => Value::U8(n),
+        RuntimeValue::F32(n) => Value::F32(n),
+        _ => Value::Null,
+    };
+    let args: Vec<_> = rest.iter().map(convert).collect();
+    Some(
+        match adesh_runtime::number_methods::call(&convert(obj), method, &args)? {
+            Ok(Value::Int(n)) => RuntimeValue::Int(n),
+            Ok(Value::U64(n)) => RuntimeValue::U64(n),
+            Ok(Value::F64(n)) => RuntimeValue::Float(n),
+            Ok(Value::Bool(b)) => RuntimeValue::Bool(b),
+            Ok(Value::String(text)) => RuntimeValue::String(text),
+            // The receiver itself.
+            Ok(_) => obj.clone(),
+            Err(message) => {
+                super::CURRENT_EXCEPTION.with(|exception| {
+                    *exception.borrow_mut() = Some(RuntimeValue::String(message));
+                });
+                RuntimeValue::Null
+            }
+        },
+    )
+}
+
 fn runtime_numeric_method(
     obj: &RuntimeValue,
     method: &str,
@@ -420,6 +456,33 @@ fn runtime_float_method(
     }
 }
 
+/// Whether `method` is one of containers that `value` does not have. The
+/// dispatch below has no way to tell that from a method that gives null.
+pub(crate) fn lacks_method(value: &RuntimeValue, method: &str) -> bool {
+    let is_scalar = value.as_int().is_some()
+        || matches!(
+            value,
+            RuntimeValue::String(_)
+                | RuntimeValue::Float(_)
+                | RuntimeValue::F32(_)
+                | RuntimeValue::F64(_)
+                | RuntimeValue::Bool(_)
+                | RuntimeValue::Char(_)
+                | RuntimeValue::Null
+        );
+    match method {
+        "push" | "append" | "pop" | "shift" | "unshift" => match value {
+            RuntimeValue::Object(fields) => !fields
+                .keys()
+                .any(|key| key == method || key.starts_with("__")),
+            _ => is_scalar,
+        },
+        "get" | "has" | "keys" | "values" | "entries" | "map" | "filter" | "reduce" | "forEach"
+        | "clear" => is_scalar,
+        _ => false,
+    }
+}
+
 pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Null;
@@ -446,6 +509,9 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         return field.clone();
     }
 
+    if let Some(result) = number_method(obj, &method_name, &args[2..]) {
+        return result;
+    }
     if let Some(result) = runtime_numeric_method(obj, &method_name, &args[2..]) {
         return result;
     }
@@ -772,7 +838,7 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         // Primitive length queries. Without this arm, `.len()`/`.length()` fall
         // through to the stdlib bridge which returns `Value::Number` (Float) for
         // strings and drops DynArray receivers to Null — breaking Adesh Native JIT.
-        "len" | "length" => super::runtime_len(&method_args),
+        "len" | "length" => super::runtime_length(&method_args),
         "first" => super::runtime_first(&method_args),
         "last" => super::runtime_last(&method_args),
         "find" => super::runtime_find(&method_args),
@@ -784,6 +850,10 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         // Date methods
         "toISOString" => super::runtime_date_to_iso_string(&method_args),
         "getTime" => super::runtime_date_get_time(&method_args),
+        // A date is an object.
+        "toString" if !matches!(obj, RuntimeValue::Object(_) | RuntimeValue::Null) => {
+            RuntimeValue::String(obj.as_string())
+        }
         "toString" => super::runtime_date_to_string(&method_args),
         "getFullYear" => super::runtime_date_get_full_year(&method_args),
         "getMonth" => super::runtime_date_get_month(&method_args),
@@ -808,7 +878,12 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         "union" => super::runtime_set_union(&method_args),
         "intersection" => super::runtime_set_intersection(&method_args),
         "add" => super::runtime_set_add(&method_args),
-        "has" => super::runtime_set_has(&method_args),
+        "has" => match (&method_args[0], method_args.get(1)) {
+            (RuntimeValue::Object(fields), Some(key)) => {
+                RuntimeValue::Bool(fields.contains_key(&key.key_text()))
+            }
+            _ => super::runtime_set_has(&method_args),
+        },
         "delete" => super::runtime_set_delete(&method_args),
         // Dict / object / set size & key enumeration (Interpreter parity).
         "size" => match &method_args[0] {
@@ -842,7 +917,7 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
             if method_args.len() < 2 {
                 RuntimeValue::Null
             } else if let RuntimeValue::Object(m) = &method_args[0] {
-                m.get(&method_args[1].as_string())
+                m.get(&method_args[1].key_text())
                     .cloned()
                     .unwrap_or(RuntimeValue::Null)
             } else {
@@ -854,7 +929,7 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
                 method_args[0].clone()
             } else if let RuntimeValue::Object(m) = &method_args[0] {
                 let mut out = m.clone();
-                out.insert(method_args[1].as_string(), method_args[2].clone());
+                out.insert(method_args[1].key_text(), method_args[2].clone());
                 RuntimeValue::Object(out)
             } else {
                 method_args[0].clone()
@@ -865,7 +940,7 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
         "catch" => super::runtime_promise_catch(&method_args),
         // String methods
         "split" => super::runtime_split(&method_args),
-        "substring" | "substr" => super::runtime_substr(&method_args),
+        "substring" | "substr" => super::runtime_substring(&method_args),
         "charAt" => super::runtime_char_at(&method_args),
         "startsWith" => super::runtime_starts_with(&method_args),
         "endsWith" => super::runtime_ends_with(&method_args),
@@ -952,6 +1027,19 @@ pub(crate) fn runtime_array_to_raw(args: &[RuntimeValue]) -> RuntimeValue {
     }
 }
 
+/// Whether every integer element is in the range of element type `ty`.
+pub(crate) fn elements_fit(array: &RuntimeValue, ty: &str) -> bool {
+    let (RuntimeValue::Array(items)
+    | RuntimeValue::RawArray(_, items)
+    | RuntimeValue::DynArray { data: items, .. }) = array
+    else {
+        return true;
+    };
+    items
+        .iter()
+        .all(|item| super::arrays::element_fits(item, ty))
+}
+
 /// Convert an array to a dynamic array
 /// args[0] = array, optional args[1] = element type
 pub(crate) fn runtime_array_to_dynamic(args: &[RuntimeValue]) -> RuntimeValue {
@@ -963,6 +1051,12 @@ pub(crate) fn runtime_array_to_dynamic(args: &[RuntimeValue]) -> RuntimeValue {
     } else {
         None
     };
+    if let Some(ty) = &opt_elem_type
+        && !elements_fit(&args[0], ty)
+    {
+        super::arrays::set_array_error(&format!("value is out of range for {ty}"));
+        return RuntimeValue::Null;
+    }
     match &args[0] {
         RuntimeValue::RawArray(elem_type, data) => {
             let target_elem_type = opt_elem_type.unwrap_or_else(|| elem_type.clone());

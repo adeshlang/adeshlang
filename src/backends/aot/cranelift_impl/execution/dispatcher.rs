@@ -87,6 +87,8 @@ pub(crate) fn dispatch_instruction(
         | LirInst::StoreVar(_, _)
         | LirInst::LoadModule(_, _)
         | LirInst::Copy(_, _)
+        | LirInst::CheckedInt { .. }
+        | LirInst::IntOutOfRange { .. }
         | LirInst::AddI64(_, _, _)
         | LirInst::SubI64(_, _, _)
         | LirInst::MulI64(_, _, _)

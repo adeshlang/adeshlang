@@ -4,12 +4,12 @@ try {
   print(`Caught: ${e}`);
 }
 
-class MyError {
-  fn init(msg){ this.name = msg; }
+class MyError extends Error {
+  constructor(msg: string) { super(msg); }
 }
 
 try {
-  throw MyError("Ouch");
+  throw new MyError("Ouch");
 } catch(e) {
   print(`Custom: ${e}`);
 }

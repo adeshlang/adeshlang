@@ -19,9 +19,10 @@ use crate::calling_convention::{
     WindowsX64CallingConvention,
 };
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{
-    ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
-    NativeModule, PhysicalRegister, RegisterClass,
+    COMPARE_STACK_LIMIT, ConditionCode, MachineFunction, MachineInstruction, MachineOperand,
+    MachineRegister, NativeModule, PhysicalRegister, RegisterClass,
 };
 use crate::opt::pgo::{PgoConfig, PgoEngine, PgoMode, ProfileData};
 use crate::opt::{OptLevel, OptimizationPipeline};
@@ -32,7 +33,6 @@ use adesh_object::{
     OperatingSystem, RelocationKind, SectionKind, SymbolBinding, SymbolKind, SymbolVisibility,
     TargetCapabilities, TargetDescriptor, section_flags,
 };
-use std::collections::HashMap;
 
 /// Encoder scratch register for stack-slot arithmetic sequences (R10).
 const SCRATCH: u8 = 10;
@@ -218,7 +218,35 @@ const X86_64_RESERVED_FP: [PhysicalRegister; 2] = [
     PhysicalRegister(31), // XMM15: FP scratch
 ];
 
+/// The registers and distance of `lea dst, [src + distance]` if `first` copies
+/// `src` and `second` adds a constant to the copy.
+fn copy_and_add(first: &MachineInstruction, second: &MachineInstruction) -> Option<(u8, u8, i32)> {
+    let MachineInstruction::Move { dst, src } = first else {
+        return None;
+    };
+    let (sum, constant) = match second {
+        MachineInstruction::Add {
+            dst,
+            src: MachineOperand::Immediate(constant),
+        } => (dst, *constant),
+        MachineInstruction::Sub {
+            dst,
+            src: MachineOperand::Immediate(constant),
+        } => (dst, constant.checked_neg()?),
+        _ => return None,
+    };
+    let (to, from) = (phys_reg(dst)?, phys_reg(src)?);
+    (sum == dst && to < 16 && from < 16 && to != from).then_some((
+        to,
+        from,
+        i32::try_from(constant).ok()?,
+    ))
+}
+
 impl RegisterFile for X86_64RegisterFile {
+    fn has_float_memory_operands(&self) -> bool {
+        true
+    }
     fn registers(&self) -> &[PhysicalRegister] {
         &X86_64_ALL_REGS
     }
@@ -301,7 +329,12 @@ fn mem_operand(op: &MachineOperand) -> Option<MemAddress> {
     {
         let base = phys_reg(&MachineOperand::Register(*base))?;
         let index = match index {
-            Some((r, scale)) => Some((phys_reg(&MachineOperand::Register(*r))?, *scale)),
+            // The operand has the factor, the encoder takes its logarithm.
+            Some((r, scale @ (1 | 2 | 4 | 8))) => Some((
+                phys_reg(&MachineOperand::Register(*r))?,
+                scale.trailing_zeros() as u8,
+            )),
+            Some(_) => return None,
             None => None,
         };
         Some((base, *offset, index))
@@ -529,7 +562,7 @@ fn collect_instruction_registers(inst: &MachineInstruction, out: &mut Vec<u8>) {
 
 /// Every physical register touched by `func`, in a single pass over the
 /// instruction stream.
-fn collect_function_registers(func: &MachineFunction) -> std::collections::HashSet<u8> {
+fn collect_function_registers(func: &MachineFunction) -> crate::fast_hash::HashSet<u8> {
     let mut touched = Vec::new();
     for block in &func.blocks {
         for inst in &block.instructions {
@@ -571,7 +604,7 @@ pub fn compute_frame_layout(func: &MachineFunction, conv: &dyn CallingConvention
 
     let locals_size = (func.stack_size as i32 + 7) & !7;
     let mut cur_offset = locals_size;
-    let mut callee_slots = HashMap::new();
+    let mut callee_slots = HashMap::default();
     for &r in &used_callee_saved {
         if r >= 16 {
             cur_offset = (cur_offset + 15) & !15;
@@ -590,42 +623,6 @@ pub fn compute_frame_layout(func: &MachineFunction, conv: &dyn CallingConvention
         locals_size,
         frame_size,
     }
-}
-
-/// Whether `inst` leaves EFLAGS meaningful for a later condition test, either
-/// by writing them or by consuming them without clearing them.
-///
-/// Used to keep the `xor r, r` zero idiom away from a pending condition test.
-fn instruction_writes_flags(inst: &MachineInstruction) -> bool {
-    matches!(
-        inst,
-        MachineInstruction::Add { .. }
-            | MachineInstruction::AddWithCarry { .. }
-            | MachineInstruction::Sub { .. }
-            | MachineInstruction::SubWithBorrow { .. }
-            | MachineInstruction::Mul { .. }
-            | MachineInstruction::Div { .. }
-            | MachineInstruction::UDiv { .. }
-            | MachineInstruction::Mod { .. }
-            | MachineInstruction::UMod { .. }
-            | MachineInstruction::Neg { .. }
-            | MachineInstruction::And { .. }
-            | MachineInstruction::Or { .. }
-            | MachineInstruction::Xor { .. }
-            | MachineInstruction::Shl { .. }
-            | MachineInstruction::Shr { .. }
-            | MachineInstruction::Sar { .. }
-            | MachineInstruction::Compare { .. }
-            | MachineInstruction::CompareWithBorrow { .. }
-            | MachineInstruction::Test { .. }
-            | MachineInstruction::SetCc { .. }
-            | MachineInstruction::FCmp { .. }
-            | MachineInstruction::FCvtIntToFloat { .. }
-            | MachineInstruction::FCvtFloatToInt { .. }
-            | MachineInstruction::ParallelMove { .. }
-            // `pgo_inc` encodes `inc qword [rip+..]`, which writes EFLAGS.
-            | MachineInstruction::Custom { .. }
-    )
 }
 
 // ------------------------------------------------------------------ Binary ops
@@ -761,12 +758,9 @@ struct FunctionEncoding {
     /// Win64 PE padded locals allocation below RBP/XMM area.
     win64_locals_padded: i32,
     saw_return: bool,
-    /// True when the most recently emitted instruction wrote EFLAGS. Used to
-    /// keep the `xor r, r` zero idiom away from a pending condition test.
-    flags_dirty: bool,
-    /// Set when the current instruction emitted the `xor r, r` zero idiom,
-    /// which itself writes flags.
-    zero_idiom_used: bool,
+    /// True when the instruction being encoded, or a later one, reads flags
+    /// that were set earlier. The `xor r, r` zero idiom would destroy them.
+    flags_live: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -853,8 +847,8 @@ fn rewrite_win64_frame_operands(func: &mut MachineFunction, pushed_gpr_bytes: i3
         // Track registers/spill-slots holding raw RBP (`Move dst, rbp`) so
         // stack-buffer address arithmetic (`sub dst, imm`) is shifted by
         // `xmm_area` in lockstep with `[rbp - offset]` memory operands.
-        let mut rbp_reg_aliases = std::collections::HashSet::<u8>::new();
-        let mut rbp_slot_aliases = std::collections::HashSet::<i32>::new();
+        let mut rbp_reg_aliases = crate::fast_hash::HashSet::<u8>::default();
+        let mut rbp_slot_aliases = crate::fast_hash::HashSet::<i32>::default();
         for inst in &mut block.instructions {
             if xmm_area != 0 {
                 match inst {
@@ -1129,7 +1123,7 @@ impl FunctionEncoding {
             relocations: Vec::new(),
             branch_fixups: Vec::new(),
             pgo_counters: Vec::new(),
-            block_offsets: HashMap::new(),
+            block_offsets: HashMap::default(),
             used_callee_saved: layout.used_callee_saved,
             callee_slots: layout.callee_slots,
             _locals_size: layout.locals_size,
@@ -1142,8 +1136,7 @@ impl FunctionEncoding {
             win64_xmm_area,
             win64_locals_padded,
             saw_return: false,
-            flags_dirty: false,
-            zero_idiom_used: false,
+            flags_live: false,
         }
     }
 
@@ -1336,11 +1329,10 @@ impl FunctionEncoding {
     /// a later `SetCc`/`BranchCc`); otherwise the flag-preserving 5-byte
     /// `mov r32, 0` is used.
     fn zero_gpr(&mut self, reg: u8) {
-        if self.flags_dirty {
+        if self.flags_live {
             self.enc.mov_r32_imm32(reg, 0);
         } else {
             self.enc.xor_r64_r64(reg, reg);
-            self.zero_idiom_used = true;
         }
     }
 
@@ -1394,6 +1386,26 @@ impl FunctionEncoding {
         }
     }
 
+    /// An encoder scratch register other than `reg`. A spilled operand arrives in
+    /// R10 or R11, so the constant or value that goes with it needs the other.
+    fn scratch_other_than(reg: u8) -> u8 {
+        if reg == SCRATCH { SCRATCH2 } else { SCRATCH }
+    }
+
+    /// An address and a scratch register that it does not use. When both are part
+    /// of the address, it is first computed into one of them.
+    fn address_and_scratch(&mut self, (base, offset, index): MemAddress) -> (MemAddress, u8) {
+        let uses = |reg| base == reg || index.is_some_and(|(i, _)| i == reg);
+        if !uses(SCRATCH) {
+            ((base, offset, index), SCRATCH)
+        } else if !uses(SCRATCH2) {
+            ((base, offset, index), SCRATCH2)
+        } else {
+            self.enc.lea_r64_mem(SCRATCH, base, offset, index);
+            ((SCRATCH, 0, None), SCRATCH2)
+        }
+    }
+
     /// Encode a two-operand integer operation across register, immediate,
     /// stack-slot, and memory operand forms. Returns false when the operand
     /// combination has no encoding.
@@ -1408,8 +1420,9 @@ impl FunctionEncoding {
                 if imm_fits_i32(*v) {
                     self.binop_reg_imm(op, d, *v as i32);
                 } else {
-                    self.load_int_imm(SCRATCH, *v);
-                    self.binop_reg_reg(op, d, SCRATCH);
+                    let tmp = Self::scratch_other_than(d);
+                    self.load_int_imm(tmp, *v);
+                    self.binop_reg_reg(op, d, tmp);
                 }
                 return true;
             }
@@ -1427,9 +1440,10 @@ impl FunctionEncoding {
         // Stack-slot destination: load into scratch, operate, store back.
         if let Some(slot) = stack_slot(dst) {
             if let Some(s) = phys_reg(src) {
-                self.enc.mov_r64_rbp_offset(SCRATCH, slot);
-                self.binop_reg_reg(op, SCRATCH, s);
-                self.enc.mov_rbp_offset_r64(slot, SCRATCH);
+                let tmp = Self::scratch_other_than(s);
+                self.enc.mov_r64_rbp_offset(tmp, slot);
+                self.binop_reg_reg(op, tmp, s);
+                self.enc.mov_rbp_offset_r64(slot, tmp);
                 return true;
             }
             if let MachineOperand::Immediate(v) = src {
@@ -1456,6 +1470,13 @@ impl FunctionEncoding {
         // Memory destination (`op [mem], r64`).
         if let (Some((b, off, idx)), Some(s)) = (mem_operand(dst), phys_reg(src)) {
             self.enc.op_mem_r64(op.mem_reg(), b, off, idx, s);
+            return true;
+        }
+        if let (Some((b, off, idx)), MachineOperand::Immediate(value)) = (mem_operand(dst), src)
+            && !matches!(op, BinOp::Test)
+            && let Ok(value) = i32::try_from(*value)
+        {
+            self.enc.op_mem_imm(op.imm_ext(), b, off, idx, value);
             return true;
         }
         false
@@ -1617,8 +1638,13 @@ impl FunctionEncoding {
             }
             match src {
                 MachineOperand::Immediate(v) => {
-                    self.materialize_bits(SCRATCH, *v);
-                    self.enc.mov_rbp_offset_r64(slot, SCRATCH);
+                    match i32::try_from(*v) {
+                        Ok(imm) => self.enc.mov_rbp_offset_imm32(slot, imm),
+                        Err(_) => {
+                            self.materialize_bits(SCRATCH, *v);
+                            self.enc.mov_rbp_offset_r64(slot, SCRATCH);
+                        }
+                    }
                     return true;
                 }
                 MachineOperand::FloatImmediate(f) => {
@@ -1654,20 +1680,26 @@ impl FunctionEncoding {
                     return true;
                 }
             }
+            let ((b, off, idx), tmp) = match src {
+                MachineOperand::Immediate(_)
+                | MachineOperand::FloatImmediate(_)
+                | MachineOperand::StackSlot(_) => self.address_and_scratch((b, off, idx)),
+                _ => return false,
+            };
             match src {
                 MachineOperand::Immediate(v) => {
-                    self.materialize_bits(SCRATCH, *v);
-                    self.enc.mov_mem_r64(b, off, idx, SCRATCH);
+                    self.materialize_bits(tmp, *v);
+                    self.enc.mov_mem_r64(b, off, idx, tmp);
                     return true;
                 }
                 MachineOperand::FloatImmediate(f) => {
-                    self.materialize_bits(SCRATCH, f.to_bits() as i64);
-                    self.enc.mov_mem_r64(b, off, idx, SCRATCH);
+                    self.materialize_bits(tmp, f.to_bits() as i64);
+                    self.enc.mov_mem_r64(b, off, idx, tmp);
                     return true;
                 }
                 MachineOperand::StackSlot(vs) => {
-                    self.enc.mov_r64_rbp_offset(SCRATCH, *vs);
-                    self.enc.mov_mem_r64(b, off, idx, SCRATCH);
+                    self.enc.mov_r64_rbp_offset(tmp, *vs);
+                    self.enc.mov_mem_r64(b, off, idx, tmp);
                     return true;
                 }
                 _ => {}
@@ -1678,36 +1710,42 @@ impl FunctionEncoding {
 
     fn encode_mul(&mut self, dst: &MachineOperand, src: &MachineOperand) -> bool {
         if let Some(d) = phys_reg(dst) {
+            // `lea` and `shl` are cheaper than `imul` but do not report overflow.
             return match src {
                 MachineOperand::Register(MachineRegister::Physical(s)) => {
                     self.enc.imul_r64_r64(d, s.0);
                     true
                 }
-                MachineOperand::Immediate(3) if d != 4 => {
+                MachineOperand::Immediate(3) if d != 4 && !self.flags_live => {
                     self.enc.lea_r64_mem(d, d, 0, Some((d, 1)));
                     true
                 }
-                MachineOperand::Immediate(5) if d != 4 => {
+                MachineOperand::Immediate(5) if d != 4 && !self.flags_live => {
                     self.enc.lea_r64_mem(d, d, 0, Some((d, 2)));
                     true
                 }
-                MachineOperand::Immediate(9) if d != 4 => {
+                MachineOperand::Immediate(9) if d != 4 && !self.flags_live => {
                     self.enc.lea_r64_mem(d, d, 0, Some((d, 3)));
                     true
                 }
-                MachineOperand::Immediate(6) if d != 4 => {
+                MachineOperand::Immediate(6) if d != 4 && !self.flags_live => {
                     self.enc.lea_r64_mem(d, d, 0, Some((d, 1)));
                     self.enc.shl_r64_imm8(d, 1);
                     true
                 }
-                MachineOperand::Immediate(10) if d != 4 => {
+                MachineOperand::Immediate(10) if d != 4 && !self.flags_live => {
                     self.enc.lea_r64_mem(d, d, 0, Some((d, 2)));
                     self.enc.shl_r64_imm8(d, 1);
                     true
                 }
+                MachineOperand::Immediate(v) if imm_fits_i32(*v) => {
+                    self.enc.imul_r64_r64_imm32(d, d, *v as i32);
+                    true
+                }
                 MachineOperand::Immediate(v) => {
-                    self.load_int_imm(SCRATCH, *v);
-                    self.enc.imul_r64_r64(d, SCRATCH);
+                    let tmp = Self::scratch_other_than(d);
+                    self.load_int_imm(tmp, *v);
+                    self.enc.imul_r64_r64(d, tmp);
                     true
                 }
                 MachineOperand::StackSlot(slot) => {
@@ -1727,30 +1765,30 @@ impl FunctionEncoding {
 
         // Spilled destination: load into scratch, multiply, store back.
         if let Some(slot) = stack_slot(dst) {
-            self.enc.mov_r64_rbp_offset(SCRATCH, slot);
+            let tmp = phys_reg(src).map_or(SCRATCH, Self::scratch_other_than);
+            let other = Self::scratch_other_than(tmp);
+            self.enc.mov_r64_rbp_offset(tmp, slot);
             let src_reg = match src {
                 MachineOperand::Register(MachineRegister::Physical(s)) => s.0,
                 MachineOperand::Immediate(v) => {
-                    self.load_int_imm(SCRATCH2, *v);
-                    SCRATCH2
+                    self.load_int_imm(other, *v);
+                    other
                 }
                 MachineOperand::StackSlot(vs) => {
-                    self.enc.mov_r64_rbp_offset(SCRATCH2, *vs);
-                    SCRATCH2
+                    self.enc.mov_r64_rbp_offset(other, *vs);
+                    other
                 }
                 MachineOperand::Memory { .. } => match mem_operand(src) {
                     Some((b, off, idx)) => {
-                        self.enc.mov_r64_mem(SCRATCH2, b, off, idx);
-                        SCRATCH2
+                        self.enc.mov_r64_mem(other, b, off, idx);
+                        other
                     }
                     None => return false,
                 },
                 _ => return false,
             };
-            if src_reg != SCRATCH {
-                self.enc.imul_r64_r64(SCRATCH, src_reg);
-            }
-            self.enc.mov_rbp_offset_r64(slot, SCRATCH);
+            self.enc.imul_r64_r64(tmp, src_reg);
+            self.enc.mov_rbp_offset_r64(slot, tmp);
             return true;
         }
         false
@@ -1760,7 +1798,7 @@ impl FunctionEncoding {
     /// operands of IDIV; both are reserved scratch registers, so clobbering
     /// them is safe.
     ///
-    /// A spilled destination is computed in SCRATCH2 and stored back.
+    /// A spilled destination is computed in a scratch register and stored back.
     fn encode_divmod(
         &mut self,
         is_mod: bool,
@@ -1768,30 +1806,36 @@ impl FunctionEncoding {
         dst: &MachineOperand,
         src: &MachineOperand,
     ) -> bool {
+        let spilled = if phys_reg(src) == Some(SCRATCH2) {
+            SCRATCH
+        } else {
+            SCRATCH2
+        };
         let (d, d_slot) = if let Some(d) = phys_reg(dst) {
             (d, None)
         } else if let Some(slot) = stack_slot(dst) {
             // Load the dividend out of the spill slot first; the result is
-            // computed in SCRATCH2 and stored back.
-            self.enc.mov_r64_rbp_offset(SCRATCH2, slot);
-            (SCRATCH2, Some(slot))
+            // computed in a scratch register and stored back.
+            self.enc.mov_r64_rbp_offset(spilled, slot);
+            (spilled, Some(slot))
         } else {
             return false;
         };
+        let tmp = Self::scratch_other_than(d);
         let src_reg = match src {
             MachineOperand::Register(MachineRegister::Physical(s)) => s.0,
             MachineOperand::Immediate(v) => {
-                self.load_int_imm(SCRATCH, *v);
-                SCRATCH
+                self.load_int_imm(tmp, *v);
+                tmp
             }
             MachineOperand::StackSlot(slot) => {
-                self.enc.mov_r64_rbp_offset(SCRATCH, *slot);
-                SCRATCH
+                self.enc.mov_r64_rbp_offset(tmp, *slot);
+                tmp
             }
             MachineOperand::Memory { .. } => match mem_operand(src) {
                 Some((b, off, idx)) => {
-                    self.enc.mov_r64_mem(SCRATCH, b, off, idx);
-                    SCRATCH
+                    self.enc.mov_r64_mem(tmp, b, off, idx);
+                    tmp
                 }
                 None => return false,
             },
@@ -1799,8 +1843,8 @@ impl FunctionEncoding {
         };
         let mut actual_src = src_reg;
         if actual_src == 0 || actual_src == 2 {
-            self.enc.mov_r64_r64(SCRATCH, actual_src);
-            actual_src = SCRATCH;
+            self.enc.mov_r64_r64(tmp, actual_src);
+            actual_src = tmp;
         }
         if d != 0 {
             self.enc.mov_r64_r64(0, d); // mov rax, dst
@@ -1826,28 +1870,34 @@ impl FunctionEncoding {
 
     /// Encode unsigned 64x64 -> 128 high-half multiply: `dst = ((dst * src) >> 64)`.
     fn encode_umul_high(&mut self, dst: &MachineOperand, src: &MachineOperand) -> bool {
+        let spilled = if phys_reg(src) == Some(SCRATCH2) {
+            SCRATCH
+        } else {
+            SCRATCH2
+        };
         let (d, d_slot) = if let Some(d) = phys_reg(dst) {
             (d, None)
         } else if let Some(slot) = stack_slot(dst) {
-            self.enc.mov_r64_rbp_offset(SCRATCH2, slot);
-            (SCRATCH2, Some(slot))
+            self.enc.mov_r64_rbp_offset(spilled, slot);
+            (spilled, Some(slot))
         } else {
             return false;
         };
+        let tmp = Self::scratch_other_than(d);
         let src_reg = match src {
             MachineOperand::Register(MachineRegister::Physical(s)) => s.0,
             MachineOperand::Immediate(v) => {
-                self.load_int_imm(SCRATCH, *v);
-                SCRATCH
+                self.load_int_imm(tmp, *v);
+                tmp
             }
             MachineOperand::StackSlot(slot) => {
-                self.enc.mov_r64_rbp_offset(SCRATCH, *slot);
-                SCRATCH
+                self.enc.mov_r64_rbp_offset(tmp, *slot);
+                tmp
             }
             MachineOperand::Memory { .. } => match mem_operand(src) {
                 Some((b, off, idx)) => {
-                    self.enc.mov_r64_mem(SCRATCH, b, off, idx);
-                    SCRATCH
+                    self.enc.mov_r64_mem(tmp, b, off, idx);
+                    tmp
                 }
                 None => return false,
             },
@@ -1855,8 +1905,8 @@ impl FunctionEncoding {
         };
         let mut actual_src = src_reg;
         if actual_src == 0 || actual_src == 2 {
-            self.enc.mov_r64_r64(SCRATCH, actual_src);
-            actual_src = SCRATCH;
+            self.enc.mov_r64_r64(tmp, actual_src);
+            actual_src = tmp;
         }
         if d != 0 {
             self.enc.mov_r64_r64(0, d);
@@ -1878,15 +1928,17 @@ impl FunctionEncoding {
         dst: &MachineOperand,
         src: &MachineOperand,
     ) -> bool {
+        let d = phys_reg(dst).or(phys_reg(src)).unwrap_or(SCRATCH2);
+        let tmp = Self::scratch_other_than(d);
         let src_reg = match src {
             MachineOperand::Register(MachineRegister::Physical(s)) => s.0,
             MachineOperand::Immediate(v) => {
-                self.load_int_imm(SCRATCH, *v);
-                SCRATCH
+                self.load_int_imm(tmp, *v);
+                tmp
             }
             MachineOperand::StackSlot(slot) => {
-                self.enc.mov_r64_rbp_offset(SCRATCH, *slot);
-                SCRATCH
+                self.enc.mov_r64_rbp_offset(tmp, *slot);
+                tmp
             }
             _ => return false,
         };
@@ -1898,13 +1950,14 @@ impl FunctionEncoding {
             }
             true
         } else if let Some(slot) = stack_slot(dst) {
-            self.enc.mov_r64_rbp_offset(SCRATCH2, slot);
+            let value = Self::scratch_other_than(src_reg);
+            self.enc.mov_r64_rbp_offset(value, slot);
             if is_sub {
-                self.enc.sbb_r64_r64(SCRATCH2, src_reg);
+                self.enc.sbb_r64_r64(value, src_reg);
             } else {
-                self.enc.adc_r64_r64(SCRATCH2, src_reg);
+                self.enc.adc_r64_r64(value, src_reg);
             }
-            self.enc.mov_rbp_offset_r64(slot, SCRATCH2);
+            self.enc.mov_rbp_offset_r64(slot, value);
             true
         } else {
             false
@@ -1918,15 +1971,17 @@ impl FunctionEncoding {
         dst: &MachineOperand,
         src: &MachineOperand,
     ) -> bool {
+        let d = phys_reg(dst).or(phys_reg(src)).unwrap_or(SCRATCH2);
+        let tmp = Self::scratch_other_than(d);
         let src_reg = match src {
             MachineOperand::Register(MachineRegister::Physical(s)) => s.0,
             MachineOperand::Immediate(v) => {
-                self.load_int_imm(SCRATCH, *v);
-                SCRATCH
+                self.load_int_imm(tmp, *v);
+                tmp
             }
             MachineOperand::StackSlot(slot) => {
-                self.enc.mov_r64_rbp_offset(SCRATCH, *slot);
-                SCRATCH
+                self.enc.mov_r64_rbp_offset(tmp, *slot);
+                tmp
             }
             _ => return false,
         };
@@ -1934,9 +1989,10 @@ impl FunctionEncoding {
             self.enc.cmovcc_r64_r64(cc, d, src_reg);
             true
         } else if let Some(slot) = stack_slot(dst) {
-            self.enc.mov_r64_rbp_offset(SCRATCH2, slot);
-            self.enc.cmovcc_r64_r64(cc, SCRATCH2, src_reg);
-            self.enc.mov_rbp_offset_r64(slot, SCRATCH2);
+            let value = Self::scratch_other_than(src_reg);
+            self.enc.mov_r64_rbp_offset(value, slot);
+            self.enc.cmovcc_r64_r64(cc, value, src_reg);
+            self.enc.mov_rbp_offset_r64(slot, value);
             true
         } else {
             false
@@ -1978,6 +2034,29 @@ impl FunctionEncoding {
         } else {
             FP_SCRATCH
         };
+        let in_memory = match src {
+            MachineOperand::StackSlot(slot) => Some((5, *slot, None)),
+            _ => mem_operand(src),
+        };
+        if let Some((base, offset, index)) = in_memory {
+            let emit = match (op, is_f64) {
+                (FpOp::Add, true) => X86_64Encoder::addsd_xmm_mem,
+                (FpOp::Sub, true) => X86_64Encoder::subsd_xmm_mem,
+                (FpOp::Mul, true) => X86_64Encoder::mulsd_xmm_mem,
+                (FpOp::Div, true) => X86_64Encoder::divsd_xmm_mem,
+                (FpOp::Add, false) => X86_64Encoder::addss_xmm_mem,
+                (FpOp::Sub, false) => X86_64Encoder::subss_xmm_mem,
+                (FpOp::Mul, false) => X86_64Encoder::mulss_xmm_mem,
+                (FpOp::Div, false) => X86_64Encoder::divss_xmm_mem,
+            };
+            emit(&mut self.enc, d_xmm, base, offset, index);
+            match d_slot {
+                Some(slot) if is_f64 => self.enc.movsd_mem_xmm(5, slot, None, d_xmm),
+                Some(slot) => self.enc.movss_mem_xmm(5, slot, None, d_xmm),
+                None => {}
+            }
+            return true;
+        }
         let s_xmm = if let Some(s) = phys_reg(src) {
             if s >= 16 {
                 s - 16
@@ -2238,18 +2317,30 @@ impl FunctionEncoding {
         } else {
             return false;
         };
+        if size == 8
+            && let MachineOperand::Immediate(value) = src
+            && let Ok(value) = i32::try_from(*value)
+        {
+            self.enc.mov_mem_imm32(base, off, idx, value);
+            return true;
+        }
 
+        let ((base, off, idx), tmp) = if phys_reg(src).is_some() {
+            ((base, off, idx), SCRATCH)
+        } else {
+            self.address_and_scratch((base, off, idx))
+        };
         let value_reg: u8 = if let Some(s) = phys_reg(src) {
             s
         } else if let MachineOperand::Immediate(v) = src {
-            self.load_int_imm(SCRATCH, *v);
-            SCRATCH
+            self.load_int_imm(tmp, *v);
+            tmp
         } else if let Some(vs) = stack_slot(src) {
-            self.enc.mov_r64_rbp_offset(SCRATCH, vs);
-            SCRATCH
+            self.enc.mov_r64_rbp_offset(tmp, vs);
+            tmp
         } else if let Some((b2, o2, i2)) = mem_operand(src) {
-            self.enc.mov_r64_mem(SCRATCH, b2, o2, i2);
-            SCRATCH
+            self.enc.mov_r64_mem(tmp, b2, o2, i2);
+            tmp
         } else {
             return false;
         };
@@ -3426,23 +3517,29 @@ impl FunctionEncoding {
                 self.enc.mfence();
             }
             MachineInstruction::AtomicFetchAdd { dst, src, size } => {
+                let place = stack_slot(dst).map(|s| (5, s, None)).or(mem_operand(dst));
+                let (place, tmp) = match place {
+                    Some(place) if phys_reg(src).is_none() => {
+                        let (place, tmp) = self.address_and_scratch(place);
+                        (Some(place), tmp)
+                    }
+                    _ => (place, SCRATCH),
+                };
                 let reg = if let Some(r) = phys_reg(src) {
                     r
                 } else if let MachineOperand::Immediate(v) = src {
-                    self.materialize_bits(SCRATCH, *v);
-                    SCRATCH
+                    self.materialize_bits(tmp, *v);
+                    tmp
                 } else if let Some((b, off, idx)) = mem_operand(src) {
-                    self.enc.mov_r64_mem(SCRATCH, b, off, idx);
-                    SCRATCH
+                    self.enc.mov_r64_mem(tmp, b, off, idx);
+                    tmp
                 } else if let Some(slot) = stack_slot(src) {
-                    self.enc.mov_r64_mem(SCRATCH, 5, slot, None);
-                    SCRATCH
+                    self.enc.mov_r64_mem(tmp, 5, slot, None);
+                    tmp
                 } else {
-                    SCRATCH
+                    tmp
                 };
-                if (mem_operand(dst).is_none() && stack_slot(dst).is_none())
-                    || !matches!(size, 1 | 2 | 4 | 8)
-                {
+                if place.is_none() || !matches!(size, 1 | 2 | 4 | 8) {
                     return Err(CodegenError::new(
                         "x86_64",
                         "AtomicFetchAdd destination must be a memory operand or stack slot and size must be 1, 2, 4 or 8",
@@ -3454,31 +3551,23 @@ impl FunctionEncoding {
                 }
                 match size {
                     1 => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_xadd_mem_r8(b, off, idx, reg);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_xadd_mem_r8(5, slot, None, reg);
                         }
                     }
                     2 => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_xadd_mem_r16(b, off, idx, reg);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_xadd_mem_r16(5, slot, None, reg);
                         }
                     }
                     4 => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_xadd_mem_r32(b, off, idx, reg);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_xadd_mem_r32(5, slot, None, reg);
                         }
                     }
                     _ => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_xadd_mem_r64(b, off, idx, reg);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_xadd_mem_r64(5, slot, None, reg);
                         }
                     }
                 }
@@ -3489,6 +3578,14 @@ impl FunctionEncoding {
                 desired,
                 size,
             } => {
+                let place = stack_slot(dst).map(|s| (5, s, None)).or(mem_operand(dst));
+                let (place, tmp) = match place {
+                    Some(place) if phys_reg(desired).is_none() => {
+                        let (place, tmp) = self.address_and_scratch(place);
+                        (Some(place), tmp)
+                    }
+                    _ => (place, SCRATCH),
+                };
                 if let Some(exp_r) = phys_reg(expected) {
                     if exp_r != 0 {
                         self.enc.mov_r64_r64(0, exp_r);
@@ -3503,20 +3600,18 @@ impl FunctionEncoding {
                 let des_r = if let Some(r) = phys_reg(desired) {
                     r
                 } else if let MachineOperand::Immediate(v) = desired {
-                    self.materialize_bits(SCRATCH, *v);
-                    SCRATCH
+                    self.materialize_bits(tmp, *v);
+                    tmp
                 } else if let Some((b, off, idx)) = mem_operand(desired) {
-                    self.enc.mov_r64_mem(SCRATCH, b, off, idx);
-                    SCRATCH
+                    self.enc.mov_r64_mem(tmp, b, off, idx);
+                    tmp
                 } else if let Some(slot) = stack_slot(desired) {
-                    self.enc.mov_r64_mem(SCRATCH, 5, slot, None);
-                    SCRATCH
+                    self.enc.mov_r64_mem(tmp, 5, slot, None);
+                    tmp
                 } else {
-                    SCRATCH
+                    tmp
                 };
-                if (mem_operand(dst).is_none() && stack_slot(dst).is_none())
-                    || !matches!(size, 1 | 2 | 4 | 8)
-                {
+                if place.is_none() || !matches!(size, 1 | 2 | 4 | 8) {
                     return Err(CodegenError::new(
                         "x86_64",
                         "AtomicCompareExchange destination must be a memory operand or stack slot and size must be 1, 2, 4 or 8",
@@ -3528,53 +3623,51 @@ impl FunctionEncoding {
                 }
                 match size {
                     1 => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_cmpxchg_mem_r8(b, off, idx, des_r);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_cmpxchg_mem_r8(5, slot, None, des_r);
                         }
                     }
                     2 => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_cmpxchg_mem_r16(b, off, idx, des_r);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_cmpxchg_mem_r16(5, slot, None, des_r);
                         }
                     }
                     4 => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_cmpxchg_mem_r32(b, off, idx, des_r);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_cmpxchg_mem_r32(5, slot, None, des_r);
                         }
                     }
                     _ => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_cmpxchg_mem_r64(b, off, idx, des_r);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_cmpxchg_mem_r64(5, slot, None, des_r);
                         }
                     }
                 }
             }
             MachineInstruction::AtomicExchange { dst, src, size } => {
+                let place = stack_slot(dst).map(|s| (5, s, None)).or(mem_operand(dst));
+                let (place, tmp) = match place {
+                    Some(place) if phys_reg(src).is_none() => {
+                        let (place, tmp) = self.address_and_scratch(place);
+                        (Some(place), tmp)
+                    }
+                    _ => (place, SCRATCH),
+                };
                 let reg = if let Some(r) = phys_reg(src) {
                     r
                 } else if let MachineOperand::Immediate(v) = src {
-                    self.materialize_bits(SCRATCH, *v);
-                    SCRATCH
+                    self.materialize_bits(tmp, *v);
+                    tmp
                 } else if let Some((b, off, idx)) = mem_operand(src) {
-                    self.enc.mov_r64_mem(SCRATCH, b, off, idx);
-                    SCRATCH
+                    self.enc.mov_r64_mem(tmp, b, off, idx);
+                    tmp
                 } else if let Some(slot) = stack_slot(src) {
-                    self.enc.mov_r64_mem(SCRATCH, 5, slot, None);
-                    SCRATCH
+                    self.enc.mov_r64_mem(tmp, 5, slot, None);
+                    tmp
                 } else {
-                    SCRATCH
+                    tmp
                 };
-                if (mem_operand(dst).is_none() && stack_slot(dst).is_none())
-                    || !matches!(size, 1 | 2 | 4 | 8)
-                {
+                if place.is_none() || !matches!(size, 1 | 2 | 4 | 8) {
                     return Err(CodegenError::new(
                         "x86_64",
                         "AtomicExchange destination must be a memory operand or stack slot and size must be 1, 2, 4 or 8",
@@ -3586,31 +3679,23 @@ impl FunctionEncoding {
                 }
                 match size {
                     1 => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_xchg_mem_r8(b, off, idx, reg);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_xchg_mem_r8(5, slot, None, reg);
                         }
                     }
                     2 => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_xchg_mem_r16(b, off, idx, reg);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_xchg_mem_r16(5, slot, None, reg);
                         }
                     }
                     4 => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_xchg_mem_r32(b, off, idx, reg);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_xchg_mem_r32(5, slot, None, reg);
                         }
                     }
                     _ => {
-                        if let Some((b, off, idx)) = mem_operand(dst) {
+                        if let Some((b, off, idx)) = place {
                             self.enc.lock_xchg_mem_r64(b, off, idx, reg);
-                        } else if let Some(slot) = stack_slot(dst) {
-                            self.enc.lock_xchg_mem_r64(5, slot, None, reg);
                         }
                     }
                 }
@@ -3654,6 +3739,17 @@ impl FunctionEncoding {
                         .with_function(func_name)
                         .with_instruction("Custom"));
                     }
+                } else if name == COMPARE_STACK_LIMIT
+                    && let [MachineOperand::Symbol(limit)] = operands.as_slice()
+                {
+                    self.enc.cmp_rsp_rip_rel(0);
+                    self.relocations.push(AdobRelocation::new(
+                        (self.enc.len() - 4) as u64,
+                        0,
+                        limit.clone(),
+                        RelocationKind::PcRelative32,
+                        -4,
+                    ));
                 } else if name == "tail_jmp" && operands.len() == 1 {
                     let MachineOperand::Symbol(symbol) = &operands[0] else {
                         return Err(CodegenError::new(
@@ -3704,10 +3800,6 @@ impl FunctionEncoding {
                 }
             }
         }
-        // Track whether the flags are still meaningful for a later condition
-        // test, so the `xor r, r` zero idiom can avoid clobbering them.
-        self.flags_dirty = instruction_writes_flags(inst) || self.zero_idiom_used;
-        self.zero_idiom_used = false;
         Ok(())
     }
 
@@ -3796,23 +3888,34 @@ impl FunctionEncoding {
         Ok(())
     }
 
-    /// Patch all branch fixups and return (code, relocations).
-    fn finish(mut self) -> (Vec<u8>, Vec<AdobRelocation>) {
+    /// Patch all branch fixups and return the code, its relocations, and where
+    /// each part of it went.
+    fn finish(mut self) -> (Vec<u8>, Vec<AdobRelocation>, ShortJumps) {
         if !self.saw_return {
             self.emit_epilogue();
+        }
+        let shorter = ShortJumps::find(&self.enc.buffer, &self.branch_fixups, &self.block_offsets);
+        shorter.apply(&mut self.enc.buffer);
+        for relocation in &mut self.relocations {
+            relocation.offset = shorter.moved(relocation.offset as usize) as u64;
         }
 
         for fixup in &self.branch_fixups {
             if let Some(&target_off) = self.block_offsets.get(&fixup.target) {
-                let disp = (target_off as i64 - fixup.next_offset as i64) as i32;
+                let next = shorter.moved(fixup.next_offset);
+                let disp = (shorter.moved(target_off) as i64 - next as i64) as i32;
                 let buf = &mut self.enc.buffer;
-                buf[fixup.disp_offset..fixup.disp_offset + 4].copy_from_slice(&disp.to_le_bytes());
+                if shorter.contains(fixup.next_offset) {
+                    buf[next - 1] = disp as i8 as u8;
+                } else {
+                    buf[next - 4..next].copy_from_slice(&disp.to_le_bytes());
+                }
             } else {
                 // Not a block of this function: reference it as a PC-relative
                 // external symbol (e.g. `__stack_chk_fail`) and let the
                 // linker resolve it.
                 self.relocations.push(AdobRelocation::new(
-                    fixup.disp_offset as u64,
+                    shorter.moved(fixup.disp_offset) as u64,
                     0,
                     fixup.target.clone(),
                     RelocationKind::PcRelative32,
@@ -3821,7 +3924,99 @@ impl FunctionEncoding {
             }
         }
 
-        (self.enc.buffer, self.relocations)
+        (self.enc.buffer, self.relocations, shorter)
+    }
+}
+
+/// The jumps of a function whose target is near enough for one byte.
+///
+/// Every jump is encoded with four bytes first, because the distance to a later
+/// block is not known then. Making one shorter only brings others closer to
+/// their targets, so jumps are picked until no other one fits.
+#[derive(Default)]
+struct ShortJumps {
+    /// The offset after each of them, and how many bytes were left out up to
+    /// there, in order.
+    ends: Vec<(usize, usize)>,
+}
+
+impl ShortJumps {
+    fn find(code: &[u8], fixups: &[BranchFixup], blocks: &HashMap<String, usize>) -> Self {
+        // `E9 rel32` becomes `EB rel8`, and `0F 8x rel32` becomes `7x rel8`.
+        let mut jumps: Vec<(usize, usize, usize)> = fixups
+            .iter()
+            .filter_map(|fixup| {
+                let target = *blocks.get(&fixup.target)?;
+                let saved = match code[..fixup.disp_offset] {
+                    [.., 0x0F, 0x80..=0x8F] => 4,
+                    [.., 0xE9] => 3,
+                    // A call has no short form.
+                    _ => return None,
+                };
+                Some((fixup.next_offset, target, saved))
+            })
+            .collect();
+        let mut short = Self::default();
+        loop {
+            let (near, far): (Vec<_>, Vec<_>) = jumps.iter().partition(|(next, target, saved)| {
+                let to = short.moved(*target) as i64;
+                // Its own bytes are gone from the way back.
+                let from =
+                    short.moved(*next) as i64 - if target < next { *saved as i64 } else { 0 };
+                i8::try_from(to - from).is_ok()
+            });
+            if near.is_empty() {
+                return short;
+            }
+            jumps = far;
+            let mut saved: Vec<(usize, usize)> =
+                near.iter().map(|&(next, _, saved)| (next, saved)).collect();
+            let mut before = 0;
+            for &(next, total) in &short.ends {
+                saved.push((next, total - before));
+                before = total;
+            }
+            saved.sort_unstable();
+            let mut total = 0;
+            short.ends = saved
+                .into_iter()
+                .map(|(next, saved)| {
+                    total += saved;
+                    (next, total)
+                })
+                .collect();
+        }
+    }
+
+    /// Whether the jump that ended at `next` is one of them.
+    fn contains(&self, next: usize) -> bool {
+        self.ends.binary_search_by_key(&next, |end| end.0).is_ok()
+    }
+
+    /// Where the code at `offset`, which is not inside a jump, is now.
+    fn moved(&self, offset: usize) -> usize {
+        let before = self.ends.partition_point(|&(next, _)| next <= offset);
+        offset - before.checked_sub(1).map_or(0, |last| self.ends[last].1)
+    }
+
+    fn apply(&self, code: &mut Vec<u8>) {
+        let mut new = Vec::with_capacity(code.len());
+        let mut copied = 0;
+        let mut before = 0;
+        for &(next, total) in &self.ends {
+            let length = 2 + total - before;
+            before = total;
+            let start = next - length;
+            new.extend_from_slice(&code[copied..start]);
+            new.push(match code[start] {
+                0x0F => code[start + 1] - 0x10,
+                _ => 0xEB,
+            });
+            new.push(0);
+            copied = next;
+        }
+        new.extend_from_slice(&code[copied..]);
+        *code = new;
     }
 }
 
@@ -3926,10 +4121,46 @@ impl X86_64Backend {
             let pushed_gpr_bytes = (ctx.win64_pushed_gprs.len() as i32) * 8 + ctx.win64_gpr_pad;
             rewrite_win64_frame_operands(&mut func_expanded, pushed_gpr_bytes, ctx.win64_xmm_area);
         }
+        let flags_live_after = func_expanded.flags_live_after();
+        let early = early_exit(&func_expanded, &ctx);
+        if let Some(early) = &early {
+            for (at, inst) in early.test.iter().enumerate() {
+                ctx.flags_live = flags_live_after[0][at];
+                ctx.encode_instruction(inst, &func_expanded.name, abi)?;
+            }
+            ctx.encode_instruction(&early.branch, &func_expanded.name, abi)?;
+            let exit = &func_expanded.blocks[early.exit];
+            for (at, inst) in exit.instructions.iter().enumerate() {
+                if matches!(inst, MachineInstruction::Return) {
+                    ctx.enc.ret();
+                    break;
+                }
+                ctx.flags_live = flags_live_after[early.exit][at];
+                ctx.encode_instruction(inst, &func_expanded.name, abi)?;
+            }
+            let start = ctx.enc.len();
+            ctx.block_offsets.insert(WITH_FRAME.to_string(), start);
+        }
         ctx.emit_prologue();
+        if let Some(early) = &early {
+            let next = (1..func_expanded.blocks.len()).find(|at| *at != early.exit);
+            if next != Some(early.rest) {
+                let target = func_expanded.blocks[early.rest].label.clone();
+                let jump = MachineInstruction::Branch { target };
+                ctx.encode_instruction(&jump, &func_expanded.name, abi)?;
+            }
+        }
 
         let mut raw_eh_spans: Vec<(u32, u32, String, u8)> = Vec::new();
-        for block in &func_expanded.blocks {
+        for (at, (block, flags_live_after)) in
+            (func_expanded.blocks.iter().zip(&flags_live_after)).enumerate()
+        {
+            if early
+                .as_ref()
+                .is_some_and(|early| at == 0 || at == early.exit)
+            {
+                continue;
+            }
             let block_start = ctx.enc.len() as u32;
             ctx.block_offsets
                 .insert(block.label.clone(), block_start as usize);
@@ -3948,7 +4179,22 @@ impl X86_64Backend {
                     ctx.enc.sub_r64_imm32(4, frame_alloc);
                 }
             }
-            for inst in &block.instructions {
+            let mut merged = false;
+            for (at, (inst, &live_after)) in
+                block.instructions.iter().zip(flags_live_after).enumerate()
+            {
+                if std::mem::take(&mut merged) {
+                    continue;
+                }
+                if let Some(next) = block.instructions.get(at + 1)
+                    && !flags_live_after[at + 1]
+                    && let Some((dst, src, distance)) = copy_and_add(inst, next)
+                {
+                    ctx.enc.lea_r64_mem(dst, src, distance, None);
+                    merged = true;
+                    continue;
+                }
+                ctx.flags_live = live_after || inst.reads_flags();
                 ctx.encode_instruction(inst, &func_expanded.name, abi)?;
             }
             let block_end = ctx.enc.len() as u32;
@@ -3992,15 +4238,149 @@ impl X86_64Backend {
             }
         }
         let win64_prolog = ctx.win64_prolog.clone();
-        let (code, relocs) = ctx.finish();
+        let (code, relocs, shorter) = ctx.finish();
+        let moved = |offset: u32| shorter.moved(offset as usize) as u32;
+        for (start, len, pad, _) in &mut lsda_entries {
+            *len = moved(*start + *len) - moved(*start);
+            *start = moved(*start);
+            *pad = moved(*pad);
+        }
         let eh_details = EncodedEhDetails {
-            callee_saves_done_offset,
+            callee_saves_done_offset: moved(callee_saves_done_offset),
             saved_gprs,
             lsda_entries,
             win64_prolog,
         };
         Ok((code, relocs, pgo_counters, eh_details))
     }
+}
+
+/// Where the code that needs a frame starts, see [`early_exit`].
+const WITH_FRAME: &str = "$with_frame";
+
+/// A test at the start of a function and what it returns right away.
+struct EarlyExit {
+    test: Vec<MachineInstruction>,
+    /// Goes to [`WITH_FRAME`] unless the function returns.
+    branch: MachineInstruction,
+    /// The blocks that return and that go on.
+    exit: usize,
+    rest: usize,
+}
+
+/// Whether `func` starts with a test that can be answered without a frame, as
+/// many recursive functions do. The prologue comes after it then.
+///
+/// Unwind tables describe the frame from the start of a function, as they do
+/// after the frame is gone at its end. No call is made in either place. The
+/// tables of Windows have to match the prologue exactly.
+fn early_exit(func: &MachineFunction, ctx: &FunctionEncoding) -> Option<EarlyExit> {
+    if ctx.image_format == ObjectFormat::PeCoff {
+        return None;
+    }
+    let [first, second, ..] = func.blocks.as_slice() else {
+        return None;
+    };
+    let at = |label: &str| func.blocks.iter().position(|block| block.label == label);
+    let branches = first.instructions.iter().position(|inst| {
+        let is_branch = |inst: &MachineInstruction| {
+            matches!(
+                inst,
+                MachineInstruction::Branch { .. } | MachineInstruction::BranchCc { .. }
+            )
+        };
+        is_branch(inst)
+    })?;
+    let (test, branches) = first.instructions.split_at(branches);
+    let (cc, yes, no) = match branches {
+        [MachineInstruction::BranchCc { cc, target }] => (*cc, at(target)?, at(&second.label)?),
+        [
+            MachineInstruction::BranchCc { cc, target },
+            MachineInstruction::Branch { target: other },
+        ] => (*cc, at(target)?, at(other)?),
+        _ => return None,
+    };
+    let is_exit = |index: usize| {
+        let block = &func.blocks[index];
+        // Only the test leads there.
+        let targets = func.blocks.iter().flat_map(|block| &block.instructions);
+        let jumps = targets.filter(|inst| {
+            matches!(
+                inst,
+                MachineInstruction::Branch { target }
+                | MachineInstruction::BranchCc { target, .. } if *target == block.label
+            )
+        });
+        let falls_in = index > 0
+            && !matches!(
+                func.blocks[index - 1].instructions.last(),
+                Some(MachineInstruction::Return | MachineInstruction::Branch { .. })
+            );
+        let code = block
+            .instructions
+            .strip_suffix(&[MachineInstruction::Return]);
+        !block.is_landing_pad
+            && jumps.count() + usize::from(falls_in) == 1
+            && code.is_some_and(|code| code.len() <= 8 && needs_no_frame(code, ctx))
+    };
+    let (exit, rest, cc) = if is_exit(yes) {
+        (
+            yes,
+            no,
+            crate::opt::branch_opt::BranchOptimizationPass::invert_cc(cc),
+        )
+    } else if is_exit(no) {
+        (no, yes, cc)
+    } else {
+        return None;
+    };
+    let is_target = func
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .any(|inst| {
+            matches!(
+                inst,
+                MachineInstruction::Branch { target }
+                | MachineInstruction::BranchCc { target, .. } if *target == first.label
+            )
+        });
+    if exit == 0
+        || rest == 0
+        || exit == rest
+        || is_target
+        || test.len() > 8
+        || !needs_no_frame(test, ctx)
+        || !matches!(
+            test.last(),
+            Some(MachineInstruction::Compare { .. } | MachineInstruction::Test { .. })
+        )
+    {
+        return None;
+    }
+    Some(EarlyExit {
+        test: test.to_vec(),
+        branch: MachineInstruction::BranchCc {
+            cc,
+            target: WITH_FRAME.to_string(),
+        },
+        exit,
+        rest,
+    })
+}
+
+fn needs_no_frame(code: &[MachineInstruction], ctx: &FunctionEncoding) -> bool {
+    code.iter().all(|inst| {
+        let mut touched = Vec::new();
+        collect_instruction_registers(inst, &mut touched);
+        let in_frame = crate::opt::lto::operands_mut(&mut inst.clone())
+            .iter()
+            .any(|op| matches!(op, MachineOperand::StackSlot(_) | MachineOperand::Symbol(_)));
+        crate::opt::save_sinking::is_simple(inst)
+            && !in_frame
+            && !(touched.iter())
+                .any(|reg| matches!(reg, 4 | 5) || ctx.used_callee_saved.contains(reg))
+    })
 }
 
 /// True when no instruction in `func` mentions a virtual register, i.e. the
@@ -4061,6 +4441,12 @@ impl CodegenBackend for X86_64Backend {
             )
         };
         let mut pipeline = OptimizationPipeline::with_config(self.opt_level, pipeline_config);
+        pipeline.scheduler = crate::opt::BasicBlockScheduler::with_encoder_scratch(&[
+            PhysicalRegister(SCRATCH),
+            PhysicalRegister(SCRATCH2),
+            PhysicalRegister(16 + FP_SCRATCH),
+            PhysicalRegister(16 + FP_SCRATCH2),
+        ]);
         pipeline.optimize_module_pre_alloc(&mut lowered)?;
 
         // PGO (Phase 4): instrument for counter collection (`--pgo=generate`)
@@ -4082,12 +4468,15 @@ impl CodegenBackend for X86_64Backend {
         let allocator = LinearScanAllocator::new(&reg_file);
 
         for func in &mut lowered.functions {
+            pipeline.fold_loads(func)?;
+            let locals_end = func.stack_size as i32;
             let alloc = allocator.allocate(func).map_err(|e| {
                 CodegenError::new(self.target.triple_string(), e.to_string())
                     .with_function(func.name.clone())
             })?;
             pipeline.report.vectorization.vector_register_spills += alloc.vector_spills;
             Self::expand_parallel_moves(func)?;
+            pipeline.sink_saves(func, locals_end);
             pipeline.optimize_function_post_alloc(func)?;
         }
         crate::opt::record_last_vectorization_stats(pipeline.report.vectorization.clone());
@@ -4167,7 +4556,7 @@ impl CodegenBackend for X86_64Backend {
         let mut rodata_symbols: Vec<AdobSymbol> = Vec::new();
         if !lowered.string_pool.is_empty() {
             let mut rodata = Vec::new();
-            let mut string_offsets: HashMap<&str, u64> = HashMap::new();
+            let mut string_offsets: HashMap<&str, u64> = HashMap::default();
             for (idx, s) in lowered.string_pool.iter().enumerate() {
                 let off = if let Some(&existing_off) = string_offsets.get(s.as_str()) {
                     existing_off
@@ -4271,7 +4660,7 @@ impl CodegenBackend for X86_64Backend {
         if !pgo_counters.is_empty() {
             // Dedupe (a counter symbol may be referenced once per block while
             // being defined once), preserving first-seen order.
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = crate::fast_hash::HashSet::default();
             let counters: Vec<String> = pgo_counters
                 .iter()
                 .filter(|c| seen.insert((*c).clone()))
@@ -4768,32 +5157,68 @@ mod tests {
         );
     }
 
-    /// E5: a spilled FP destination loads into XMM15 and the spilled source
-    /// uses XMM14, so the source load cannot clobber the destination.
     #[test]
-    fn spilled_fp_binop_uses_distinct_scratch_registers() {
+    fn jumps_are_as_short_as_their_distance_allows() {
+        // Three jumps around `gap` bytes, the last of them back to the start.
+        let encode = |gap: usize| {
+            let mut code = vec![0x0F, 0x84, 0, 0, 0, 0, 0xE9, 0, 0, 0, 0];
+            code.resize(11 + gap, 0x90);
+            code.extend([0x0F, 0x8C, 0, 0, 0, 0]);
+            let fixup = |disp_offset, target: &str| BranchFixup {
+                disp_offset,
+                next_offset: disp_offset + 4,
+                target: target.into(),
+            };
+            let end = code.len();
+            let fixups = [fixup(2, "end"), fixup(7, "end"), fixup(end - 4, "start")];
+            let mut blocks = HashMap::default();
+            blocks.insert("end".to_string(), end);
+            blocks.insert("start".to_string(), 0);
+            let short = ShortJumps::find(&code, &fixups, &blocks);
+            short.apply(&mut code);
+            assert_eq!(code.len(), short.moved(end));
+            (code, short.ends.len())
+        };
+        let (code, short) = encode(10);
+        assert_eq!((code.len(), short), (16, 3));
+        assert_eq!([code[0], code[2], code[14]], [0x74, 0xEB, 0x7C]);
+        // The second jump fits first, which brings the others closer.
+        assert_eq!([119, 120, 121, 122].map(|gap| encode(gap).1), [3, 1, 1, 0]);
+        // The code around the jumps stays.
+        assert!(code[4..14].iter().all(|byte| *byte == 0x90));
+    }
+
+    /// E5: a spilled FP destination loads into XMM15, and the spilled source is
+    /// read from its slot, so it cannot clobber the destination.
+    #[test]
+    fn spilled_fp_binop_reads_its_source_from_the_stack() {
         let func = MachineFunction::new("spill_fadd");
         let mut ctx = new_ctx(&func);
 
         assert!(ctx.encode_fp_binop(FpOp::Add, &slot(-8), &slot(-16), 8));
-        let buf = &ctx.enc.buffer;
-        // movsd xmm15, [rbp - 8]
-        assert!(contains_subsequence(
-            buf,
-            &[0xF2, 0x44, 0x0F, 0x10, 0x7D, 0xF8]
-        ));
-        // movsd xmm14, [rbp - 16]
-        assert!(contains_subsequence(
-            buf,
-            &[0xF2, 0x44, 0x0F, 0x10, 0x75, 0xF0]
-        ));
-        // addsd xmm15, xmm14
-        assert!(contains_subsequence(buf, &[0xF2, 0x45, 0x0F, 0x58, 0xFE]));
-        // movsd [rbp - 8], xmm15
-        assert!(contains_subsequence(
-            buf,
-            &[0xF2, 0x44, 0x0F, 0x11, 0x7D, 0xF8]
-        ));
+        let expected = [
+            [0xF2, 0x44, 0x0F, 0x10, 0x7D, 0xF8], // movsd xmm15, [rbp - 8]
+            [0xF2, 0x44, 0x0F, 0x58, 0x7D, 0xF0], // addsd xmm15, [rbp - 16]
+            [0xF2, 0x44, 0x0F, 0x11, 0x7D, 0xF8], // movsd [rbp - 8], xmm15
+        ];
+        assert_eq!(ctx.enc.buffer, expected.concat());
+    }
+
+    /// A constant goes to memory without a register, its sign extended.
+    #[test]
+    fn constants_are_stored_directly() {
+        let func = MachineFunction::new("store_imm");
+        let mut ctx = new_ctx(&func);
+        let store = |ctx: &mut FunctionEncoding, value| {
+            assert!(ctx.encode_store(&slot(-8), &MachineOperand::Immediate(value), 8));
+            std::mem::take(&mut ctx.enc.buffer)
+        };
+        // mov qword [rbp - 8], -2
+        let code = store(&mut ctx, -2);
+        assert_eq!(code, [0x48, 0xC7, 0x45, 0xF8, 0xFE, 0xFF, 0xFF, 0xFF]);
+        // Too large for that form.
+        let code = store(&mut ctx, 1 << 40);
+        assert_ne!(code[1], 0xC7);
     }
 
     /// E5 end-to-end: MIR whose arithmetic destinations are spill slots (as
@@ -4875,6 +5300,77 @@ mod tests {
 
         ctx.encode_move(&reg(2), &MachineOperand::Immediate(0));
         assert_eq!(ctx.enc.buffer, vec![0x48, 0x31, 0xD2]); // xor rdx, rdx
+    }
+
+    /// `lea` leaves the overflow flag alone, so a checked multiply needs `imul`.
+    #[test]
+    fn checked_multiply_by_a_small_constant_sets_the_overflow_flag() {
+        for factor in [3, 5, 6, 9, 10] {
+            let mut func = MachineFunction::new("checked_mul");
+            func.entry_block_mut().instructions = vec![
+                MachineInstruction::Mul {
+                    dst: reg(0),
+                    src: MachineOperand::Immediate(factor),
+                },
+                MachineInstruction::BranchCc {
+                    cc: ConditionCode::Overflow,
+                    target: "trap".into(),
+                },
+                MachineInstruction::Return,
+            ];
+            func.create_block("trap");
+            func.blocks[1].push(MachineInstruction::Return);
+            let target =
+                TargetDescriptor::from_triple("x86_64-unknown-linux-gnu").expect("valid triple");
+            let code = X86_64Backend::new(target)
+                .encode_function(&func)
+                .expect("encodes")
+                .0;
+            let has = |bytes: [u8; 2]| code.windows(2).any(|w| w == bytes);
+            let is_imul = has([0x0F, 0xAF]) || has([0x48, 0x6B]);
+            assert!(is_imul, "imul for factor {factor}: {code:02X?}");
+            // With a distance of one byte.
+            let is_jo = code.contains(&0x70);
+            assert!(is_jo, "jo for factor {factor}: {code:02X?}");
+        }
+    }
+
+    /// Flags stay live across every instruction up to the branch, not only
+    /// across the one right after the compare.
+    #[test]
+    fn zero_idiom_does_not_clobber_flags_across_a_move() {
+        let mut func = MachineFunction::new("zero_flags");
+        func.entry_block_mut().instructions = vec![
+            MachineInstruction::Compare {
+                lhs: reg(0),
+                rhs: reg(1),
+            },
+            MachineInstruction::Move {
+                dst: reg(2),
+                src: reg(1),
+            },
+            MachineInstruction::Move {
+                dst: reg(6),
+                src: MachineOperand::Immediate(0),
+            },
+            MachineInstruction::BranchCc {
+                cc: ConditionCode::Equal,
+                target: "done".into(),
+            },
+            MachineInstruction::Nop,
+        ];
+        func.create_block("done");
+        func.blocks[1].push(MachineInstruction::Return);
+        let target =
+            TargetDescriptor::from_triple("x86_64-unknown-linux-gnu").expect("valid triple");
+        let code = X86_64Backend::new(target)
+            .encode_function(&func)
+            .expect("encodes")
+            .0;
+        assert!(
+            !code.windows(3).any(|w| w == [0x48, 0x31, 0xF6]),
+            "xor rsi, rsi between cmp and jcc: {code:02X?}"
+        );
     }
 
     /// Item 15: `add r, imm8` uses the short 0x83 form.

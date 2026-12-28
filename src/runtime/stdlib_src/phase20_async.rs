@@ -27,10 +27,10 @@ fn send_future_tokens() -> &'static Mutex<HashMap<i64, i64>> {
 }
 
 fn next_payload_token() -> i64 {
-    static NEXT: AtomicI64 = AtomicI64::new(1);
-    // Negative tokens stay distinct from ordinary channel integers and from
+    // Tokens stay distinct from the integers that programs send, and from
     // tagged native handles, which are non-negative.
-    -NEXT.fetch_add(1, Ordering::Relaxed)
+    static NEXT: AtomicI64 = AtomicI64::new(i64::MIN + 1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 fn store_channel_payload(channel: i64, value: Value) -> i64 {
@@ -78,6 +78,10 @@ fn channel_word(env: &mut dyn BuiltinEnv, channel: i64, value: Option<&Value>) -
         Some(Value::Instance(inst)) => {
             mark_instance_moved(env, inst);
             store_channel_payload(channel, Value::Instance(inst.clone()))
+        }
+        // A text or a container is no number.
+        Some(value @ (Value::Str(_) | Value::Array(_) | Value::Object(_))) => {
+            store_channel_payload(channel, value.clone())
         }
         Some(other) => arg_i64(std::slice::from_ref(other), 0),
         None => 0,
@@ -406,7 +410,8 @@ pub fn build_channel_namespace() -> Value {
         Ok(tag_int_future(adesh_async_channel_recv(arg_i64(&args, 0))))
     });
     insert_fn(&mut m, &["try_recv", "tryRecv"], |_, args| {
-        Ok(Value::I64(adesh_async_channel_try_recv(arg_i64(&args, 0))))
+        let word = adesh_async_channel_try_recv(arg_i64(&args, 0));
+        Ok(take_channel_payload(word).unwrap_or(Value::I64(word)))
     });
     insert_fn(&mut m, &["close"], |_, args| {
         Ok(Value::I64(adesh_async_channel_close(arg_i64(&args, 0))))

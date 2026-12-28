@@ -832,8 +832,8 @@ impl<'a> HirTypeVerifier<'a> {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::IntDiv
                 ) && let (Some(lt), Some(rt)) =
                     (self.infer_expr_type(l, env), self.infer_expr_type(r, env))
-                    && !matches!(op, BinOp::Add)
                     && (!is_numeric_like(&lt) || !is_numeric_like(&rt))
+                    && (!matches!(op, BinOp::Add) || adds_character(&lt, &rt))
                 {
                     self.push_err(
                         "HIR-T015",
@@ -1197,8 +1197,9 @@ impl<'a> HirTypeVerifier<'a> {
                         format!("unknown enum variant `{}` in match pattern", vname),
                     );
                 }
+                // The payload can be of another enum than the value.
                 for p in sub {
-                    self.verify_pattern(p, scope, enum_seen);
+                    self.verify_pattern(p, scope, &mut None);
                 }
             }
             _ => {}
@@ -1276,22 +1277,23 @@ impl<'a> HirTypeVerifier<'a> {
                 | BinOp::Or
                 | BinOp::In
                 | BinOp::Instanceof => Some(HirType::Bool),
-                BinOp::Add => {
+                _ => {
                     let lt = self.infer_expr_type(l, env);
                     let rt = self.infer_expr_type(r, env);
-                    if matches!(lt, Some(HirType::String)) || matches!(rt, Some(HirType::String)) {
+                    let either = |types: &[HirType]| {
+                        [&lt, &rt]
+                            .iter()
+                            .any(|t| t.as_ref().is_some_and(|t| types.contains(t)))
+                    };
+                    if matches!(op, BinOp::Add) && either(&[HirType::String]) {
                         Some(HirType::String)
-                    } else if matches!(lt, Some(HirType::Float | HirType::F64))
-                        || matches!(rt, Some(HirType::Float | HirType::F64))
-                    {
+                    } else if either(&[HirType::Float, HirType::F64]) {
                         Some(HirType::F64)
                     } else {
-                        lt.or(rt)
+                        // `x + 1` is text if the untyped `x` is, or a float.
+                        lt.filter(|_| rt.is_some())
                     }
                 }
-                _ => self
-                    .infer_expr_type(l, env)
-                    .or_else(|| self.infer_expr_type(r, env)),
             },
             HirExpr::Format(_, _) => Some(HirType::String),
             HirExpr::Share(inner) => self
@@ -1354,6 +1356,13 @@ fn is_bigint_type(ty: &HirType) -> bool {
         HirType::Class(n) | HirType::Instance(n)
             if n.eq_ignore_ascii_case("bigint") || n == "BigInt"
     )
+}
+
+/// Whether an addition has a character and no text to join it with.
+fn adds_character(left: &HirType, right: &HirType) -> bool {
+    let is_char = |ty: &HirType| matches!(ty, HirType::Char);
+    is_char(left) && (is_char(right) || is_numeric_like(right))
+        || is_char(right) && is_numeric_like(left)
 }
 
 fn is_numeric_like(ty: &HirType) -> bool {
@@ -1489,6 +1498,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         }
     }
 

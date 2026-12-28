@@ -77,6 +77,8 @@ pub struct AotBuildConfig {
     pub fast_compile: bool,
     /// Generate C header file (path or auto-generate)
     pub emit_header: Option<PathBuf>,
+    /// Print where the program uses boxed values, and why.
+    pub emit_boxing_report: bool,
     /// Include directories (-I)
     pub include_dirs: Vec<PathBuf>,
     /// Library search paths (-L)
@@ -142,6 +144,7 @@ impl Default for AotBuildConfig {
             debug_info: false,
             fast_compile: false,
             emit_header: None,
+            emit_boxing_report: false,
             include_dirs: Vec::new(),
             lib_dirs: Vec::new(),
             link_libs: Vec::new(),
@@ -653,6 +656,8 @@ pub fn parse_build_args(
                 i += 2;
                 continue;
             }
+
+            "--emit-boxing-report" => config.emit_boxing_report = true,
 
             // Header generation
             "--emit-header" => {
@@ -1250,6 +1255,9 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                 module.exports.retain(|e| e != "main");
             }
             module.name = mod_name.to_string();
+            if config.emit_boxing_report {
+                print!("{}", crate::backends::native::boxing_report(&module));
+            }
 
             // Phase 4: with --lto, emit via CompilerDriver so the IR-level
             // LtoEngine (global dead-function elimination + cross-module
@@ -1312,7 +1320,7 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                 fs::write(&output, bytes).map_err(|e| format!("Failed to write ADOB file: {}", e))
             } else {
                 // EmitType::Executable (and other executable formats)
-                let adob = if config.lto {
+                let mut adob = if config.lto {
                     emit_adob_via_driver(&module)?
                 } else {
                     let lowered = backend
@@ -1322,6 +1330,9 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                         .emit_object(&lowered)
                         .map_err(|e| format!("ADOB emit error: {}", e))?
                 };
+                if config.emit == EmitType::Executable {
+                    keep_private_functions_local(&mut adob, hir);
+                }
                 let bytes = AdobWriter::write(&adob)
                     .map_err(|e| format!("Failed to encode ADOB: {}", e))?;
 
@@ -1800,6 +1811,7 @@ pub fn build_help_message() -> String {
 
 {}FFI OPTIONS:{}
     --emit-header [FILE]    Generate C header for exported functions
+    --emit-boxing-report    List where the program uses boxed values, and why
     -I<DIR>                 Add include directory
     -L<DIR>                 Add library search path
     -l<LIB>                 Link with library
@@ -1887,6 +1899,29 @@ For the legacy AOT command with full control: adesh compile-aot --help
         colors::BOLD,
         colors::RESET,
     )
+}
+
+/// Hide functions that are not exported from the rest of the executable.
+///
+/// The runtime archive resolves libc by name, so a program's own `write` or
+/// `free` must not take the place of libc's.
+fn keep_private_functions_local(
+    object: &mut adesh_object::AdobObject,
+    hir: &crate::parsing::hir::HirModule,
+) {
+    let private: std::collections::HashSet<&str> = hir
+        .functions
+        .iter()
+        .filter(|f| !f.is_exported && f.name != "main")
+        .map(|f| f.name.as_str())
+        .collect();
+    for symbol in &mut object.symbols {
+        if symbol.kind == adesh_object::SymbolKind::Function
+            && private.contains(symbol.name.as_str())
+        {
+            symbol.binding = adesh_object::SymbolBinding::Local;
+        }
+    }
 }
 
 #[cfg(test)]

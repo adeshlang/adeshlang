@@ -4,17 +4,22 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Once;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-#[test]
-fn host_bridge_selftest_passes() {
-    let wasm_dir = repo_root().join("examples/phase-21x-wasm");
-    let host_dir = wasm_dir.join("host");
-    let node_modules = wasm_dir.join("node_modules");
-    if !node_modules.join("ws").exists() {
+/// Install what the host scripts import, unless it is there already (the full
+/// workspace suite does not run `npm ci` first, the light checks do). The tests
+/// run in parallel, and `npm ci` starts by deleting what another one installed.
+fn install_host_dependencies() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        let wasm_dir = repo_root().join("examples/phase-21x-wasm");
+        if wasm_dir.join("node_modules/ws/package.json").exists() {
+            return;
+        }
         let npm = Command::new("npm")
             .arg("ci")
             .current_dir(&wasm_dir)
@@ -24,7 +29,15 @@ fn host_bridge_selftest_passes() {
             npm.success(),
             "npm ci in examples/phase-21x-wasm must succeed"
         );
-    }
+    });
+}
+
+#[test]
+fn host_bridge_selftest_passes() {
+    let wasm_dir = repo_root().join("examples/phase-21x-wasm");
+    let host_dir = wasm_dir.join("host");
+    let node_modules = wasm_dir.join("node_modules");
+    install_host_dependencies();
     let status = Command::new("node")
         .arg("host_selftest.mjs")
         .current_dir(&host_dir)
@@ -90,18 +103,7 @@ fn wasi_host_http_compiles_and_raw_net_refuses() {
 fn wasm_adeshlang_host_http_e2e_passes() {
     let wasm_dir = repo_root().join("examples/phase-21x-wasm");
     let node_modules = wasm_dir.join("node_modules");
-    // Full workspace suite may not run `npm ci` first (Light checks does).
-    if !node_modules.join("ws").exists() {
-        let npm = Command::new("npm")
-            .arg("ci")
-            .current_dir(&wasm_dir)
-            .status()
-            .expect("npm must be available to install Phase 21.x host deps");
-        assert!(
-            npm.success(),
-            "npm ci in examples/phase-21x-wasm must succeed"
-        );
-    }
+    install_host_dependencies();
     let adesh = repo_root().join("target/debug/adesh");
     if !adesh.exists() {
         eprintln!("skip: adesh binary not built");
@@ -121,14 +123,7 @@ fn wasm_adeshlang_host_http_e2e_passes() {
 fn wasi_http_e2e_passes() {
     let wasm_dir = repo_root().join("examples/phase-21x-wasm");
     let node_modules = wasm_dir.join("node_modules");
-    if !node_modules.join("ws").exists() {
-        let npm = Command::new("npm")
-            .arg("ci")
-            .current_dir(&wasm_dir)
-            .status()
-            .expect("npm must be available to install Phase 21.x host deps");
-        assert!(npm.success(), "npm ci must succeed");
-    }
+    install_host_dependencies();
     let adesh = repo_root().join("target/debug/adesh");
     if !adesh.exists() {
         eprintln!("skip: adesh binary not built");
@@ -148,14 +143,7 @@ fn wasi_http_e2e_passes() {
 fn host_bench_and_stress_smoke() {
     let wasm_dir = repo_root().join("examples/phase-21x-wasm");
     let node_modules = wasm_dir.join("node_modules");
-    if !node_modules.join("ws").exists() {
-        let npm = Command::new("npm")
-            .arg("ci")
-            .current_dir(&wasm_dir)
-            .status()
-            .expect("npm ci");
-        assert!(npm.success());
-    }
+    install_host_dependencies();
     let bench = Command::new("node")
         .args(["host/bench_http.mjs"])
         .current_dir(&wasm_dir)
@@ -187,14 +175,7 @@ fn host_bench_and_stress_smoke() {
 fn async_fn_two_awaits_state_machine_e2e() {
     let wasm_dir = repo_root().join("examples/phase-21x-wasm");
     let node_modules = wasm_dir.join("node_modules");
-    if !node_modules.join("ws").exists() {
-        let npm = Command::new("npm")
-            .arg("ci")
-            .current_dir(&wasm_dir)
-            .status()
-            .expect("npm ci");
-        assert!(npm.success());
-    }
+    install_host_dependencies();
     let adesh = repo_root().join("target/debug/adesh");
     if !adesh.exists() {
         eprintln!("skip: adesh binary not built");

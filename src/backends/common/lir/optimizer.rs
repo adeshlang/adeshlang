@@ -175,6 +175,30 @@ impl LirOptimizer {
         }
         match inst {
             LirInst::Copy(dst, src) => LirInst::Copy(dst, Self::resolve_alias(aliases, src)),
+            LirInst::CheckedInt {
+                op,
+                dst,
+                overflow,
+                a,
+                b,
+                ty,
+            } => LirInst::CheckedInt {
+                op,
+                dst,
+                overflow,
+                a: Self::resolve_alias(aliases, a),
+                b: Self::resolve_alias(aliases, b),
+                ty,
+            },
+            LirInst::IntOutOfRange {
+                overflow,
+                value,
+                ty,
+            } => LirInst::IntOutOfRange {
+                overflow,
+                value: Self::resolve_alias(aliases, value),
+                ty,
+            },
             LirInst::AddI64(dst, a, b) => LirInst::AddI64(
                 dst,
                 Self::resolve_alias(aliases, a),
@@ -822,8 +846,12 @@ impl LirOptimizer {
             | LirInst::JumpIf(s, _, _) => {
                 record(*s);
             }
-            LirInst::Return(Some(s)) => {
+            LirInst::Return(Some(s)) | LirInst::IntOutOfRange { value: s, .. } => {
                 record(*s);
+            }
+            LirInst::CheckedInt { a, b, .. } => {
+                record(*a);
+                record(*b);
             }
             LirInst::Phi(_, incoming) => {
                 for (_, source) in incoming {

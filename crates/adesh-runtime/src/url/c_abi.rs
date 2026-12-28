@@ -125,7 +125,7 @@ pub fn url_to_runtime_object(id: i64, url: &URL) -> RuntimeValue {
     );
     map.insert("origin".to_string(), RuntimeValue::String(url.origin()));
     map.insert("href".to_string(), RuntimeValue::String(url.to_string()));
-    RuntimeValue::Object(map)
+    RuntimeValue::Object(map.into())
 }
 
 pub fn dispatch_url_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {

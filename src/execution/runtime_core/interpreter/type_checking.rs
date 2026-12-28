@@ -561,8 +561,8 @@ pub(in crate::execution::runtime_core) fn coerce_to_fixed_width(
                         "usize" => Value::U64(0),
                         "isize" => Value::I64(0),
                         "f32" => Value::F32(0.0),
-                        "f64" => Value::F64(0.0),
-                        "float" | "number" => Value::Number(0.0),
+                        "f64" | "float" => Value::F64(0.0),
+                        "number" => Value::Number(0.0),
                         "bool" => Value::Bool(false),
                         "char" => Value::Char('\0'),
                         "str" | "string" => Value::Str(String::new()),
@@ -895,7 +895,7 @@ pub(in crate::execution::runtime_core) fn coerce_to_fixed_width(
             IntegerOrFloat::Signed(x) => Ok(Some(F32(x as f32))),
             IntegerOrFloat::Float(f) => Ok(Some(F32(f as f32))),
         },
-        "f64" => match num_val {
+        "f64" | "float" => match num_val {
             IntegerOrFloat::Unsigned(x) => Ok(Some(F64(x as f64))),
             IntegerOrFloat::Signed(x) => Ok(Some(F64(x as f64))),
             IntegerOrFloat::Float(f) => Ok(Some(F64(f))),
@@ -1034,7 +1034,7 @@ pub(in crate::execution::runtime_core) fn coerce_to_fixed_width(
 pub(in crate::execution::runtime_core) fn untyped_integer(v: Value) -> Value {
     match v {
         Value::Number(n) if exact_i64(n).is_some() => Value::Number(n),
-        Value::I64(n) if exact_i64(n as f64) == Some(n) => Value::Number(n as f64),
+        Value::I64(n) => language_integer_result(n),
         other => other,
     }
 }
@@ -1043,7 +1043,8 @@ fn exact_i64(n: f64) -> Option<i64> {
     if n.is_finite()
         && n.fract() == 0.0
         && n >= i64::MIN as f64
-        && n <= i64::MAX as f64
+        // The largest integer itself is rounded up.
+        && n < i64::MAX as f64
         && (n as i64) as f64 == n
     {
         Some(n as i64)
@@ -1071,7 +1072,9 @@ pub(in crate::execution::runtime_core) fn language_integer(v: &Value) -> Option<
 }
 
 fn language_integer_result(n: i64) -> Value {
-    if exact_i64(n as f64) == Some(n) {
+    // Some larger numbers are exact as well, but what is computed from them
+    // is not.
+    if n.unsigned_abs() <= 9_007_199_254_740_991 {
         Value::Number(n as f64)
     } else {
         Value::I64(n)
@@ -1086,30 +1089,26 @@ pub(in crate::execution::runtime_core) fn language_integer_div(
     left: &Value,
     right: &Value,
 ) -> Option<Result<Value, String>> {
-    if !matches!(left, Value::Number(_)) && !matches!(right, Value::Number(_)) {
-        return None;
-    }
     let a = language_integer(left)?;
     let b = language_integer(right)?;
     if b == 0 {
         return Some(Err("Division by zero".to_string()));
     }
-    Some(Ok(language_integer_result(a / b)))
+    let result = a.checked_div(b).map(language_integer_result);
+    Some(result.ok_or_else(|| "Integer overflow".to_string()))
 }
 
 pub(in crate::execution::runtime_core) fn language_integer_rem(
     left: &Value,
     right: &Value,
 ) -> Option<Result<Value, String>> {
-    if !matches!(left, Value::Number(_)) && !matches!(right, Value::Number(_)) {
-        return None;
-    }
     let a = language_integer(left)?;
     let b = language_integer(right)?;
     if b == 0 {
         return Some(Err("Division by zero".to_string()));
     }
-    Some(Ok(language_integer_result(a % b)))
+    let result = a.checked_rem(b).map(language_integer_result);
+    Some(result.ok_or_else(|| "Integer overflow".to_string()))
 }
 
 /// Smart type inference: automatically infer the smallest appropriate fixed-width type

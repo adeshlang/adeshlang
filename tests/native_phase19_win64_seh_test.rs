@@ -693,30 +693,37 @@ fn win64_prolog_matches_emitted_text_prologue_and_produces_valid_pe_exception_di
 
 #[test]
 fn win64_prolog_with_large_frame_and_fp_matches_text_and_pe() {
-    // 25 local variables force >128 bytes of stack locals (UWOP_ALLOC_LARGE)
-    // and floating-point ops across a call exercise XMM allocation + Win64 prologue.
+    // 30 values that depend on a parameter and are used after a call need >128
+    // bytes of stack (UWOP_ALLOC_LARGE), and floating-point ops across a call
+    // exercise XMM allocation + Win64 prologue.
     let src = r#"
         fn callee_fp(x: float): float {
             return x + 1.5;
         }
 
-        fn large_fp_frame(a: float, b: float): float {
+        fn large_fp_frame(a: float, b: float, n: int): float {
             let v0 = callee_fp(a);
+            let l0 = n * 3; let l1 = l0 * 3 + 1; let l2 = l1 * 3 + 2;
+            let l3 = l2 * 3 + 3; let l4 = l3 * 3 + 4; let l5 = l4 * 3 + 5;
+            let l6 = l5 * 3 + 6; let l7 = l6 * 3 + 7; let l8 = l7 * 3 + 8;
+            let l9 = l8 * 3 + 9; let l10 = l9 * 3 + 10; let l11 = l10 * 3 + 11;
+            let l12 = l11 * 3 + 12; let l13 = l12 * 3 + 13; let l14 = l13 * 3 + 14;
+            let l15 = l14 * 3 + 15; let l16 = l15 * 3 + 16; let l17 = l16 * 3 + 17;
+            let l18 = l17 * 3 + 18; let l19 = l18 * 3 + 19; let l20 = l19 * 3 + 20;
+            let l21 = l20 * 3 + 21; let l22 = l21 * 3 + 22; let l23 = l22 * 3 + 23;
+            let l24 = l23 * 3 + 24; let l25 = l24 * 3 + 25; let l26 = l25 * 3 + 26;
+            let l27 = l26 * 3 + 27; let l28 = l27 * 3 + 28; let l29 = l28 * 3 + 29;
             let v1 = callee_fp(b);
-            let l0 = 1; let l1 = 2; let l2 = 3; let l3 = 4;
-            let l4 = 5; let l5 = 6; let l6 = 7; let l7 = 8;
-            let l8 = 9; let l9 = 10; let l10 = 11; let l11 = 12;
-            let l12 = 13; let l13 = 14; let l14 = 15; let l15 = 16;
-            let l16 = 17; let l17 = 18;
             let sum = l0 + l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8 + l9
-                    + l10 + l11 + l12 + l13 + l14 + l15 + l16 + l17;
+                    + l10 + l11 + l12 + l13 + l14 + l15 + l16 + l17 + l18 + l19
+                    + l20 + l21 + l22 + l23 + l24 + l25 + l26 + l27 + l28 + l29;
             if sum < 0 { throw 1; }
             return v0 + v1;
         }
 
         fn main(): int {
             try {
-                let _r = large_fp_frame(2.0, 3.0);
+                let _r = large_fp_frame(2.0, 3.0, 1);
                 return 0;
             } catch (e) {
                 return e;
@@ -1657,9 +1664,12 @@ fn dead_xdata_len(data: &[u8]) -> u32 {
 fn win64_comdat_associative_pdata_xdata_and_dead_pdata_do_not_hijack_adob_rvas() {
     let src = r#"
         fn throwing_leaf(x: int): int {
+            // The scoped allocation has to be released when this throws.
+            let p = alloc(8);
             if x < 0 {
                 throw x;
             }
+            free(p);
             return x + 1;
         }
 

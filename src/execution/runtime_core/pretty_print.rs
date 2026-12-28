@@ -264,8 +264,12 @@ fn pretty_print_inner(
         Value::I32(n) => print_fixed_integer(output, n, "i32", options),
         Value::I64(n) => print_fixed_integer(output, n, "i64", options),
         Value::I128(n) => print_fixed_integer(output, n, "i128", options),
-        Value::F32(n) => print_fixed_integer(output, n, "f32", options),
-        Value::F64(n) => print_fixed_integer(output, n, "f64", options),
+        Value::F32(n) => {
+            print_fixed_integer(output, &adesh_runtime::ShownFloat(*n), "f32", options)
+        }
+        Value::F64(n) => {
+            print_fixed_integer(output, &adesh_runtime::ShownFloat(*n), "f64", options)
+        }
 
         // Complex numbers
         Value::Complex(r, i) => {

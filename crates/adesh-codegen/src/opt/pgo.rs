@@ -4,10 +4,10 @@
 //! profile serialization, instrumentation pass, and profile-guided block layout.
 
 use crate::error::CodegenError;
+use crate::fast_hash::HashMap;
 use crate::machine_ir::{MachineFunction, MachineInstruction, MachineOperand};
 use crate::opt::pass::MachinePass;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// Execution Profile for a single Basic Block.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -36,8 +36,8 @@ impl FunctionProfile {
         Self {
             name: name.into(),
             entry_count: 0,
-            block_profiles: HashMap::new(),
-            edge_profiles: HashMap::new(),
+            block_profiles: HashMap::default(),
+            edge_profiles: HashMap::default(),
         }
     }
 

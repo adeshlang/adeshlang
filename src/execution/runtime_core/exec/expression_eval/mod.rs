@@ -14,8 +14,10 @@ mod member_access;
 mod unary;
 mod variables;
 
+pub(in crate::execution::runtime_core) use control::take_thrown;
 pub(crate) use helpers::is_pure_user_fn;
 
+use crate::execution::runtime_core::{err, interpreter_core::cast_value};
 use crate::parsing::ast::{Expr, ExprKind, Value};
 
 use super::core::Exec;
@@ -73,7 +75,25 @@ impl Exec {
             // Functions
             ExprKind::Fn(params, body, is_async) => self.eval_fn(params, body, *is_async),
 
-            _ => Ok(Value::Null),
+            ExprKind::Conditional(c, t, e) => {
+                let chosen = if self.eval_expr(c)?.truthy() { t } else { e };
+                self.eval_expr(chosen)
+            }
+            ExprKind::NonNull(inner) => match self.eval_expr(inner)? {
+                Value::Null => Err(err("non-null assertion failed")),
+                value => Ok(value),
+            },
+            ExprKind::OptGet(obj, key) => match self.eval_expr(obj)? {
+                Value::Null => Ok(Value::Null),
+                value => self.get_member(value, key),
+            },
+            ExprKind::Cast(inner, ty) => Ok(cast_value(self.eval_expr(inner)?, ty)),
+            ExprKind::Update(up, post, target) => self.eval_update(*up, *post, target),
+
+            // Null would be a wrong value.
+            _ => Err(err(
+                "this expression is not supported in a callback or on another thread",
+            )),
         }
     }
 }

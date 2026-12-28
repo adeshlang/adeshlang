@@ -7,7 +7,7 @@
 //! - Lifetime tracking to prevent use-after-free
 //! - No implicit cloning or reference counting
 
-use super::hir::{HirExpr, HirFunction, HirId, HirModule, HirStmt, HirType};
+use super::hir::{HirExpr, HirFunction, HirId, HirModule, HirPattern, HirStmt, HirType};
 use std::collections::{HashMap, HashSet};
 
 // ============================================
@@ -118,6 +118,25 @@ impl OwnershipContext {
         self.ownership.insert(name, OwnershipState::Owned);
     }
 
+    /// Go back to the state `before` a branch, for the branch that runs instead
+    /// of it. Returns the state at the end of the first one.
+    fn start_other_branch(
+        &mut self,
+        before: HashMap<String, OwnershipState>,
+    ) -> HashMap<String, OwnershipState> {
+        std::mem::replace(&mut self.ownership, before)
+    }
+
+    /// What one of two branches moved is gone after them.
+    fn join_branch(&mut self, other: HashMap<String, OwnershipState>) {
+        for (name, state) in other {
+            let is_moved = matches!(state, OwnershipState::Moved { .. });
+            if is_moved || !self.ownership.contains_key(&name) {
+                self.ownership.insert(name, state);
+            }
+        }
+    }
+
     /// Move a variable (transfers ownership)
     pub fn move_variable(&mut self, name: &str, move_id: HirId) -> Result<(), OwnershipError> {
         match self.ownership.get(name) {
@@ -143,6 +162,8 @@ impl OwnershipContext {
                     move_id,
                 })
             }
+            // The variant, which is made anew each time.
+            None if name == "None" => Ok(()),
             None => Err(OwnershipError::UnknownVariable {
                 variable: name.to_string(),
             }),
@@ -476,14 +497,17 @@ fn check_stmt_ownership(
         } => {
             check_expr_ownership(cond, ctx, errors, false);
 
+            let before = ctx.ownership.clone();
             ctx.enter_scope();
             check_stmt_ownership(then_branch, ctx, errors);
             ctx.exit_scope();
 
             if let Some(else_stmt) = else_branch {
+                let after_then = ctx.start_other_branch(before);
                 ctx.enter_scope();
                 check_stmt_ownership(else_stmt, ctx, errors);
                 ctx.exit_scope();
+                ctx.join_branch(after_then);
             }
         }
 
@@ -861,13 +885,16 @@ fn check_stmt_moves(stmt: &HirStmt, ctx: &mut OwnershipContext, errors: &mut Vec
             else_branch,
         } => {
             check_expr_moves(cond, ctx, errors);
+            let before = ctx.ownership.clone();
             ctx.enter_scope();
             check_stmt_moves(then_branch, ctx, errors);
             ctx.exit_scope();
             if let Some(else_stmt) = else_branch {
+                let after_then = ctx.start_other_branch(before);
                 ctx.enter_scope();
                 check_stmt_moves(else_stmt, ctx, errors);
                 ctx.exit_scope();
+                ctx.join_branch(after_then);
             }
         }
 
@@ -1080,12 +1107,45 @@ fn check_expr_moves(expr: &HirExpr, ctx: &mut OwnershipContext, errors: &mut Vec
 
         HirExpr::Match(expr, arms) => {
             check_expr_moves(expr, ctx, errors);
-            for (_, arm_expr) in arms {
+            for (pattern, arm_expr) in arms {
+                let mut names = Vec::new();
+                collect_pattern_names(pattern, &mut names);
+                // The names of an arm hide variables of the same name.
+                let hidden: Vec<_> = names
+                    .into_iter()
+                    .map(|name| {
+                        let outer = ctx.ownership.insert(name.clone(), OwnershipState::Owned);
+                        (name, outer)
+                    })
+                    .collect();
                 check_expr_moves(arm_expr, ctx, errors);
+                for (name, outer) in hidden.into_iter().rev() {
+                    match outer {
+                        Some(state) => ctx.ownership.insert(name, state),
+                        None => ctx.ownership.remove(&name),
+                    };
+                }
             }
         }
 
         _ => {}
+    }
+}
+
+/// The names that `pattern` gives to what it matches.
+fn collect_pattern_names(pattern: &HirPattern, names: &mut Vec<String>) {
+    match pattern {
+        HirPattern::Variable(name) => names.push(name.clone()),
+        HirPattern::Or(left, right) => {
+            collect_pattern_names(left, names);
+            collect_pattern_names(right, names);
+        }
+        HirPattern::EnumVariant(_, parts) => {
+            for part in parts {
+                collect_pattern_names(part, names);
+            }
+        }
+        HirPattern::Literal(_) | HirPattern::Wildcard => {}
     }
 }
 

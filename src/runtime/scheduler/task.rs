@@ -91,7 +91,10 @@ where
     let cancellation = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancellation.clone();
 
-    let join = std::thread::spawn(move || work(worker_cancel));
+    let join = std::thread::Builder::new()
+        .stack_size(adesh_runtime::stack::PROGRAM_STACK_SIZE)
+        .spawn(move || work(worker_cancel))
+        .expect("failed to spawn a task thread");
 
     TaskHandle {
         task_id,

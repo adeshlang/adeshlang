@@ -4,7 +4,7 @@
 //! and reference counting logic during HIR to LIR lowering.
 
 use super::super::{LirFunction, LirInst, LirModule};
-use super::core::{DropLoweringKind, LowerCtx};
+use super::core::{DropLoweringKind, LowerCtx, is_block_terminated};
 use super::statements::lower_stmt;
 use super::types::hir_type_to_lir_type;
 use crate::parsing::drop_insertion::DropPlan;
@@ -33,7 +33,8 @@ pub(super) fn record_var_kind(ctx: &mut LowerCtx, name: &str, hir_type: &HirType
     let lir_type = hir_type_to_lir_type(hir_type);
     ctx.var_types.insert(name.to_string(), lir_type);
     let kind = drop_kind_from_hir_type(hir_type);
-    if !matches!(kind, DropLoweringKind::Unknown) {
+    let is_kept = matches!(kind, DropLoweringKind::Owned) && ctx.kept_locals.contains(name);
+    if !matches!(kind, DropLoweringKind::Unknown) && !is_kept {
         ctx.drop_kinds.insert(name.to_string(), kind);
     }
 }
@@ -64,9 +65,13 @@ pub(super) fn emit_scope_defers(
     let _ = ctx.drop_scopes.pop();
     // LIFO: iterate in reverse (last registered executes first)
     with_suppressed_exception_checks(ctx, |ctx| {
-        for defer_block in defers.iter().rev() {
+        for (at, defer_block) in defers.iter().enumerate().rev() {
+            // A `throw` in it still runs those before it.
+            ctx.defer_scopes.push(defers[..at].to_vec());
             let defer_loc = format!("{loc}.defer");
-            lower_stmt(lir, func, ctx, defer_block, &defer_loc, drop_plan)?;
+            let result = lower_stmt(lir, func, ctx, defer_block, &defer_loc, drop_plan);
+            ctx.defer_scopes.pop();
+            result?;
         }
         Ok(())
     })
@@ -74,9 +79,6 @@ pub(super) fn emit_scope_defers(
 
 /// Emit ALL defers from ALL active scopes in LIFO order (innermost scope first,
 /// within each scope last-registered first). Used at `return` — all scopes unwind.
-/// Clones the defer blocks so they remain available for other code paths (e.g.
-/// the else branch of an if where one branch returns). Since return terminates
-/// the current block, the duplicated defers in dead code are never executed.
 pub(super) fn emit_all_defers(
     lir: &mut LirModule,
     func: &mut LirFunction,
@@ -84,24 +86,18 @@ pub(super) fn emit_all_defers(
     loc: &str,
     drop_plan: Option<&DropPlan>,
 ) -> Result<(), String> {
-    // Iterate from innermost scope to outermost, each scope's defers in LIFO
-    with_suppressed_exception_checks(ctx, |ctx| {
-        for scope_idx in (0..ctx.defer_scopes.len()).rev() {
-            let defers = ctx.defer_scopes[scope_idx].clone();
-            for defer_block in defers.iter().rev() {
-                let defer_loc = format!("{loc}.defer");
-                lower_stmt(lir, func, ctx, defer_block, &defer_loc, drop_plan)?;
-            }
-        }
-        Ok(())
-    })
+    emit_defers_until_depth(lir, func, ctx, 0, loc, drop_plan)
 }
 
 /// Emit defers from all scopes from the top down to `target_depth` (exclusive),
 /// in LIFO order. Used at `break`/`continue` — unwinds scopes up to the loop body.
-/// Clones the defer blocks instead of popping, so they remain available for the
-/// normal exit path (end of loop body). Since break/continue jumps away, the
-/// normal exit code is never reached — no double emission at runtime.
+/// The defer blocks stay registered for other code paths (e.g. the else branch
+/// of an if where one branch returns). Since `return` and `break` terminate the
+/// current block, the normal exit code is never reached — no double emission at
+/// runtime.
+///
+/// A defer is not registered while it runs: a `throw` in it leaves through those
+/// before it, and must not start it again.
 pub(super) fn emit_defers_until_depth(
     lir: &mut LirModule,
     func: &mut LirFunction,
@@ -110,16 +106,58 @@ pub(super) fn emit_defers_until_depth(
     loc: &str,
     drop_plan: Option<&DropPlan>,
 ) -> Result<(), String> {
-    with_suppressed_exception_checks(ctx, |ctx| {
-        for scope_idx in (target_depth..ctx.defer_scopes.len()).rev() {
-            let defers = ctx.defer_scopes[scope_idx].clone();
-            for defer_block in defers.iter().rev() {
+    let registered = ctx.defer_scopes.clone();
+    let result = with_suppressed_exception_checks(ctx, |ctx| {
+        for scope_idx in (target_depth..registered.len()).rev() {
+            for (at, defer_block) in registered[scope_idx].iter().enumerate().rev() {
+                for scope in ctx.defer_scopes.iter_mut().skip(scope_idx + 1) {
+                    scope.clear();
+                }
+                ctx.defer_scopes[scope_idx].truncate(at);
                 let defer_loc = format!("{loc}.defer");
                 lower_stmt(lir, func, ctx, defer_block, &defer_loc, drop_plan)?;
             }
         }
         Ok(())
-    })
+    });
+    ctx.defer_scopes = registered;
+    result
+}
+
+/// [`emit_defers_until_depth`] while an exception is pending. It is set aside,
+/// so that the defers can handle exceptions of their own.
+pub(super) fn emit_defers_of_exception(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    target_depth: usize,
+    loc: &str,
+    drop_plan: Option<&DropPlan>,
+) -> Result<(), String> {
+    let scopes = ctx.defer_scopes.iter().skip(target_depth);
+    if scopes.flatten().next().is_none() {
+        return Ok(());
+    }
+    let call = |func: &mut LirFunction, block, name: &str, args| {
+        let result = func.alloc_value();
+        func.push_to_block(block, LirInst::CallBuiltin(result, name.to_string(), args));
+        result
+    };
+    let pending = call(func, ctx.current_block, "__get_exception", vec![]);
+    call(func, ctx.current_block, "__clear_exception", vec![]);
+    emit_defers_until_depth(lir, func, ctx, target_depth, loc, drop_plan)?;
+    if is_block_terminated(func, ctx.current_block) {
+        return Ok(());
+    }
+    // An exception that a defer lets out replaces it.
+    let replaced = call(func, ctx.current_block, "__has_exception", vec![]);
+    let restore = func.create_block("defer_restore".to_string());
+    let done = func.create_block("defer_done".to_string());
+    func.push_to_block(ctx.current_block, LirInst::JumpIf(replaced, done, restore));
+    call(func, restore, "__throw", vec![pending]);
+    func.push_to_block(restore, LirInst::Jump(done));
+    ctx.current_block = done;
+    Ok(())
 }
 
 pub(super) fn emit_drops_for_location(
@@ -129,6 +167,24 @@ pub(super) fn emit_drops_for_location(
     loc: &str,
 ) {
     emit_drops_for_location_except(func, ctx, drop_plan, loc, None);
+}
+
+/// The drops of `loc` for one variable.
+pub(super) fn emit_drops_for_location_only(
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    drop_plan: Option<&DropPlan>,
+    loc: &str,
+    var: &str,
+) {
+    let is_planned = |plan: &DropPlan| {
+        plan.events
+            .iter()
+            .any(|e| e.location == loc && e.var == var)
+    };
+    if drop_plan.is_some_and(is_planned) {
+        emit_drop_for_var_path(func, ctx, var);
+    }
 }
 
 pub(super) fn emit_drops_for_location_except(
@@ -226,6 +282,13 @@ fn emit_drop_for_var_path(func: &mut LirFunction, ctx: &mut LowerCtx, var_path: 
                 LirInst::CallBuiltin(tmp, "aot_release_handle".to_string(), vec![val]),
             );
         }
+        DropLoweringKind::Caught => {
+            let tmp = func.alloc_value();
+            func.push_to_block(
+                ctx.current_block,
+                LirInst::CallBuiltin(tmp, "aot_release_instance".to_string(), vec![val]),
+            );
+        }
         DropLoweringKind::Unknown => {}
     }
 }
@@ -278,7 +341,7 @@ pub(super) fn emit_live_drops_until_depth(
                             LirInst::CallBuiltin(tmp, "borrow_release".to_string(), vec![val]),
                         );
                     }
-                    DropLoweringKind::Unknown => {}
+                    DropLoweringKind::Caught | DropLoweringKind::Unknown => {}
                 }
             }
         }

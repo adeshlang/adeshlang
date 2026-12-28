@@ -36,9 +36,13 @@ impl Parser {
             None
         };
         self.consume(TokenKind::Semicolon, "Expect ';' after return")?;
-        Ok(Stmt {
-            kind: StmtKind::Return(v),
-            span: self.previous_span(),
+        let span = self.previous_span();
+        Ok(match v {
+            Some(value) => Self::return_as(value, self.literal_return_type.as_deref(), span),
+            None => Stmt {
+                kind: StmtKind::Return(None),
+                span,
+            },
         })
     }
 
@@ -707,6 +711,18 @@ impl Parser {
             } => {
                 Self::transform_continue_for_post(try_block, post_expr);
                 Self::transform_continue_for_post(catch_block, post_expr);
+            }
+            StmtKind::ExprStmt(Expr {
+                kind: ExprKind::Match(_, arms),
+                ..
+            }) => {
+                for stmt in arms
+                    .iter_mut()
+                    .filter_map(|(_, arm)| arm.arm_block_mut())
+                    .flatten()
+                {
+                    Self::transform_continue_for_post(stmt, post_expr);
+                }
             }
             // Nested loop constructs manage their own `continue` statements
             StmtKind::While { .. } | StmtKind::ForIn { .. } => {}

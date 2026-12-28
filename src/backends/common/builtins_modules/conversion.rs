@@ -439,7 +439,9 @@ pub(crate) fn runtime_type(args: &[RuntimeValue]) -> RuntimeValue {
     if args.is_empty() {
         return RuntimeValue::String("undefined".to_string());
     }
-    let type_name = match &args[0] {
+    let type_name = match &*args[0].resolved() {
+        // An instance that was destroyed.
+        RuntimeValue::Instance(_) => "null",
         RuntimeValue::Int(n) => {
             if *n >= 0 {
                 if *n <= u8::MAX as i64 {
@@ -525,9 +527,8 @@ pub(crate) fn runtime_type(args: &[RuntimeValue]) -> RuntimeValue {
             if let Some(RuntimeValue::String(type_name)) = obj.get("__type__") {
                 return RuntimeValue::String(type_name.clone());
             }
-            // Check if this is a class instance with __class__
-            if let Some(RuntimeValue::String(class_name)) = obj.get("__class__") {
-                return RuntimeValue::String(class_name.clone());
+            if let Some((class_name, _)) = crate::backends::common::builtins::class_of(obj) {
+                return RuntimeValue::String(class_name);
             }
             "object"
         }
@@ -568,6 +569,7 @@ pub(crate) fn runtime_sizeof(args: &[RuntimeValue]) -> RuntimeValue {
 #[allow(dead_code)]
 pub(crate) fn sizeof_value(value: &RuntimeValue) -> usize {
     match value {
+        RuntimeValue::Instance(instance) => instance.convert(sizeof_value),
         RuntimeValue::Int(n) => {
             if *n >= 0 {
                 if *n <= u8::MAX as i64 {

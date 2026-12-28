@@ -162,6 +162,24 @@ impl PeWriter {
         // those RVAs instead of re-deriving its own layout.
         let has_layout_vas = merged_sections.iter().any(|s| s.virtual_address != 0);
 
+        // The format cannot describe more, and the sums below are 32-bit.
+        const MAX_IMAGE: u64 = 1 << 31;
+        let image_size = merged_sections.iter().try_fold(0u64, |total, sec| {
+            let size = align_to(
+                sec.size.max(sec.data.len() as u64),
+                section_alignment as u64,
+            );
+            let end = sec.virtual_address.saturating_sub(target.image_base);
+            let total = total.checked_add(size)?;
+            (end.checked_add(size)? < MAX_IMAGE && total < MAX_IMAGE).then_some(total)
+        });
+        if image_size.is_none() {
+            return Err(LinkError::new(
+                ErrorCode::InvalidSection,
+                "the sections of a PE image may not take more than 2 GiB",
+            ));
+        }
+
         struct OutSection {
             name: String,
             flags: u32,

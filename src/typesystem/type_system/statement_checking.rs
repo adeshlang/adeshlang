@@ -62,6 +62,13 @@ pub(super) fn stmt_has_return(stmt: &Stmt) -> bool {
             ..
         } => stmt_has_return(try_block) || stmt_has_return(catch_block),
         StmtKind::While { body, .. } | StmtKind::ForIn { body, .. } => stmt_has_return(body),
+        StmtKind::ExprStmt(Expr {
+            kind: ExprKind::Match(_, arms),
+            ..
+        }) => arms
+            .iter()
+            .filter_map(|(_, arm)| arm.arm_block())
+            .any(|body| body.iter().any(stmt_has_return)),
         _ => false,
     }
 }
@@ -150,13 +157,13 @@ pub(crate) fn expr_matches_expected_type(expr: &Expr, inferred: &Ty, expected: &
                     .zip(b.iter())
                     .all(|(x, y)| is_compatible(x, y, is_concrete_int, is_ptr))
             }
+            (Ty::Union(sources), target) => sources
+                .iter()
+                .all(|s| is_compatible(s, target, is_concrete_int, is_ptr)),
             (Ty::Nullable(a), Ty::Nullable(b)) => is_compatible(a, b, is_concrete_int, is_ptr),
             (Ty::Nullable(a), _b) if **a == Ty::Any => true,
             (Ty::Nullable(a), b) => is_compatible(a, b, is_concrete_int, is_ptr) && *b == Ty::Null,
             (a, Ty::Nullable(b)) => is_compatible(a, b, is_concrete_int, is_ptr) || *a == Ty::Null,
-            (Ty::Union(sources), target) => sources
-                .iter()
-                .all(|s| is_compatible(s, target, is_concrete_int, is_ptr)),
             (source, Ty::Union(targets)) => targets
                 .iter()
                 .any(|t| is_compatible(source, t, is_concrete_int, is_ptr)),
@@ -381,6 +388,60 @@ pub(crate) fn check_stmt_types_collecting(
     errors: &mut Vec<String>,
 ) {
     match &s.kind {
+        // A block of an arm is part of this function, unlike in a `match` that
+        // is an expression.
+        StmtKind::ExprStmt(Expr {
+            kind: ExprKind::Match(value, arms),
+            ..
+        }) => {
+            let value = match infer_expr_type(
+                value,
+                env,
+                fns,
+                fns_type_params,
+                fns_ret_types,
+                aliases,
+                generic_aliases,
+                type_params,
+            ) {
+                Ok(ty) => ty,
+                Err(err) => return record_stmt_error(errors, s, err),
+            };
+            for (pattern, arm) in arms {
+                let mut scope = FastMap::default();
+                super::expression_inference::bind_pattern_types(pattern, &value, &mut scope);
+                env.push(scope);
+                if let Some(body) = arm.arm_block() {
+                    for stmt in body.iter() {
+                        check_stmt_types_collecting(
+                            stmt,
+                            env,
+                            fns,
+                            fns_type_params,
+                            fns_ret_types,
+                            in_loop,
+                            expected_ret.clone(),
+                            aliases,
+                            generic_aliases,
+                            type_params,
+                            errors,
+                        );
+                    }
+                } else if let Err(err) = infer_expr_type(
+                    arm,
+                    env,
+                    fns,
+                    fns_type_params,
+                    fns_ret_types,
+                    aliases,
+                    generic_aliases,
+                    type_params,
+                ) {
+                    record_stmt_error(errors, s, err);
+                }
+                env.pop();
+            }
+        }
         StmtKind::ExprStmt(e) => {
             if let Err(err) = infer_expr_type(
                 e,
@@ -519,6 +580,11 @@ pub(crate) fn check_stmt_types_collecting(
                                     }
                                 }
                                 let err_msg = field_range_err.unwrap_or_else(|| {
+                                    if name == crate::parsing::ast::RETURNED_VALUE {
+                                        return format!(
+                                            "return type mismatch: expected {d}, found {inferred}"
+                                        );
+                                    }
                                     format!(
                                         "type mismatch for '{}': declared {}, found {}",
                                         name, d, inferred

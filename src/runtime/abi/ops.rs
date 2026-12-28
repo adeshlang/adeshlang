@@ -4,7 +4,8 @@
 //! comparison operations, ensuring consistent semantics across all backends.
 
 use super::RuntimeError;
-use crate::parsing::ast::Value;
+use super::int_arith::{checked_int_neg, checked_int_op};
+use crate::parsing::ast::{TokenKind, Value};
 
 /// Epsilon for floating point comparisons
 const EPSILON: f64 = 1e-12;
@@ -148,8 +149,11 @@ pub fn abi_add(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
         _ if involves_array(left) || involves_array(right) => {
             crate::runtime::simd::ops::array_add(left, right).map_err(RuntimeError::new)
         }
-        // Numeric addition
+        // Numeric addition, exact for typed integers
         _ => {
+            if let Some(result) = checked_int_op(TokenKind::Plus, left, right) {
+                return result.map_err(RuntimeError::new);
+            }
             let l = as_f64(left)?;
             let r = as_f64(right)?;
             Ok(Value::Number(l + r))
@@ -175,8 +179,11 @@ pub fn abi_sub(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
         _ if involves_array(left) || involves_array(right) => {
             crate::runtime::simd::ops::array_sub(left, right).map_err(RuntimeError::new)
         }
-        // Numeric subtraction
+        // Numeric subtraction, exact for typed integers
         _ => {
+            if let Some(result) = checked_int_op(TokenKind::Minus, left, right) {
+                return result.map_err(RuntimeError::new);
+            }
             let l = as_f64(left)?;
             let r = as_f64(right)?;
             Ok(Value::Number(l - r))
@@ -202,8 +209,11 @@ pub fn abi_mul(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
         _ if involves_array(left) || involves_array(right) => {
             crate::runtime::simd::ops::array_mul(left, right).map_err(RuntimeError::new)
         }
-        // Numeric multiplication
+        // Numeric multiplication, exact for typed integers
         _ => {
+            if let Some(result) = checked_int_op(TokenKind::Star, left, right) {
+                return result.map_err(RuntimeError::new);
+            }
             let l = as_f64(left)?;
             let r = as_f64(right)?;
             Ok(Value::Number(l * r))
@@ -301,14 +311,12 @@ pub fn abi_negate(value: &Value) -> Result<Value, RuntimeError> {
         }
     }
 
+    if let Some(result) = checked_int_neg(value) {
+        return result.map_err(RuntimeError::new);
+    }
     match value {
         Value::BigInt(bi) => Ok(Value::BigInt(-bi.clone())),
         Value::Number(n) => Ok(Value::Number(-n)),
-        Value::I8(n) => Ok(Value::I8(-n)),
-        Value::I16(n) => Ok(Value::I16(-n)),
-        Value::I32(n) => Ok(Value::I32(-n)),
-        Value::I64(n) => Ok(Value::I64(-n)),
-        Value::I128(n) => Ok(Value::I128(-n)),
         Value::F32(n) => Ok(Value::F32(-n)),
         Value::F64(n) => Ok(Value::F64(-n)),
         Value::U8(n) => negate_unsigned_as_signed(*n as u128),
@@ -325,6 +333,21 @@ pub fn abi_negate(value: &Value) -> Result<Value, RuntimeError> {
 // COMPARISON OPERATIONS
 // ============================================================================
 
+/// Order two texts by their characters. A value that is no text is empty.
+pub fn text_order(left: &Value, right: &Value) -> std::cmp::Ordering {
+    let mut buffers = [[0; 4]; 2];
+    let [first, second] = &mut buffers;
+    text_of(left, first).cmp(text_of(right, second))
+}
+
+fn text_of<'a>(value: &'a Value, buffer: &'a mut [u8; 4]) -> &'a str {
+    match value {
+        Value::Str(text) => text,
+        Value::Char(c) => c.encode_utf8(buffer),
+        _ => "",
+    }
+}
+
 /// Unified less-than comparison
 ///
 /// # Performance
@@ -333,6 +356,9 @@ pub fn abi_negate(value: &Value) -> Result<Value, RuntimeError> {
 #[inline(always)]
 pub fn abi_cmp_lt(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
     match (left, right) {
+        (Value::Str(_) | Value::Char(_), Value::Str(_) | Value::Char(_)) => {
+            Ok(Value::Bool(text_order(left, right).is_lt()))
+        }
         (Value::BigInt(_), _) | (_, Value::BigInt(_)) => {
             let l = as_bigint(left)?;
             let r = as_bigint(right)?;
@@ -354,6 +380,9 @@ pub fn abi_cmp_lt(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
 #[inline(always)]
 pub fn abi_cmp_le(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
     match (left, right) {
+        (Value::Str(_) | Value::Char(_), Value::Str(_) | Value::Char(_)) => {
+            Ok(Value::Bool(text_order(left, right).is_le()))
+        }
         (Value::BigInt(_), _) | (_, Value::BigInt(_)) => {
             let l = as_bigint(left)?;
             let r = as_bigint(right)?;
@@ -375,6 +404,9 @@ pub fn abi_cmp_le(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
 #[inline(always)]
 pub fn abi_cmp_gt(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
     match (left, right) {
+        (Value::Str(_) | Value::Char(_), Value::Str(_) | Value::Char(_)) => {
+            Ok(Value::Bool(text_order(left, right).is_gt()))
+        }
         (Value::BigInt(_), _) | (_, Value::BigInt(_)) => {
             let l = as_bigint(left)?;
             let r = as_bigint(right)?;
@@ -396,6 +428,9 @@ pub fn abi_cmp_gt(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
 #[inline(always)]
 pub fn abi_cmp_ge(left: &Value, right: &Value) -> Result<Value, RuntimeError> {
     match (left, right) {
+        (Value::Str(_) | Value::Char(_), Value::Str(_) | Value::Char(_)) => {
+            Ok(Value::Bool(text_order(left, right).is_ge()))
+        }
         (Value::BigInt(_), _) | (_, Value::BigInt(_)) => {
             let l = as_bigint(left)?;
             let r = as_bigint(right)?;
@@ -475,8 +510,8 @@ fn value_to_string(v: &Value) -> String {
         Value::U32(n) => n.to_string(),
         Value::U64(n) => n.to_string(),
         Value::U128(n) => n.to_string(),
-        Value::F32(n) => n.to_string(),
-        Value::F64(n) => n.to_string(),
+        Value::F32(n) => adesh_runtime::float_text(*n),
+        Value::F64(n) => adesh_runtime::float_text(*n),
         Value::LazyRange(..) => "range".to_string(),
         _ => format!("{:?}", v), // Fallback for complex types
     }

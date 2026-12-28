@@ -14,10 +14,11 @@
 
 use super::{MemAddr, encode_modrm_mem, imm32, memory_location};
 use crate::error::CodegenError;
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, PhysicalRegister,
 };
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 pub(super) const FP_PSEUDO_SLOTS: i32 = 3;
 pub(super) const FP_PSEUDO_BYTES: i32 = FP_PSEUDO_SLOTS * 8;
@@ -420,7 +421,8 @@ pub(super) fn verify_x87_stack_discipline(
     func: &MachineFunction,
     returns_fp: bool,
 ) -> Result<(), CodegenError> {
-    let mut label_to_block = HashMap::with_capacity(func.blocks.len());
+    let mut label_to_block =
+        HashMap::with_capacity_and_hasher(func.blocks.len(), Default::default());
     for (idx, block) in func.blocks.iter().enumerate() {
         label_to_block.insert(block.label.as_str(), idx);
     }
@@ -462,7 +464,7 @@ pub(super) fn verify_x87_stack_discipline(
 
     // Track reachable blocks and whether `xmm0` has been defined on every
     // incoming path into a `Return` (when `returns_fp` is true).
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     let mut entry_xmm0_def: Vec<Option<bool>> = vec![None; func.blocks.len()];
     entry_xmm0_def[0] = Some(false);
     let mut queue = VecDeque::new();

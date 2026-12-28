@@ -190,7 +190,8 @@ pub fn spawn_with(func: Value, opts: SpawnOpts) -> Result<Value, String> {
     let name_t = name.clone();
     let job = SendJob::new(func);
 
-    let mut builder = std::thread::Builder::new();
+    let mut builder =
+        std::thread::Builder::new().stack_size(adesh_runtime::stack::PROGRAM_STACK_SIZE);
     if let Some(ref n) = name {
         builder = builder.name(n.clone());
     }

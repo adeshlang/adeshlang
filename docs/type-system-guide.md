@@ -3096,7 +3096,7 @@ Files / modules to update:
 # Security & Safety
 
 * All typed operations validate bounds on assignment and cast, preventing silent truncation.
-* Overflow is an explicit error (panic-like). A wrapping mode may be added in future under explicit syntax/flag (e.g., `wrapping_add` intrinsic or compiler flag).
+* Overflow is an explicit error (panic-like). Use the `wrapping_add`/`_sub`/`_mul` and `saturating_add`/`_sub`/`_mul` methods where another result is wanted.
 
 ---
 

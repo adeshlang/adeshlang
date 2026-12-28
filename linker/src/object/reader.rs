@@ -5,6 +5,7 @@ use crate::error::{ErrorCode, LinkError, LinkResult};
 use crate::macho::reader::MachOReader;
 use crate::object::ObjectFile;
 use crate::pe::reader::PeReader;
+use crate::section::SectionKind;
 use crate::target::Target;
 use crate::wasm::sections::WasmReader;
 use std::fs;
@@ -31,6 +32,61 @@ impl ObjectReader {
 
     /// Read an object file from an in-memory byte slice.
     pub fn read_from_memory(
+        bytes: &[u8],
+        path: &Path,
+        default_target: &Target,
+        file_index: usize,
+    ) -> LinkResult<ObjectFile> {
+        let object = Self::read_format(bytes, path, default_target, file_index)?;
+        Self::check_layout(&object)?;
+        Ok(object)
+    }
+
+    /// Reject numbers that no real program has, so that the layout can add
+    /// sizes and addresses without overflow and the output stays small.
+    fn check_layout(object: &ObjectFile) -> LinkResult<()> {
+        const MAX_ALIGNMENT: u64 = 1 << 26;
+        // Zeros that the output holds after the data of a section.
+        const MAX_PADDING: u64 = 1 << 26;
+        const MAX_SIZE: u64 = 1 << 40;
+        let refuse = |what: String| {
+            let file = object.path.display();
+            Err(LinkError::new(
+                ErrorCode::InvalidObject,
+                format!("{what} in `{file}`"),
+            ))
+        };
+        for section in &object.sections {
+            let (name, align) = (&section.name, section.alignment);
+            // Zero means no requirement.
+            if align > MAX_ALIGNMENT || (align != 0 && !align.is_power_of_two()) {
+                return refuse(format!("section `{name}` has invalid alignment {align}"));
+            }
+            let is_zeros = matches!(section.kind, SectionKind::Bss | SectionKind::TBss);
+            let padding = section.size.saturating_sub(section.data.len() as u64);
+            if section.size > MAX_SIZE || (!is_zeros && padding > MAX_PADDING) {
+                let size = section.size;
+                return refuse(format!("section `{name}` has invalid size {size}"));
+            }
+        }
+        for symbol in &object.symbols {
+            let (name, value) = (&symbol.name, symbol.value);
+            if symbol.size > MAX_SIZE {
+                let size = symbol.size;
+                return refuse(format!("symbol `{name}` has invalid size {size}"));
+            }
+            if symbol.section_index.is_some() && value > MAX_SIZE {
+                return refuse(format!("symbol `{name}` has invalid offset {value}"));
+            }
+            let is_common = symbol.sym_type == crate::symbol::SymbolType::Common;
+            if is_common && value > MAX_ALIGNMENT {
+                return refuse(format!("symbol `{name}` has invalid alignment {value}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn read_format(
         bytes: &[u8],
         path: &Path,
         default_target: &Target,

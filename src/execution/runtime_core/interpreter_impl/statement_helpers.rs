@@ -15,7 +15,7 @@
 //! These functions are stateless helpers that operate on interpreter state through parameters.
 //! They are extracted to improve code organization while maintaining 100% behavioral parity.
 
-use crate::execution::runtime_core::interpreter::{Env, is_copy_value};
+use crate::execution::runtime_core::interpreter::{Binding, Env, is_copy_value};
 use crate::parsing::ast::{UserFn, Value};
 use crate::utils::memory::OwnershipTracker;
 use rustc_hash::FxHashMap as HashMap;
@@ -56,6 +56,7 @@ pub fn release_scope(envs: &mut Vec<Env>, free_envs: &mut Vec<usize>, idx: usize
     // Don't release the global scope
     if idx != global && idx < envs.len() {
         if envs[idx].is_captured {
+            keep_aliased_values(envs, idx);
             return;
         }
         // Clear the scope to release any held values immediately
@@ -137,6 +138,46 @@ pub fn define_at_const(
     }
 }
 
+/// The value of `name` in the scope `id` itself.
+#[inline]
+pub fn value_in<'a>(envs: &'a [Env], id: usize, name: &str) -> Option<&'a Value> {
+    let scope = &envs[id];
+    if let Some(value) = scope.values.get(name) {
+        return Some(value);
+    }
+    let target = scope.alias_of(name)?;
+    envs[target.env].values.get(&target.name)
+}
+
+/// The variable that `name` means in the scope `env`: the one it stands for,
+/// if it is a parameter that names an array or dictionary of the caller.
+pub fn binding_of(envs: &[Env], env: usize, name: &str) -> Option<Binding> {
+    let mut c = Some(env);
+    while let Some(id) = c {
+        if envs[id].values.contains_key(name) {
+            return Some(Binding {
+                env: id,
+                name: name.to_string(),
+            });
+        }
+        if let Some(target) = envs[id].alias_of(name) {
+            return Some(target.clone());
+        }
+        c = envs[id].enclosing;
+    }
+    None
+}
+
+/// Give a scope its own copy of what it names in its caller. A closure that
+/// captured the scope can run after the caller's variables are gone.
+pub fn keep_aliased_values(envs: &mut [Env], idx: usize) {
+    for (name, _) in envs[idx].aliases().to_vec() {
+        if let Some(value) = value_in(envs, idx, &name).cloned() {
+            envs[idx].insert_value(name, value);
+        }
+    }
+}
+
 /// Fast variable lookup up the scope chain (mutable version)
 ///
 /// Searches from the given environment up through enclosing scopes:
@@ -148,7 +189,7 @@ pub fn get_fast(envs: &mut Vec<Env>, env: usize, name: &str) -> Option<Value> {
     let mut depth = 0;
     const MAX_LOOKUP_DEPTH: usize = 100;
     while let Some(id) = c {
-        if let Some(vref) = envs[id].values.get(name) {
+        if let Some(vref) = value_in(envs, id, name) {
             return Some(vref.clone());
         }
         c = envs[id].enclosing;
@@ -180,7 +221,7 @@ pub fn get_checked(envs: &[Env], env: usize, name: &str) -> Result<Option<Value>
             }
         }
         if value.is_none() {
-            value = scope.values.get(name);
+            value = value_in(envs, id, name);
         }
         if value.is_some() && tracker_found {
             break;
@@ -203,7 +244,7 @@ pub fn get(envs: &[Env], env: usize, name: &str) -> Option<Value> {
     const MAX_LOOKUP_DEPTH: usize = 100;
 
     while let Some(id) = c {
-        if let Some(v) = envs[id].values.get(name) {
+        if let Some(v) = value_in(envs, id, name) {
             return Some(v.clone());
         }
         c = envs[id].enclosing;
@@ -252,7 +293,7 @@ pub fn get_with_env(envs: &[Env], env: usize, name: &str) -> Option<(usize, Valu
     const MAX_LOOKUP_DEPTH: usize = 100;
 
     while let Some(id) = c {
-        if let Some(v) = envs[id].values.get(name) {
+        if let Some(v) = value_in(envs, id, name) {
             return Some((id, v.clone()));
         }
         c = envs[id].enclosing;
@@ -297,6 +338,11 @@ pub fn capture_env_values(envs: &[Env], env: usize) -> HashMap<String, Value> {
     for id in chain.iter().rev() {
         for (k, v) in &envs[*id].values {
             out.insert(k.clone(), clone_value_for_capture(v));
+        }
+        for (k, _) in envs[*id].aliases() {
+            if let Some(v) = value_in(envs, *id, k) {
+                out.insert(k.clone(), clone_value_for_capture(v));
+            }
         }
     }
     out

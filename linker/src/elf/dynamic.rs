@@ -6,7 +6,8 @@
 //! `.rela.dyn` / `.rela.plt` and the matching `DT_*` entries.
 
 use crate::elf::header::gnu_hash;
-use std::collections::HashMap;
+use crate::names::HashMap;
+use std::collections::HashSet;
 
 /// A dynamic relocation to be emitted into `.rela.dyn` / `.rela.plt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +107,56 @@ pub struct ElfLinkInfo {
     pub needed_libs: Vec<String>,
     /// `DT_SONAME` for shared libraries.
     pub soname: Option<String>,
+    /// The defined symbols that other images can see. `None` for all global
+    /// ones.
+    pub exports: Option<HashSet<String>>,
+}
+
+/// Functions and data of the C library that a program may replace. The library
+/// must then use the definition of the program too.
+const REPLACES_LIBC: &[&str] = &[
+    "aligned_alloc",
+    "calloc",
+    "environ",
+    "free",
+    "malloc",
+    "malloc_usable_size",
+    "memalign",
+    "posix_memalign",
+    "pvalloc",
+    "realloc",
+    "valloc",
+];
+
+/// Libraries that refer to no symbol of a program but [`REPLACES_LIBC`].
+const SYSTEM_LIBRARIES: &[&str] = &["c", "dl", "gcc_s", "m", "pthread", "rt", "util"];
+
+/// What an executable exports: what it was asked to, and what its libraries and
+/// dynamic relocations refer to by name. `None` if that is not known.
+///
+/// The dynamic loader looks up every import of every library in the executable
+/// first, so exporting all symbols slows down each start.
+pub fn executable_exports(
+    requested: &[String],
+    libraries: &[String],
+    relocs: &[ElfDynamicReloc],
+) -> Option<HashSet<String>> {
+    let is_system = |library: &String| {
+        let name = library.split(".so").next().unwrap_or(library);
+        let name = if library.contains(".so") {
+            name.strip_prefix("lib").unwrap_or(name)
+        } else {
+            name
+        };
+        SYSTEM_LIBRARIES.contains(&name)
+    };
+    if !libraries.iter().all(is_system) {
+        return None;
+    }
+    let mut exports: HashSet<String> = requested.iter().cloned().collect();
+    exports.extend(REPLACES_LIBC.iter().map(|name| name.to_string()));
+    exports.extend(relocs.iter().filter_map(|reloc| reloc.symbol.clone()));
+    Some(exports)
 }
 
 impl ElfLinkInfo {
@@ -138,12 +189,8 @@ impl ElfLinkInfo {
 /// never hashed.
 pub fn build_gnu_hash(names: &[&str], first_hashed: u32) -> GnuHashTable {
     let n = names.len();
-    // Bucket count: a small power of two, proportional to symbol count.
-    let mut nbuckets: u32 = 1;
-    while nbuckets < 8 && (nbuckets as usize) < n / 4 {
-        nbuckets *= 2;
-    }
-    let nbuckets = nbuckets.max(1);
+    // Two to four symbols in each bucket: a lookup compares few of them.
+    let nbuckets = (n / 4).next_power_of_two() as u32;
 
     // Stable order: bucket ascending, then original index — symbols of one
     // bucket must be contiguous for the contiguous chain walk.
@@ -167,22 +214,24 @@ pub fn build_gnu_hash(names: &[&str], first_hashed: u32) -> GnuHashTable {
         chains[chain_pos] = (h & !1) | is_last as u32;
     }
 
-    // Bloom filter: 64-bit words; bits `hash % 64` and `(hash >> shift) % 64`
-    // of words `(hash / 64) % bloom_size` (and shifted variant).
-    const BLOOM_SHIFT: u32 = 6; // 6 is conventional for GNU hash
-    let bloom_size: u32 = nbuckets.div_ceil(64);
-    let mut bloom = vec![0u64; bloom_size as usize];
+    // Bloom filter of 64-bit words: a name sets the bits `hash % 64` and
+    // `(hash >> shift) % 64` of the one word `(hash / 64) % bloom_size`. The
+    // loader needs a power of two, and at least 8 bits for each name keep most
+    // names that are not here from being searched for.
+    let bloom_size = n.div_ceil(8).next_power_of_two();
+    // The second bit must not follow from the word and the first one.
+    let bloom_shift = 6 + bloom_size.trailing_zeros();
+    let mut bloom = vec![0u64; bloom_size];
     for &name_idx in &order {
         let h = gnu_hash(names[name_idx].as_bytes());
-        bloom[(h / 64) as usize % bloom_size as usize] |= 1u64 << (h % 64);
-        bloom[((h >> BLOOM_SHIFT) / 64) as usize % bloom_size as usize] |=
-            1u64 << ((h >> BLOOM_SHIFT) % 64);
+        bloom[(h / 64) as usize % bloom_size] |=
+            1u64 << (h % 64) | 1u64 << ((h >> bloom_shift) % 64);
     }
 
     GnuHashTable {
         nbuckets,
         bloom,
-        bloom_shift: BLOOM_SHIFT,
+        bloom_shift,
         buckets,
         chains,
         order,
@@ -270,11 +319,9 @@ mod tests {
             return None;
         }
         let bloom_ok = {
-            let w = table.bloom[(h / 64) as usize % table.bloom.len()];
-            (w >> (h % 64)) & 1 == 1 && {
-                let w2 = table.bloom[((h >> table.bloom_shift) / 64) as usize % table.bloom.len()];
-                (w2 >> ((h >> table.bloom_shift) % 64)) & 1 == 1
-            }
+            // The loader tests both bits in one word.
+            let w = table.bloom[(h / 64) as usize & (table.bloom.len() - 1)];
+            (w >> (h % 64)) & (w >> ((h >> table.bloom_shift) % 64)) & 1 == 1
         };
         if !bloom_ok {
             return None;
@@ -319,6 +366,56 @@ mod tests {
             gnu_lookup(&table, &names, &[], FIRST_HASHED, "absent_symbol"),
             None
         );
+    }
+
+    /// As the loader does it: the filter first, then one bucket.
+    #[test]
+    fn a_large_gnu_hash_table_answers_with_few_comparisons() {
+        let names: Vec<String> = (0..5000).map(|i| format!("symbol_{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let table = build_gnu_hash(&names, 1);
+        assert!(table.bloom.len().is_power_of_two());
+        let may_have = |name: &str| {
+            let h = gnu_hash(name.as_bytes());
+            let word = table.bloom[(h / 64) as usize & (table.bloom.len() - 1)];
+            word >> (h % 64) & word >> ((h >> table.bloom_shift) % 64) & 1 == 1
+        };
+        let mut compared = 0;
+        for name in &names {
+            assert!(may_have(name), "the filter hides `{name}`");
+            assert_eq!(gnu_lookup(&table, &names, &[], 1, name), Some(*name));
+            let bucket = gnu_hash(name.as_bytes()) % table.nbuckets;
+            let start = table.buckets[bucket as usize] as usize - 1;
+            compared += table.chains[start..]
+                .iter()
+                .position(|h| h & 1 == 1)
+                .unwrap()
+                + 1;
+        }
+        assert!(compared < 10 * names.len(), "{compared} comparisons");
+        let wrong = (0..5000)
+            .filter(|i| may_have(&format!("absent_{i}")))
+            .count();
+        assert!(wrong < 1000, "the filter lets {wrong} of 5000 through");
+    }
+
+    #[test]
+    fn executables_export_only_what_others_refer_to() {
+        let strings = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let relocs = [ElfDynamicReloc {
+            offset: 0,
+            kind: ElfDynamicRelocKind::Tpoff64,
+            symbol: Some("thread_local".into()),
+            addend: 0,
+        }];
+        let system = strings(&["m", "libpthread.so.0"]);
+        let exports = executable_exports(&strings(&["wanted"]), &system, &relocs).unwrap();
+        for name in ["wanted", "thread_local", "malloc"] {
+            assert!(exports.contains(name), "{name}");
+        }
+        assert!(!exports.contains("main"));
+        // Another library may call back into the program.
+        assert!(executable_exports(&[], &strings(&["plugin"]), &relocs).is_none());
     }
 
     #[test]

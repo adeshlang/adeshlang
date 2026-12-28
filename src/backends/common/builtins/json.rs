@@ -39,6 +39,7 @@ pub(crate) fn runtime_to_serde_json(v: &RuntimeValue) -> serde_json::Value {
     use serde_json::Value as JV;
     match v {
         RuntimeValue::Null => JV::Null,
+        RuntimeValue::Instance(instance) => instance.convert(runtime_to_serde_json),
         RuntimeValue::Bool(b) => JV::Bool(*b),
         RuntimeValue::Int(n) => JV::Number((*n).into()),
         RuntimeValue::Float(n) => serde_json::Number::from_f64(*n)

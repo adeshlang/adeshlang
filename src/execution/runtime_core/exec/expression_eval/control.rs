@@ -5,9 +5,27 @@ use crate::parsing::ast::{Expr, Pattern, Value};
 
 use super::super::core::Exec;
 
+thread_local! {
+    /// The value of the last `throw` and its text, until a `catch` binds it. A
+    /// call can use an evaluator of its own, so this is not part of one.
+    static THROWN: std::cell::RefCell<Option<(String, Value)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The thrown value whose text is `message`. Any other error that was thrown
+/// before has been handled elsewhere and is forgotten.
+pub(in crate::execution::runtime_core) fn take_thrown(message: &str) -> Option<Value> {
+    THROWN
+        .with(|thrown| thrown.borrow_mut().take())
+        .filter(|(text, _)| text == message)
+        .map(|(_, value)| value)
+}
+
 impl Exec {
     pub(super) fn eval_throw(&mut self, v: &Expr) -> Result<Value, String> {
-        let msg = fmt(&self.eval_expr(v)?);
+        let thrown = self.eval_expr(v)?;
+        let msg = fmt(&thrown);
+        THROWN.with(|last| *last.borrow_mut() = Some((msg.clone(), thrown)));
         Err(msg)
     }
 

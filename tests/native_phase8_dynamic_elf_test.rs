@@ -905,6 +905,11 @@ fn test_shared_lib_dlopen_dlsym_and_call_executes() {
         names.iter().any(|n| n == "dlsym"),
         "driver .dynsym must import dlsym, got {names:?}"
     );
+    // The loader searches the driver first for every import of every library.
+    assert!(
+        !names.iter().any(|n| n == "main" || n == "_start"),
+        "the driver must not export its own symbols, got {names:?}"
+    );
 
     // 3. EXECUTE: driver <so-path> -> exit code add42(5) == 47.
     let so_arg = {

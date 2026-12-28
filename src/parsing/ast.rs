@@ -258,9 +258,10 @@ impl DynamicArray {
                     _ => v,
                 },
                 "f32" => match v {
-                    Value::Number(n) => Value::F32(n as f32),
-                    Value::F64(n) => Value::F32(n as f32),
-                    Value::F32(x) => Value::F32(x),
+                    // The name says that the elements fit in 32 bits. They
+                    // stay 64-bit floats, so that arithmetic on them does not
+                    // lose precision.
+                    Value::Number(n) => Value::F64(n),
                     _ => v,
                 },
                 "f64" => match v {
@@ -505,8 +506,17 @@ impl DynamicArray {
 
     /// Push a value to the array
     pub fn push(&mut self, value: Value) {
-        self.data.push(value);
+        self.data.push(self.element(value));
         self.tracked_capacity = self.data.capacity();
+    }
+
+    /// `value` as this array holds it: an array of floats holds no integers.
+    pub fn element(&self, value: Value) -> Value {
+        match (self.concrete_type.trim_matches(['[', ']']), value) {
+            ("f64" | "f32" | "float", Value::Number(n)) => Value::F64(n),
+            ("f64" | "f32" | "float", Value::I64(n)) => Value::F64(n as f64),
+            (_, value) => value,
+        }
     }
 
     /// Pop a value from the array
@@ -582,6 +592,8 @@ pub enum ExprKind {
     OptCall(Box<Expr>, Vec<Expr>, Vec<String>),
     Try(Box<Expr>),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// `x++`: whether it adds (or else subtracts) one, and whether the
+    /// operator follows its operand.
     Update(bool, bool, Box<Expr>),
     Match(Box<Expr>, Vec<(Pattern, Expr)>),
     /// Format expression: expr with format specifier string (e.g., `${x:>10}`, `${n:hex}`)
@@ -776,6 +788,10 @@ pub struct DecoratorPipeline {
     /// Hash for caching compiled versions
     pub pipeline_hash: u64,
 }
+
+/// The variable that a function literal with a return type puts the value of a
+/// `return` in, see `Parser::return_as`.
+pub const RETURNED_VALUE: &str = "__result";
 
 #[derive(Clone, Debug)]
 pub struct Function {
@@ -1120,8 +1136,8 @@ impl Value {
             I64(n) => write!(f, "{}", n),
             I128(n) => write!(f, "{}", n),
             // Fixed-width float types - no suffix when printing
-            F32(n) => write!(f, "{}", n),
-            F64(n) => write!(f, "{}", n),
+            F32(n) => write!(f, "{}", adesh_runtime::ShownFloat(*n)),
+            F64(n) => write!(f, "{}", adesh_runtime::ShownFloat(*n)),
             Array(a) => {
                 write!(f, "[")?;
                 for (i, v) in a.iter().enumerate() {
@@ -1179,8 +1195,9 @@ impl Value {
                     write!(f, "<Collection Instance>")
                 } else {
                     write!(f, "{{")?;
+                    let fields = adesh_runtime::fields::in_print_order(map);
                     let mut first = true;
-                    for (k, v) in map.iter() {
+                    for (k, v) in fields {
                         if !first {
                             write!(f, ", ")?;
                         }
@@ -1206,15 +1223,18 @@ impl Value {
             BoundNative(name, _v) => write!(f, "<bound native {}>", name),
             UserFunction(_) => write!(f, "<fn>"),
             Class(c) => write!(f, "<class {}>", c.name),
-            Instance(i) => write!(f, "<{} instance>", i.class_name),
+            Instance(i) => match crate::execution::runtime_core::format::error_message(i) {
+                Some(message) => f.write_str(&message),
+                None => write!(f, "<{} instance>", i.class_name),
+            },
             BoundMethod(_, i) => write!(f, "<bound method on {}>", i.class_name),
             Super(_, _) => write!(f, "<super>"),
             Struct(s) => write!(f, "<struct {}>", s.name),
             Enum(e) => write!(f, "<enum {}>", e.name),
             Interface(i) => write!(f, "<interface {}>", i.name),
             Ref(v, _) => v.fmt_depth_impl(f, max_depth, current_depth),
-            EnumCtor(e, v) => write!(f, "<enum ctor {}::{}>", e.name, v),
-            Error(le) => write!(f, "<error {}>", le.message),
+            EnumCtor(e, v) => write!(f, "{{tag: \"{}\", __enum: \"{}\"}}", v, e.name),
+            Error(le) => f.write_str(&le.message),
             Promise(id) => write!(f, "<promise {}>", id),
             Share(sr) => {
                 let strong = sr.strong_count();
@@ -1241,7 +1261,8 @@ impl Value {
         match self {
             Value::Bool(b) => *b,
             Value::Null => false,
-            Value::Number(n) => *n != 0.0,
+            // As in JavaScript, NaN is false.
+            Value::Number(n) => *n != 0.0 && !n.is_nan(),
             Value::BigInt(bi) => *bi != BigInt::from(0),
             Value::Char(_c) => true,
             Value::Str(s) => !s.is_empty(),
@@ -1262,8 +1283,8 @@ impl Value {
             Value::I64(n) => *n != 0,
             Value::I128(n) => *n != 0,
             // Fixed-width float types
-            Value::F32(n) => *n != 0.0,
-            Value::F64(n) => *n != 0.0,
+            Value::F32(n) => *n != 0.0 && !n.is_nan(),
+            Value::F64(n) => *n != 0.0 && !n.is_nan(),
             _ => true,
         }
     }
@@ -1837,6 +1858,13 @@ impl UserInstance {
                         self.lifetime.initialize_field(name);
                         return Ok(());
                     }
+                    // Reads would still find the old value in the buffer.
+                    if Self::read_packed(&buf, fi).is_some() {
+                        return Err(format!(
+                            "field '{name}' expected {}, found another type",
+                            fi.type_name
+                        ));
+                    }
                 }
             }
         }
@@ -2262,4 +2290,73 @@ pub enum TokenKind {
     Test,       // test keyword for test functions
     Ignore,     // ignore attribute for tests
     ExpectFail, // expect_fail attribute for tests
+}
+
+impl Expr {
+    /// The statements of a `match` arm that is a block. The parser makes such
+    /// an arm a function that is called at once, so that `return` gives the
+    /// arm its value. In a `match` that is a statement the block is an
+    /// ordinary one instead: `return` leaves the function around it.
+    pub fn arm_block(&self) -> Option<&Arc<Vec<Stmt>>> {
+        let ExprKind::Call(callee, args, _) = &self.kind else {
+            return None;
+        };
+        match &callee.kind {
+            ExprKind::Fn(params, body, false) if params.is_empty() && args.is_empty() => Some(body),
+            _ => None,
+        }
+    }
+
+    /// Like [`Expr::arm_block`].
+    pub fn arm_block_mut(&mut self) -> Option<&mut Vec<Stmt>> {
+        self.arm_block()?;
+        let ExprKind::Call(callee, ..) = &mut self.kind else {
+            return None;
+        };
+        match &mut callee.kind {
+            ExprKind::Fn(_, body, _) => Some(Arc::make_mut(body)),
+            _ => None,
+        }
+    }
+}
+
+impl Stmt {
+    /// Whether this statement may leave the block around it by `return`, or by
+    /// a `break`, `continue` or `jump` of a loop outside of the statement.
+    pub fn leaves_block(&self) -> bool {
+        self.leaves(false)
+    }
+
+    fn leaves(&self, in_loop: bool) -> bool {
+        match &self.kind {
+            StmtKind::Return(_) => true,
+            StmtKind::Break | StmtKind::Continue | StmtKind::Jump(_) => !in_loop,
+            StmtKind::Block(stmts) => stmts.iter().any(|stmt| stmt.leaves(in_loop)),
+            StmtKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                then_branch.leaves(in_loop)
+                    || else_branch.as_ref().is_some_and(|e| e.leaves(in_loop))
+            }
+            StmtKind::While { body, .. } | StmtKind::ForIn { body, .. } => body.leaves(true),
+            StmtKind::TryCatch {
+                try_block,
+                catch_block,
+                ..
+            } => try_block.leaves(in_loop) || catch_block.leaves(in_loop),
+            StmtKind::Region { body, .. } | StmtKind::UnsafeBlock(body) | StmtKind::Defer(body) => {
+                body.leaves(in_loop)
+            }
+            StmtKind::ExprStmt(Expr {
+                kind: ExprKind::Match(_, arms),
+                ..
+            }) => arms
+                .iter()
+                .filter_map(|(_, arm)| arm.arm_block())
+                .any(|body| body.iter().any(|stmt| stmt.leaves(in_loop))),
+            _ => false,
+        }
+    }
 }

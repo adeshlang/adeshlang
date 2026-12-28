@@ -149,6 +149,9 @@ impl Exec {
                 _ => Err(err("+ type error")),
             },
             TokenKind::Minus => {
+                if let Some(result) = crate::runtime::abi::int_arith::checked_int_neg(&rv) {
+                    return result.map_err(err);
+                }
                 // Optimization: Use NanValue path for dynamic primitive negation
                 if can_use_nanvalue_unary(&rv) {
                     let rnan = value_to_nanvalue(&rv).map_err(|e| e.message)?;

@@ -9,6 +9,24 @@ pub struct BinaryReader<'a> {
     offset: usize,
 }
 
+/// The `size` bytes at `start` that a header describes as `what`, or an error
+/// if they are not all in the file.
+pub(crate) fn part<'a>(bytes: &'a [u8], start: u64, size: u64, what: &str) -> LinkResult<&'a [u8]> {
+    let range = usize::try_from(start).ok().and_then(|start| {
+        let end = start.checked_add(usize::try_from(size).ok()?)?;
+        bytes.get(start..end)
+    });
+    range.ok_or_else(|| {
+        LinkError::new(
+            ErrorCode::InvalidObject,
+            format!(
+                "{what} ({size} bytes at offset {start}) exceeds the file of {} bytes",
+                bytes.len()
+            ),
+        )
+    })
+}
+
 impl<'a> BinaryReader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
         Self { data, offset: 0 }

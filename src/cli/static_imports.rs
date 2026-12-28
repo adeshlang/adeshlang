@@ -330,6 +330,40 @@ impl Linker {
             .ok_or_else(|| format!("module does not export '{name}'"))
     }
 
+    /// Whether the type `name` of module `id` is linked under its own name, which
+    /// the program can print. Nothing else in the program may have that name.
+    fn keeps_name(&self, id: usize, name: &str, declaration: &Stmt) -> bool {
+        let is_type = matches!(
+            declaration.kind,
+            StmtKind::Class(..) | StmtKind::ExportDefaultClass(_) | StmtKind::Enum(..)
+        );
+        let means_another = |(module, other): (usize, &Module)| {
+            (module != id && other.declarations.contains_key(name))
+                || match other.imports.get(name) {
+                    Some(Binding::Symbol(target, symbol)) => {
+                        (*target, symbol.as_str()) != (id, name)
+                    }
+                    Some(Binding::Namespace(_)) => true,
+                    None => false,
+                }
+        };
+        is_type
+            && !crate::parsing::user_functions::is_built_in(name)
+            && crate::parsing::error_classes::find(name).is_none()
+            && !matches!(name, "Option" | "Result")
+            && !self.modules.iter().enumerate().any(means_another)
+    }
+
+    /// Fails if a variable has the name that an imported type is linked with.
+    fn is_visible(linked: &Expr, scopes: &[HashSet<String>]) -> Result<(), String> {
+        match &linked.kind {
+            ExprKind::Variable(name) if shadowed(name, scopes) => Err(format!(
+                "the variable '{name}' hides the imported type of that name; rename the variable"
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn symbol(
         &mut self,
         id: usize,
@@ -363,7 +397,11 @@ impl Linker {
             }
             return Ok(init);
         }
-        let linked_name = format!("__module_{id}_{name}");
+        let linked_name = if self.keeps_name(id, name, &stmt) {
+            name.to_string()
+        } else {
+            format!("__module_{id}_{name}")
+        };
         if self.emitted.insert(key) {
             match &mut stmt.kind {
                 StmtKind::Function(f, _) | StmtKind::ExportDefaultFunction(f) => {
@@ -631,6 +669,35 @@ impl Linker {
         Ok(())
     }
 
+    /// Give the enums that `pattern` names the names that they are linked with.
+    fn pattern(
+        &mut self,
+        id: usize,
+        pattern: &mut Pattern,
+        scopes: &[HashSet<String>],
+    ) -> Result<(), String> {
+        match pattern {
+            Pattern::EnumVariant(name, parts) => {
+                if let Some((owner, variant)) = name.rsplit_once('.')
+                    && !shadowed(owner, scopes)
+                    && let Some(linked) = self.resolve(id, owner, &Default::default())?
+                    && let ExprKind::Variable(linked) = linked.kind
+                {
+                    *name = format!("{linked}.{variant}");
+                }
+                for part in parts {
+                    self.pattern(id, part, scopes)?;
+                }
+            }
+            Pattern::Or(a, b) => {
+                self.pattern(id, a, scopes)?;
+                self.pattern(id, b, scopes)?;
+            }
+            Pattern::Variable(_) | Pattern::Literal(_) | Pattern::Wildcard => {}
+        }
+        Ok(())
+    }
+
     fn expr(
         &mut self,
         id: usize,
@@ -646,7 +713,7 @@ impl Linker {
                     {
                         let symbol = self.export(target_id, field)?;
                         *e = self.symbol(target_id, &symbol, &e.span)?;
-                        return Ok(());
+                        return Self::is_visible(e, scopes);
                     }
                 }
             }
@@ -667,6 +734,7 @@ impl Linker {
             ExprKind::Variable(name) => {
                 if !shadowed(name, scopes) {
                     if let Some(replacement) = self.resolve(id, name, &e.span)? {
+                        Self::is_visible(&replacement, scopes)?;
                         *e = replacement;
                     }
                 }
@@ -751,6 +819,7 @@ impl Linker {
             ExprKind::Match(target, arms) => {
                 self.expr(id, target, scopes)?;
                 for (pattern, value) in arms {
+                    self.pattern(id, pattern, scopes)?;
                     let mut names = HashSet::new();
                     pattern_names(pattern, &mut names);
                     scopes.push(names);

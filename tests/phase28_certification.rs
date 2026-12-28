@@ -51,6 +51,7 @@ fn typed_residual_field_drops_use_struct_layout() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
     let plan = DropPlanner::new().with_struct_layouts(layouts).plan(&f);
     assert!(
@@ -82,13 +83,13 @@ fn shared_cycle_detect_and_break_allows_collection() {
     // A.other = B, B.other = A (strong cycle via nested Shared handle ints).
     let mut b_obj = std::collections::BTreeMap::new();
     b_obj.insert("other".into(), RuntimeValue::U64(a));
-    let b_payload = aot_store_value(RuntimeValue::Object(b_obj));
+    let b_payload = aot_store_value(RuntimeValue::Object(b_obj.into()));
     assert_eq!(adesh_rt_arc_set(b, b_payload), 0);
     aot_free_handle(b_payload);
 
     let mut a_obj = std::collections::BTreeMap::new();
     a_obj.insert("other".into(), RuntimeValue::U64(b));
-    let a_payload = aot_store_value(RuntimeValue::Object(a_obj));
+    let a_payload = aot_store_value(RuntimeValue::Object(a_obj.into()));
     assert_eq!(adesh_rt_arc_set(a, a_payload), 0);
     aot_free_handle(a_payload);
 
@@ -122,16 +123,19 @@ fn process_capability_rejects_id_only_forgery() {
         #[cfg(not(windows))]
         "sh".into(),
     ));
-    let args = aot_store_value(RuntimeValue::Array(vec![
-        #[cfg(windows)]
-        RuntimeValue::String("/C".into()),
-        #[cfg(windows)]
-        RuntimeValue::String("exit 0".into()),
-        #[cfg(not(windows))]
-        RuntimeValue::String("-c".into()),
-        #[cfg(not(windows))]
-        RuntimeValue::String("exit 0".into()),
-    ]));
+    let args = aot_store_value(RuntimeValue::Array(
+        vec![
+            #[cfg(windows)]
+            RuntimeValue::String("/C".into()),
+            #[cfg(windows)]
+            RuntimeValue::String("exit 0".into()),
+            #[cfg(not(windows))]
+            RuntimeValue::String("-c".into()),
+            #[cfg(not(windows))]
+            RuntimeValue::String("exit 0".into()),
+        ]
+        .into(),
+    ));
     let cwd = aot_store_value(RuntimeValue::String(String::new()));
     let spawned = adesh_runtime::sys_io::processSpawn(path, args, cwd, 0, 0);
     assert_ne!(spawned, 0);

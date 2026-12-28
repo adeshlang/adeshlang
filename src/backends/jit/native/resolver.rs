@@ -4,6 +4,7 @@
 //! to their physical host memory addresses.
 
 use crate::backends::common::builtins::RuntimeValue;
+use adesh_runtime::native_abi::assertions;
 use rustc_hash::FxHashMap;
 use std::sync::OnceLock;
 
@@ -246,6 +247,10 @@ impl StandardHostSymbolResolver {
         );
         symbols.insert("aot_unbox".to_string(), jit_aot_unbox as *const u8);
         symbols.insert(
+            "aot_float_mod_bits".to_string(),
+            adesh_runtime::native_abi::aot_float_mod_bits as *const u8,
+        );
+        symbols.insert(
             "aot_unbox_int".to_string(),
             crate::backends::aot::runtime_bridge::aot_unbox_int as *const u8,
         );
@@ -276,9 +281,16 @@ impl StandardHostSymbolResolver {
             aot_make_range,
             aot_get_index,
             aot_get_index_i64_unboxed,
+            aot_get_index_f64_bits,
+            aot_get_index_int,
+            aot_pointer_load,
+            aot_pointer_store,
+            aot_get_index_f32_bits,
+            aot_unbox_f32_bits,
             aot_set_index,
             aot_set_index_i64,
             aot_len,
+            aot_length,
             aot_capacity,
             aot_metadata_size,
             aot_first,
@@ -296,8 +308,10 @@ impl StandardHostSymbolResolver {
             aot_array_filter,
             aot_array_map,
             aot_array_reduce,
+            aot_array_query,
             aot_promise_from_executor,
             aot_call_indirect,
+            aot_closure_of,
             aot_register_closure,
             aot_contains,
             aot_has_exception,
@@ -305,6 +319,7 @@ impl StandardHostSymbolResolver {
             aot_clear_exception,
             aot_throw_exception,
             aot_value_eq,
+            aot_value_compare,
             aot_value_strict_eq,
             aot_spread,
             aot_print_i8,
@@ -334,8 +349,24 @@ impl StandardHostSymbolResolver {
         // function in a separate runtime crate), because all boxing helpers
         // above allocate handles in this bridge's table.
         symbols.insert(
+            "aot_struct_copy".to_string(),
+            crate::backends::aot::runtime_bridge::aot_struct_copy as *const u8,
+        );
+        symbols.insert(
             "aot_release_handle".to_string(),
             crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
+        );
+        symbols.insert(
+            "aot_copy_of_field".to_string(),
+            crate::backends::aot::runtime_bridge::aot_copy_of_field as *const u8,
+        );
+        symbols.insert(
+            "aot_retain_instance".to_string(),
+            crate::backends::aot::runtime_bridge::aot_retain_instance as *const u8,
+        );
+        symbols.insert(
+            "aot_release_instance".to_string(),
+            crate::backends::aot::runtime_bridge::aot_release_instance as *const u8,
         );
         symbols.insert(
             "aot_finish_class_object".to_string(),
@@ -416,8 +447,8 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_object_spread as *const u8,
         );
         symbols.insert(
-            "aot_make_enum".to_string(),
-            crate::backends::aot::runtime_bridge::aot_make_enum as *const u8,
+            "aot_make_enum_object".to_string(),
+            crate::backends::aot::runtime_bridge::aot_make_enum_object as *const u8,
         );
         symbols.insert(
             "aot_enum_tag_eq".to_string(),
@@ -508,7 +539,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_stdlib_builtin_call as *const u8,
         );
         // Phase 28 / memory-engineering: native lowerer emits direct C ABI calls.
-        symbols.insert("fileOpen".to_string(), adesh_runtime::fileOpen as *const u8);
+        symbols.insert(
+            "fileOpen".to_string(),
+            crate::backends::aot::runtime_bridge::jit_file_open as *const u8,
+        );
         symbols.insert(
             "fileRelease".to_string(),
             adesh_runtime::fileRelease as *const u8,
@@ -562,12 +596,48 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_value_div as *const u8,
         );
         symbols.insert(
+            "aot_explicit_int_op".to_string(),
+            adesh_runtime::explicit_int::aot_explicit_int_op as *const u8,
+        );
+        symbols.insert(
+            "aot_value_mod".to_string(),
+            crate::backends::aot::runtime_bridge::aot_value_mod as *const u8,
+        );
+        symbols.insert(
             "aot_register_interface".to_string(),
             crate::backends::aot::runtime_bridge::aot_register_interface as *const u8,
         );
         symbols.insert(
             "aot_iter_items".to_string(),
             crate::backends::aot::runtime_bridge::aot_iter_items as *const u8,
+        );
+        symbols.insert(
+            "aot_declared_word".to_string(),
+            crate::backends::aot::runtime_bridge::aot_declared_word as *const u8,
+        );
+        symbols.insert(
+            "aot_operand_to_float".to_string(),
+            crate::backends::aot::runtime_bridge::aot_operand_to_float as *const u8,
+        );
+        symbols.insert(
+            "aot_to_number".to_string(),
+            crate::backends::aot::runtime_bridge::aot_to_number as *const u8,
+        );
+        symbols.insert(
+            "aot_count_of".to_string(),
+            crate::backends::aot::runtime_bridge::aot_count_of as *const u8,
+        );
+        symbols.insert(
+            "aot_operand_to_int".to_string(),
+            crate::backends::aot::runtime_bridge::aot_operand_to_int as *const u8,
+        );
+        symbols.insert(
+            "aot_value_bitwise".to_string(),
+            crate::backends::aot::runtime_bridge::aot_value_bitwise as *const u8,
+        );
+        symbols.insert(
+            "aot_word_of_kind".to_string(),
+            crate::backends::aot::runtime_bridge::aot_word_of_kind as *const u8,
         );
         symbols.insert(
             "aot_bigint_from_str".to_string(),
@@ -612,6 +682,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_set_field_i64".to_string(),
             crate::backends::aot::runtime_bridge::aot_set_field_i64 as *const u8,
+        );
+        symbols.insert(
+            "aot_write_back_field".to_string(),
+            crate::backends::aot::runtime_bridge::aot_write_back_field as *const u8,
         );
         symbols.insert(
             "aot_set_field_str".to_string(),
@@ -710,6 +784,10 @@ impl StandardHostSymbolResolver {
             adesh_runtime::adesh_rt_scope_exit as *const u8,
         );
         symbols.insert(
+            "adesh_rt_keep_tracked".to_string(),
+            adesh_runtime::raw_memory::adesh_rt_keep_tracked as *const u8,
+        );
+        symbols.insert(
             "adesh_rt_alloc_tracked".to_string(),
             adesh_runtime::adesh_rt_alloc_tracked as *const u8,
         );
@@ -760,6 +838,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "adesh_rt_enum_check_tag".to_string(),
             adesh_runtime::adesh_rt_enum_check_tag as *const u8,
+        );
+        symbols.insert(
+            "adesh_rt_unwind_throw_pending".to_string(),
+            adesh_runtime::adesh_rt_unwind_throw_pending as *const u8,
         );
         symbols.insert(
             "adesh_rt_unwind_throw".to_string(),
@@ -1109,7 +1191,15 @@ impl StandardHostSymbolResolver {
             }
             symbols.insert(
                 "adesh_thread_spawn".to_string(),
-                adesh_runtime::adesh_thread_spawn as *const u8,
+                crate::backends::aot::runtime_bridge::aot_thread_spawn as *const u8,
+            );
+            symbols.insert(
+                "adesh_rt_stack_bounds".to_string(),
+                adesh_runtime::stack::adesh_rt_stack_bounds.as_ptr() as *const u8,
+            );
+            symbols.insert(
+                "adesh_rt_stack_is_low".to_string(),
+                adesh_runtime::stack::adesh_rt_stack_is_low as *const u8,
             );
             symbols.insert(
                 "adesh_thread_join".to_string(),
@@ -2297,32 +2387,30 @@ pub extern "C" fn jit_aot_typeof(handle: u64) -> *const std::os::raw::c_char {
         .into_raw()
 }
 
-fn assertion_message(message_handle: u64) -> String {
-    if message_handle == 0 {
-        String::new()
-    } else {
-        format!(
-            ": {}",
-            crate::backends::aot::runtime_bridge::unpack_aot_arg(message_handle).as_string()
-        )
+/// A compared value as the text of a failed assertion shows it.
+fn compared(value: &RuntimeValue) -> String {
+    match value {
+        RuntimeValue::String(text) => format!("\"{text}\""),
+        _ => value.as_string(),
     }
 }
 
-fn fail_assertion(message: String) {
-    let full = format!("Assertion failed{message}");
+/// The assertion with the message of `message_handle` failed. Returns the word
+/// that makes the caller look for the exception.
+fn fail_assertion(message_handle: u64, text: impl FnOnce(Option<&str>) -> String) -> i64 {
+    let message = (message_handle != 0)
+        .then(|| crate::backends::aot::runtime_bridge::unpack_aot_arg(message_handle).as_string());
+    let text = text(message.as_deref());
     crate::backends::common::builtins::CURRENT_EXCEPTION.with(|exc| {
-        let mut slot = exc.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(RuntimeValue::String(full));
-        }
+        exc.borrow_mut().get_or_insert(RuntimeValue::String(text));
     });
+    adesh_runtime::INDEX_ERROR_WORD as i64
 }
 
 pub extern "C" fn jit_aot_assert(condition_handle: u64, message_handle: u64) -> i64 {
     let condition = crate::backends::aot::runtime_bridge::unpack_aot_arg(condition_handle);
     if !condition.as_bool().unwrap_or(false) {
-        fail_assertion(assertion_message(message_handle));
-        return 1;
+        return fail_assertion(message_handle, assertions::failed);
     }
     0
 }
@@ -2354,13 +2442,9 @@ pub extern "C" fn jit_aot_assert_eq(
     let left = crate::backends::aot::runtime_bridge::unpack_aot_arg(left_handle);
     let right = crate::backends::aot::runtime_bridge::unpack_aot_arg(right_handle);
     if !runtime_values_eq(&left, &right) {
-        fail_assertion(format!(
-            "{}\n  left: {}\n right: {}",
-            assertion_message(message_handle),
-            left.as_string(),
-            right.as_string(),
-        ));
-        return 1;
+        return fail_assertion(message_handle, |message| {
+            assertions::not_equal(message, &compared(&left), &compared(&right))
+        });
     }
     0
 }
@@ -2373,12 +2457,9 @@ pub extern "C" fn jit_aot_assert_ne(
     let left = crate::backends::aot::runtime_bridge::unpack_aot_arg(left_handle);
     let right = crate::backends::aot::runtime_bridge::unpack_aot_arg(right_handle);
     if left == right {
-        fail_assertion(format!(
-            "{}\n  both: {}",
-            assertion_message(message_handle),
-            left.as_string(),
-        ));
-        return 1;
+        return fail_assertion(message_handle, |message| {
+            assertions::equal(message, &compared(&left))
+        });
     }
     0
 }

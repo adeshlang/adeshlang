@@ -29,6 +29,7 @@ pub mod debug_info;
 pub mod driver;
 pub mod error;
 pub mod escape_analysis;
+pub mod fast_hash;
 pub mod ffi;
 pub mod generics;
 pub mod generics_v2;
@@ -193,6 +194,11 @@ mod tests {
         block.push(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(r1)),
             src: MachineOperand::Immediate(999), // should be eliminated by DCE
+        });
+        // The product is the result: DCE removes what nothing reads.
+        block.push(MachineInstruction::Move {
+            dst: MachineOperand::phys(0),
+            src: MachineOperand::Register(MachineRegister::Virtual(r0)),
         });
         block.push(MachineInstruction::Return);
 

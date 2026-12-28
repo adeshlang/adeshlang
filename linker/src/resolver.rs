@@ -2,9 +2,9 @@
 
 use crate::archive::Archive;
 use crate::error::{LinkError, LinkResult};
+use crate::names::{HashMap, HashSet};
 use crate::object::ObjectFile;
 use crate::symbol::{Symbol, SymbolBinding, SymbolType, SymbolVisibility};
-use std::collections::{HashMap, HashSet};
 
 /// Policy governing unresolved symbol resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +90,7 @@ fn resolver_self_base(name: &str) -> Option<&str> {
 
 fn find_rust_mangled_candidate<'a>(
     undef_sym: &str,
-    index: &'a HashMap<String, Vec<usize>>,
+    index: &'a std::collections::HashMap<String, Vec<usize>>,
 ) -> Option<(String, &'a Vec<usize>)> {
     if !undef_sym.starts_with("_ZN") && !undef_sym.starts_with("_R") {
         return None;
@@ -115,6 +115,7 @@ fn find_rust_mangled_candidate<'a>(
 }
 
 impl SymbolResolver {
+    /// The names under which `name` may be known.
     fn macho_symbol_aliases(name: &str, target: &crate::target::Target) -> Vec<String> {
         if target.format != crate::target::ObjectFormat::MachO {
             return vec![name.to_string()];
@@ -129,11 +130,11 @@ impl SymbolResolver {
 
     pub fn new() -> Self {
         Self {
-            table: HashMap::new(),
-            undefined: HashSet::new(),
-            weak_undefined_symbols: HashSet::new(),
+            table: HashMap::default(),
+            undefined: HashSet::default(),
+            weak_undefined_symbols: HashSet::default(),
             dynamic_imports: Vec::new(),
-            dynamic_data_imports: HashSet::new(),
+            dynamic_data_imports: HashSet::default(),
             policy: UndefinedSymbolPolicy::Error,
             warnings: Vec::new(),
         }
@@ -141,11 +142,11 @@ impl SymbolResolver {
 
     pub fn with_policy(policy: UndefinedSymbolPolicy) -> Self {
         Self {
-            table: HashMap::new(),
-            undefined: HashSet::new(),
-            weak_undefined_symbols: HashSet::new(),
+            table: HashMap::default(),
+            undefined: HashSet::default(),
+            weak_undefined_symbols: HashSet::default(),
             dynamic_imports: Vec::new(),
-            dynamic_data_imports: HashSet::new(),
+            dynamic_data_imports: HashSet::default(),
             policy,
             warnings: Vec::new(),
         }
@@ -176,7 +177,7 @@ impl SymbolResolver {
         let mut progress = true;
         // Keyed by (archive index, member index) so the fixed-point loop does
         // not allocate a PathBuf per lookup.
-        let mut extracted_members: HashSet<(usize, usize)> = HashSet::new();
+        let mut extracted_members: HashSet<(usize, usize)> = HashSet::default();
         while progress && (!self.undefined.is_empty() || has_lto_promoted_locals(self)) {
             progress = false;
             for (ar_idx, ar) in archives.iter().enumerate() {
@@ -303,41 +304,44 @@ impl SymbolResolver {
         //     ThinLTO-promoted locals (`<mangled>17h<hash>.llvm.<id>`) get
         //     fresh hashes and unique ids across codegen-unit rebuilds, so
         //     archive members reference hash spellings that no object
-        //     defines; they are all the same underlying function. Alias
-        //     entries may also chain through placeholders, so iterate to a
-        //     fixpoint.
-        let mut rebind_changed = true;
-        while rebind_changed {
-            rebind_changed = false;
-            let snapshot: Vec<(String, ResolvedSymbol)> = self
-                .table
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            for (key, resolved) in snapshot.iter().cloned() {
-                if resolved.symbol.section_index.is_some() || resolved.symbol.is_imported {
-                    continue;
-                }
-                if resolver_self_base(&key).is_none() {
-                    continue;
-                }
-                if let Some(canonical) = snapshot
-                    .iter()
-                    .filter(|(k, v)| {
-                        k != &key
-                            && v.symbol.section_index.is_some()
-                            && resolver_self_base(k) == resolver_self_base(&key)
-                    })
-                    .max_by(|a, b| a.0.cmp(&b.0))
-                    .map(|(_k, v)| v.clone())
+        //     defines; they are all the same underlying function.
+        let unbound: Vec<String> = self
+            .table
+            .iter()
+            .filter(|(key, resolved)| {
+                resolved.symbol.section_index.is_none()
+                    && !resolved.symbol.is_imported
+                    && resolver_self_base(key).is_some()
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        if !unbound.is_empty() {
+            // The largest name of each base, so that every link agrees.
+            let mut definitions: HashMap<&str, &String> = HashMap::default();
+            for (key, resolved) in &self.table {
+                if resolved.symbol.section_index.is_some()
+                    && let Some(base) = resolver_self_base(key)
                 {
-                    let entry = self.table.get_mut(&key).expect("key from snapshot");
-                    entry.symbol = canonical.symbol.clone();
-                    entry.defined_in_file_index = canonical.defined_in_file_index;
-                    entry.defined_in_sec_index = canonical.defined_in_sec_index;
-                    self.undefined.remove(&key);
-                    self.weak_undefined_symbols.remove(&key);
-                    rebind_changed = true;
+                    let largest = definitions.entry(base).or_insert(key);
+                    if key > *largest {
+                        *largest = key;
+                    }
+                }
+            }
+            let rebound: Vec<(String, ResolvedSymbol)> = unbound
+                .into_iter()
+                .filter_map(|key| {
+                    let definition = definitions.get(resolver_self_base(&key)?)?;
+                    Some((key, self.table.get(*definition)?.clone()))
+                })
+                .collect();
+            for (key, definition) in rebound {
+                self.undefined.remove(&key);
+                self.weak_undefined_symbols.remove(&key);
+                if let Some(entry) = self.table.get_mut(&key) {
+                    entry.symbol = definition.symbol;
+                    entry.defined_in_file_index = definition.defined_in_file_index;
+                    entry.defined_in_sec_index = definition.defined_in_sec_index;
                 }
             }
         }
@@ -361,9 +365,11 @@ impl SymbolResolver {
                     .map(|symbol| (symbol.name.clone(), symbol.sym_type))
                     .collect()
             } else {
-                HashMap::new()
+                HashMap::default()
             };
-        let remaining_undef: Vec<String> = self.undefined.iter().cloned().collect();
+        // Imports are written in this order, which must be the same in each link.
+        let mut remaining_undef: Vec<String> = self.undefined.iter().cloned().collect();
+        remaining_undef.sort_unstable();
         for undef in remaining_undef {
             use crate::os_router::{OsApiRouter, SymbolRoute};
 
@@ -591,8 +597,7 @@ impl SymbolResolver {
             missing.dedup();
 
             // First referencing relocation per symbol (for the notes).
-            let mut first_ref: std::collections::HashMap<&str, (&str, u64)> =
-                std::collections::HashMap::new();
+            let mut first_ref: HashMap<&str, (&str, u64)> = HashMap::default();
             for obj in objects.iter() {
                 let obj_name = obj.path.to_str().unwrap_or("input object");
                 for sec in &obj.sections {
@@ -760,24 +765,34 @@ impl SymbolResolver {
             }
         }
 
-        // Check relocations for symbol references
-        let local_sym_names: HashSet<&str> = obj
-            .symbols
-            .iter()
-            .filter(|s| s.is_defined)
-            .map(|s| s.name.as_str())
-            .collect();
-        for sec in &obj.sections {
-            for r in &sec.relocations {
-                if r.symbol_name.is_empty() {
-                    continue;
-                }
-                let reloc_aliases = Self::macho_symbol_aliases(&r.symbol_name, target);
-                if !reloc_aliases.iter().any(|a| self.table.contains_key(a))
-                    && !local_sym_names.contains(r.symbol_name.as_str())
-                {
-                    self.undefined.insert(r.symbol_name.clone());
-                }
+        // Check relocations for symbol references. Many relocations name the
+        // same symbol, so a symbol of the object is looked up only once.
+        let mut checked = vec![false; obj.symbols.len()];
+        let mut defined_names: Option<HashSet<&str>> = None;
+        for r in obj.sections.iter().flat_map(|sec| &sec.relocations) {
+            let name = r.symbol_name.as_str();
+            if name.is_empty() {
+                continue;
+            }
+            if let Some(index) = r.symbol_index
+                && let Some(sym) = obj.symbols.get(index)
+                && sym.name == name
+                && (sym.is_defined || std::mem::replace(&mut checked[index], true))
+            {
+                continue;
+            }
+            let is_known = Self::macho_symbol_aliases(name, target)
+                .iter()
+                .any(|a| self.table.contains_key(a))
+                || self.undefined.contains(name)
+                || defined_names
+                    .get_or_insert_with(|| {
+                        let defined = obj.symbols.iter().filter(|s| s.is_defined);
+                        defined.map(|s| s.name.as_str()).collect()
+                    })
+                    .contains(name);
+            if !is_known {
+                self.undefined.insert(name.to_string());
             }
         }
 

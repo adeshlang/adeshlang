@@ -242,17 +242,17 @@ impl AdeshThreadPool {
         start: i64,
         end: i64,
         chunk: i64,
-        callback: extern "C" fn(i64),
+        callback: impl Fn(i64) -> bool + Clone + Send + 'static,
     ) -> usize {
         let step = chunk.max(1);
         let mut jobs: Vec<Job> = Vec::new();
         let mut lo = start;
         while lo < end {
             let hi = lo.saturating_add(step).min(end);
+            let callback = callback.clone();
             jobs.push(Box::new(move || {
-                for i in lo..hi {
-                    callback(i);
-                }
+                // A callback returns whether its chunk should go on.
+                let _ = (lo..hi).all(callback);
             }));
             lo = hi;
         }
@@ -497,13 +497,31 @@ fn thread_handle_map() -> &'static StdMutex<std::collections::HashMap<u64, JoinH
     THREAD_HANDLES.get_or_init(|| StdMutex::new(std::collections::HashMap::new()))
 }
 
+/// Call `func_ptr`, a function or a closure, in a new thread. An exception ends
+/// only that thread, which is reported.
 #[unsafe(no_mangle)]
-pub extern "C" fn adesh_thread_spawn(func_ptr: usize, arg: u64) -> u64 {
+pub extern "C" fn adesh_thread_spawn(callee: usize, arg: u64) -> u64 {
+    let callee = callee as u64;
+    let Some(function) = crate::closure::Callable::of(callee) else {
+        return crate::fail_not_callable(callee);
+    };
+    start_thread(move || {
+        let result = function.try_call(&[arg as i64]);
+        result.unwrap_or_else(|| {
+            crate::unwind_abi::report_failed_thread();
+            0
+        })
+    })
+}
+
+/// Run `body` in a new thread, and return the number for [`adesh_thread_join`].
+pub fn start_thread(body: impl FnOnce() -> u64 + Send + 'static) -> u64 {
+    crate::typed_array::leave_single_thread();
     let id = NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed);
-    let handle = std::thread::spawn(move || {
-        let f: extern "C" fn(u64) -> u64 = unsafe { std::mem::transmute(func_ptr) };
-        f(arg)
-    });
+    let handle = std::thread::Builder::new()
+        .stack_size(crate::stack::PROGRAM_STACK_SIZE)
+        .spawn(body)
+        .expect("failed to spawn a thread");
     let mut map = thread_handle_map()
         .lock()
         .unwrap_or_else(|p| p.into_inner());

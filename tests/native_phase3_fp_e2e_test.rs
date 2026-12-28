@@ -403,6 +403,7 @@ fn test_fp_return_forwarding_and_calls() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let double_val_fn = HirFunction {
@@ -423,6 +424,7 @@ fn test_fp_return_forwarding_and_calls() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let hir = HirModule {
@@ -885,6 +887,7 @@ fn test_e2e_fp_function_calls_and_abi() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let hir = HirModule {
@@ -955,6 +958,7 @@ fn test_e2e_mixed_int_and_float_arguments() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let hir = HirModule {

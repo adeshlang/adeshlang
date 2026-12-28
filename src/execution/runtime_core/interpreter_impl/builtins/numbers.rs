@@ -5,6 +5,7 @@
 //! and more.
 
 use super::super::super::interpreter::err;
+use super::super::super::ops::like_args;
 use crate::parsing::ast::Value;
 
 /// Math constants
@@ -45,7 +46,7 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
     match method_name {
         "random" => {
             use rand::Rng;
-            Ok(Value::Number(rand::thread_rng().gen_range(0.0..1.0)))
+            Ok(Value::F64(rand::thread_rng().gen_range(0.0..1.0)))
         }
         "seed" => {
             // Note: Seeding is handled in stdlib registry - this is for compatibility
@@ -67,35 +68,35 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             }
             let min = as_f64(&args[0]).ok_or_else(|| err("min must be number"))?;
             let max = as_f64(&args[1]).ok_or_else(|| err("max must be number"))?;
-            Ok(Value::Number(rand::thread_rng().gen_range(min..max)))
+            Ok(Value::F64(rand::thread_rng().gen_range(min..max)))
         }
         "floor" => {
             if args.len() != 1 {
                 return Err(err("Math.floor(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.floor()))
+            Ok(Value::F64(n.floor()))
         }
         "ceil" => {
             if args.len() != 1 {
                 return Err(err("Math.ceil(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.ceil()))
+            Ok(Value::F64(n.ceil()))
         }
         "round" => {
             if args.len() != 1 {
                 return Err(err("Math.round(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.round()))
+            Ok(Value::F64(n.round()))
         }
         "abs" => {
             if args.len() != 1 {
                 return Err(err("Math.abs(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.abs()))
+            Ok(like_args(args, n.abs()))
         }
         "min" => {
             if args.is_empty() {
@@ -108,7 +109,7 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
                     m = n;
                 }
             }
-            Ok(Value::Number(m))
+            Ok(like_args(args, m))
         }
         "max" => {
             if args.is_empty() {
@@ -121,7 +122,7 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
                     m = n;
                 }
             }
-            Ok(Value::Number(m))
+            Ok(like_args(args, m))
         }
         "pow" => {
             if args.len() != 2 {
@@ -129,56 +130,56 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
             let y = as_f64(&args[1]).ok_or_else(|| err("y must be number"))?;
-            Ok(Value::Number(x.powf(y)))
+            Ok(Value::F64(x.powf(y)))
         }
         "sqrt" => {
             if args.len() != 1 {
                 return Err(err("Math.sqrt(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.sqrt()))
+            Ok(Value::F64(n.sqrt()))
         }
         "sin" => {
             if args.len() != 1 {
                 return Err(err("Math.sin(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.sin()))
+            Ok(Value::F64(n.sin()))
         }
         "cos" => {
             if args.len() != 1 {
                 return Err(err("Math.cos(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.cos()))
+            Ok(Value::F64(n.cos()))
         }
         "tan" => {
             if args.len() != 1 {
                 return Err(err("Math.tan(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.tan()))
+            Ok(Value::F64(n.tan()))
         }
         "asin" => {
             if args.len() != 1 {
                 return Err(err("Math.asin(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.asin()))
+            Ok(Value::F64(n.asin()))
         }
         "acos" => {
             if args.len() != 1 {
                 return Err(err("Math.acos(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.acos()))
+            Ok(Value::F64(n.acos()))
         }
         "atan" => {
             if args.len() != 1 {
                 return Err(err("Math.atan(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.atan()))
+            Ok(Value::F64(n.atan()))
         }
         "atan2" => {
             if args.len() != 2 {
@@ -186,42 +187,42 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             }
             let y = as_f64(&args[0]).ok_or_else(|| err("y must be number"))?;
             let x = as_f64(&args[1]).ok_or_else(|| err("x must be number"))?;
-            Ok(Value::Number(y.atan2(x)))
+            Ok(Value::F64(y.atan2(x)))
         }
         "exp" => {
             if args.len() != 1 {
                 return Err(err("Math.exp(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.exp()))
+            Ok(Value::F64(n.exp()))
         }
         "log" => {
             if args.len() != 1 {
                 return Err(err("Math.log(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.ln()))
+            Ok(Value::F64(n.ln()))
         }
         "log10" => {
             if args.len() != 1 {
                 return Err(err("Math.log10(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.log10()))
+            Ok(Value::F64(n.log10()))
         }
         "log2" => {
             if args.len() != 1 {
                 return Err(err("Math.log2(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.log2()))
+            Ok(Value::F64(n.log2()))
         }
         "trunc" => {
             if args.len() != 1 {
                 return Err(err("Math.trunc(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.trunc()))
+            Ok(Value::F64(n.trunc()))
         }
         "sign" => {
             if args.len() != 1 {
@@ -235,63 +236,63 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             } else {
                 0.0
             };
-            Ok(Value::Number(s))
+            Ok(like_args(args, s))
         }
         "sinh" => {
             if args.len() != 1 {
                 return Err(err("Math.sinh(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.sinh()))
+            Ok(Value::F64(n.sinh()))
         }
         "cosh" => {
             if args.len() != 1 {
                 return Err(err("Math.cosh(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.cosh()))
+            Ok(Value::F64(n.cosh()))
         }
         "tanh" => {
             if args.len() != 1 {
                 return Err(err("Math.tanh(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.tanh()))
+            Ok(Value::F64(n.tanh()))
         }
         "asinh" => {
             if args.len() != 1 {
                 return Err(err("Math.asinh(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.asinh()))
+            Ok(Value::F64(n.asinh()))
         }
         "acosh" => {
             if args.len() != 1 {
                 return Err(err("Math.acosh(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.acosh()))
+            Ok(Value::F64(n.acosh()))
         }
         "atanh" => {
             if args.len() != 1 {
                 return Err(err("Math.atanh(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.atanh()))
+            Ok(Value::F64(n.atanh()))
         }
         "degToRad" => {
             if args.len() != 1 {
                 return Err(err("Math.degToRad(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n * std::f64::consts::PI / 180.0))
+            Ok(Value::F64(n * std::f64::consts::PI / 180.0))
         }
         "radToDeg" => {
             if args.len() != 1 {
                 return Err(err("Math.radToDeg(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n * 180.0 / std::f64::consts::PI))
+            Ok(Value::F64(n * 180.0 / std::f64::consts::PI))
         }
         "clamp" => {
             if args.len() != 3 {
@@ -300,7 +301,7 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             let val = as_f64(&args[0]).ok_or_else(|| err("val must be number"))?;
             let min = as_f64(&args[1]).ok_or_else(|| err("min must be number"))?;
             let max = as_f64(&args[2]).ok_or_else(|| err("max must be number"))?;
-            Ok(Value::Number(val.clamp(min, max)))
+            Ok(like_args(args, val.max(min).min(max)))
         }
         "lerp" => {
             if args.len() != 3 {
@@ -309,7 +310,7 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             let a = as_f64(&args[0]).ok_or_else(|| err("a must be number"))?;
             let b = as_f64(&args[1]).ok_or_else(|| err("b must be number"))?;
             let t = as_f64(&args[2]).ok_or_else(|| err("t must be number"))?;
-            Ok(Value::Number(a + (b - a) * t))
+            Ok(Value::F64(a + (b - a) * t))
         }
         "hypot" => {
             if args.len() != 2 {
@@ -317,14 +318,14 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
             let y = as_f64(&args[1]).ok_or_else(|| err("y must be number"))?;
-            Ok(Value::Number(x.hypot(y)))
+            Ok(Value::F64(x.hypot(y)))
         }
         "cbrt" => {
             if args.len() != 1 {
                 return Err(err("Math.cbrt(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.cbrt()))
+            Ok(Value::F64(n.cbrt()))
         }
         "gcd" => {
             if args.len() != 2 {
@@ -377,7 +378,7 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
                 return Err(err("Math.fabs(x)"));
             }
             let n = as_f64(&args[0]).ok_or_else(|| err("arg must be number"))?;
-            Ok(Value::Number(n.abs()))
+            Ok(like_args(args, n.abs()))
         }
         "fma" => {
             if args.len() != 3 {
@@ -386,7 +387,7 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
             let y = as_f64(&args[1]).ok_or_else(|| err("y must be number"))?;
             let z = as_f64(&args[2]).ok_or_else(|| err("z must be number"))?;
-            Ok(Value::Number(x.mul_add(y, z)))
+            Ok(Value::F64(x.mul_add(y, z)))
         }
         "fmod" => {
             if args.len() != 2 {
@@ -394,7 +395,7 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
             let y = as_f64(&args[1]).ok_or_else(|| err("y must be number"))?;
-            Ok(Value::Number(x % y))
+            Ok(like_args(args, x % y))
         }
         "modf" => {
             if args.len() != 1 {
@@ -414,7 +415,7 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
             let y = as_f64(&args[1]).ok_or_else(|| err("y must be number"))?;
-            Ok(Value::Number(remainder(x, y)))
+            Ok(Value::F64(remainder(x, y)))
         }
         "copysign" => {
             if args.len() != 2 {
@@ -422,7 +423,7 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
             let y = as_f64(&args[1]).ok_or_else(|| err("y must be number"))?;
-            Ok(Value::Number(x.copysign(y)))
+            Ok(Value::F64(x.copysign(y)))
         }
         "frexp" => {
             if args.len() != 1 {
@@ -441,7 +442,7 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
             let i = as_f64(&args[1]).ok_or_else(|| err("i must be number"))? as i32;
-            Ok(Value::Number(x * 2.0f64.powi(i)))
+            Ok(Value::F64(x * 2.0f64.powi(i)))
         }
         "isclose" => {
             if args.len() < 2 {
@@ -497,35 +498,35 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             for _ in 0..steps {
                 x = nextafter(x, y);
             }
-            Ok(Value::Number(x))
+            Ok(Value::F64(x))
         }
         "ulp" => {
             if args.len() != 1 {
                 return Err(err("Math.ulp(x)"));
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
-            Ok(Value::Number(ulp(x)))
+            Ok(Value::F64(ulp(x)))
         }
         "exp2" => {
             if args.len() != 1 {
                 return Err(err("Math.exp2(x)"));
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
-            Ok(Value::Number(x.exp2()))
+            Ok(Value::F64(x.exp2()))
         }
         "expm1" => {
             if args.len() != 1 {
                 return Err(err("Math.expm1(x)"));
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
-            Ok(Value::Number(x.exp_m1()))
+            Ok(Value::F64(x.exp_m1()))
         }
         "log1p" => {
             if args.len() != 1 {
                 return Err(err("Math.log1p(x)"));
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
-            Ok(Value::Number(x.ln_1p()))
+            Ok(Value::F64(x.ln_1p()))
         }
         "dist" => {
             if args.len() != 2 {
@@ -533,14 +534,14 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
             }
             let p = val_to_vec_f64(&args[0])?;
             let q = val_to_vec_f64(&args[1])?;
-            Ok(Value::Number(dist(&p, &q)))
+            Ok(Value::F64(dist(&p, &q)))
         }
         "fsum" => {
             if args.len() != 1 {
                 return Err(err("Math.fsum(iterable)"));
             }
             let arr = val_to_vec_f64(&args[0])?;
-            Ok(Value::Number(fsum(&arr)))
+            Ok(Value::F64(fsum(&arr)))
         }
         "prod" => {
             if args.len() < 1 {
@@ -567,42 +568,42 @@ pub fn call_math_method(method_name: &str, args: &[Value]) -> Result<Value, Stri
                 return Err(err("Math.degrees(x)"));
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
-            Ok(Value::Number(x * 180.0 / std::f64::consts::PI))
+            Ok(Value::F64(x * 180.0 / std::f64::consts::PI))
         }
         "radians" => {
             if args.len() != 1 {
                 return Err(err("Math.radians(x)"));
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
-            Ok(Value::Number(x * std::f64::consts::PI / 180.0))
+            Ok(Value::F64(x * std::f64::consts::PI / 180.0))
         }
         "erf" => {
             if args.len() != 1 {
                 return Err(err("Math.erf(x)"));
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
-            Ok(Value::Number(erf(x)))
+            Ok(Value::F64(erf(x)))
         }
         "erfc" => {
             if args.len() != 1 {
                 return Err(err("Math.erfc(x)"));
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
-            Ok(Value::Number(1.0 - erf(x)))
+            Ok(Value::F64(1.0 - erf(x)))
         }
         "gamma" => {
             if args.len() != 1 {
                 return Err(err("Math.gamma(x)"));
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
-            Ok(Value::Number(gamma(x)))
+            Ok(Value::F64(gamma(x)))
         }
         "lgamma" => {
             if args.len() != 1 {
                 return Err(err("Math.lgamma(x)"));
             }
             let x = as_f64(&args[0]).ok_or_else(|| err("x must be number"))?;
-            Ok(Value::Number(gamma(x).abs().ln()))
+            Ok(Value::F64(gamma(x).abs().ln()))
         }
         "formatDecimal" => {
             if args.len() < 1 {
@@ -814,7 +815,7 @@ pub fn call_cmath_method(method_name: &str, args: &[Value]) -> Result<Value, Str
                 return Err(err("cmath.phase(z)"));
             }
             let (r, i) = to_complex(&args[0])?;
-            Ok(Value::Number(i.atan2(r)))
+            Ok(Value::F64(i.atan2(r)))
         }
         "polar" => {
             if args.len() != 1 {

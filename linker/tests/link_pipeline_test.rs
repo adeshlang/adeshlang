@@ -784,3 +784,47 @@ fn test_link_macho_cross_section_diff_and_tls_bss_padding() {
     // Verify `tls_zero` is 8-byte aligned.
     assert_eq!(tls_zero_va % 8, 0);
 }
+
+/// Tables for the dynamic loader follow `.bss`. Its zeros must not be in the
+/// file, and the program must still find its variables and its tables.
+#[test]
+fn a_large_bss_section_takes_no_space_in_the_file() {
+    const SIZE: u64 = 20_000_000;
+    let target = Target::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    // mov dword ptr [rip + last], 42; mov eax, [rip + last]; ret
+    let code = vec![
+        0xC7, 0x05, 0, 0, 0, 0, 42, 0, 0, 0, 0x8B, 0x05, 0, 0, 0, 0, 0xC3,
+    ];
+    let mut text = Section::new_code(".text", code, 16);
+    for (at, addend) in [(2, -8), (12, -4)] {
+        let kind = RelocationKind::PcRelative32;
+        let last = Relocation::new(at, "last", kind, addend);
+        text.relocations.push(last);
+    }
+    let mut obj = ObjectFile::new("bss.o".into(), target.clone(), 0);
+    obj.add_section(text);
+    obj.add_section(Section::new_data(".data", vec![1; 8], true, 8));
+    obj.add_section(Section::new_bss(".bss", SIZE, 16));
+    let symbol = |name, kind, section, value, size| {
+        Symbol::new_defined(name, SymbolBinding::Global, kind, section, value, size, 0)
+    };
+    obj.add_symbol(symbol("main", SymbolType::Function, 0, 0, 17));
+    obj.add_symbol(symbol("last", SymbolType::Object, 2, SIZE - 4, 4));
+
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("bss.o");
+    ObjectWriter::write_to_file(&obj, &input).unwrap();
+    for (shared, pie) in [(true, false), (false, true), (false, false)] {
+        let output = dir.path().join(format!("bss_{shared}_{pie}"));
+        let mut config = LinkConfig::new(output.clone(), target.clone());
+        (config.shared, config.pie, config.dynamic) = (shared, pie, !shared);
+        Linker::link(std::slice::from_ref(&input), config).unwrap();
+        let size = std::fs::metadata(&output).unwrap().len();
+        assert!(size < 100_000, "{size} bytes, shared {shared}, pie {pie}");
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        if !shared {
+            let status = std::process::Command::new(&output).status().unwrap();
+            assert_eq!(status.code(), Some(42), "pie {pie}");
+        }
+    }
+}

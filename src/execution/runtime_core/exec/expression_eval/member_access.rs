@@ -9,7 +9,11 @@ use super::super::core::Exec;
 
 impl Exec {
     pub(super) fn eval_get(&mut self, obj: &Expr, key: &str) -> Result<Value, String> {
-        let mut o = self.eval_expr(obj)?;
+        let o = self.eval_expr(obj)?;
+        self.get_member(o, key)
+    }
+
+    pub(super) fn get_member(&mut self, mut o: Value, key: &str) -> Result<Value, String> {
         if let Value::Ref(inner, _handle) = o {
             o = (*inner).clone();
         }

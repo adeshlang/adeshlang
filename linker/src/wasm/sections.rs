@@ -352,7 +352,7 @@ fn read_val_types(data: &[u8], offset: &mut usize, count: usize) -> LinkResult<V
 fn parse_function_types(data: &[u8]) -> LinkResult<Vec<u32>> {
     let mut offset = 0;
     let count = decode_u32_leb128(data, &mut offset)?;
-    let mut types = Vec::with_capacity(count as usize);
+    let mut types = Vec::with_capacity((count as usize).min(data.len()));
     for _ in 0..count {
         types.push(decode_u32_leb128(data, &mut offset)?);
     }
@@ -550,7 +550,7 @@ fn parse_linking(data: &[u8], imports: &ImportNameSpaces) -> LinkResult<Vec<Wasm
 fn code_function_ranges(data: &[u8]) -> LinkResult<Vec<(u64, u64)>> {
     let mut offset = 0;
     let count = decode_u32_leb128(data, &mut offset)?;
-    let mut ranges = Vec::with_capacity(count as usize);
+    let mut ranges = Vec::with_capacity((count as usize).min(data.len()));
 
     for index in 0..count {
         let size = decode_u32_leb128(data, &mut offset)? as usize;
@@ -608,7 +608,7 @@ fn skip_const_expr(data: &[u8], offset: &mut usize) -> LinkResult<()> {
 fn parse_element_segments(data: &[u8]) -> LinkResult<Vec<WasmElementSegment>> {
     let mut offset = 0;
     let count = decode_u32_leb128(data, &mut offset)?;
-    let mut segments = Vec::with_capacity(count as usize);
+    let mut segments = Vec::with_capacity((count as usize).min(data.len()));
 
     for index in 0..count {
         let flags = decode_u32_leb128(data, &mut offset)?;
@@ -661,7 +661,7 @@ fn parse_element_segments(data: &[u8]) -> LinkResult<Vec<WasmElementSegment>> {
         }
 
         let entries = decode_u32_leb128(data, &mut offset)?;
-        let mut functions = Vec::with_capacity(entries as usize);
+        let mut functions = Vec::with_capacity((entries as usize).min(data.len()));
         for _ in 0..entries {
             functions.push(decode_u32_leb128(data, &mut offset)?);
         }
@@ -679,7 +679,7 @@ fn parse_element_segments(data: &[u8]) -> LinkResult<Vec<WasmElementSegment>> {
 fn parse_exports(data: &[u8]) -> LinkResult<Vec<WasmObjectExport>> {
     let mut offset = 0;
     let count = decode_u32_leb128(data, &mut offset)?;
-    let mut exports = Vec::with_capacity(count as usize);
+    let mut exports = Vec::with_capacity((count as usize).min(data.len()));
 
     for _ in 0..count {
         let name = read_name(data, &mut offset, "export name")?;
@@ -712,7 +712,7 @@ fn parse_exports(data: &[u8]) -> LinkResult<Vec<WasmObjectExport>> {
 fn parse_data_segments(data: &[u8]) -> LinkResult<Vec<WasmDataSegmentInfo>> {
     let mut offset = 0;
     let count = decode_u32_leb128(data, &mut offset)?;
-    let mut segments = Vec::with_capacity(count as usize);
+    let mut segments = Vec::with_capacity((count as usize).min(data.len()));
 
     for index in 0..count {
         let segment_flags = decode_u32_leb128(data, &mut offset)?;

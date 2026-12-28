@@ -175,8 +175,8 @@ impl LoopOptimizer {
             }
 
             // Count virtual-register definitions inside the loop.
-            let mut def_counts: std::collections::HashMap<VirtualRegister, usize> =
-                std::collections::HashMap::new();
+            let mut def_counts: crate::fast_hash::HashMap<VirtualRegister, usize> =
+                crate::fast_hash::HashMap::default();
             for &b_id in &nat_loop.block_ids {
                 if let Some(b) = func.blocks.iter().find(|blk| blk.id == b_id) {
                     for inst in &b.instructions {
@@ -347,7 +347,7 @@ impl LoopOptimizer {
                 continue;
             }
 
-            let mut loop_defs = std::collections::HashSet::new();
+            let mut loop_defs = crate::fast_hash::HashSet::default();
             for block in &func.blocks {
                 if natural_loop.block_ids.contains(&block.id) && block.id != natural_loop.header_id
                 {

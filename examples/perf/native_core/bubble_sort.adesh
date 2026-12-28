@@ -1,0 +1,25 @@
+// Bubble sort of a pseudo-random [i64].
+fn main() {
+    let n = 200;
+    let a: [i64] = [];
+    let x = 12345;
+    for (i in 0..n) {
+        x = (x * 1103 + 12289) % 65536;
+        a.push(x);
+    }
+    for (i in 0..n) {
+        for (j in 0..(n - 1 - i)) {
+            let p = a[j];
+            let q = a[j + 1];
+            if (p > q) {
+                a[j] = q;
+                a[j + 1] = p;
+            }
+        }
+    }
+    let check = 0;
+    for (i in 0..n) {
+        check = (check * 31 + a[i]) % 1000003;
+    }
+    print(check);
+}

@@ -14,11 +14,11 @@
 use crate::abi::AbiType;
 use crate::calling_convention::CallingConvention;
 use crate::error::CodegenError;
+use crate::fast_hash::HashSet;
 use crate::machine_ir::{
     MachineInstruction, MachineRegister, MoveLocation, MoveOperation, PhysicalRegister,
     RegisterClass, VirtualRegister,
 };
-use std::collections::HashSet;
 
 /// Production-Grade Parallel Move Resolver.
 #[derive(Debug, Clone)]
@@ -42,8 +42,8 @@ impl ParallelMoveResolver {
         Self {
             moves: Vec::new(),
             scratch_pool: Vec::new(),
-            reserved_registers: HashSet::new(),
-            live_registers: HashSet::new(),
+            reserved_registers: HashSet::default(),
+            live_registers: HashSet::default(),
             default_stack_base: PhysicalRegister(4), // RSP
             arch,
         }
@@ -165,14 +165,17 @@ impl ParallelMoveResolver {
     }
 
     /// Sets registers that cannot be used as temporaries.
-    pub fn with_reserved_registers(mut self, reserved: HashSet<PhysicalRegister>) -> Self {
-        self.reserved_registers = reserved;
+    pub fn with_reserved_registers(
+        mut self,
+        reserved: impl IntoIterator<Item = PhysicalRegister>,
+    ) -> Self {
+        self.reserved_registers = reserved.into_iter().collect();
         self
     }
 
     /// Sets registers that are live across the move sequence and must not be overwritten as temporaries.
-    pub fn with_live_registers(mut self, live: HashSet<PhysicalRegister>) -> Self {
-        self.live_registers = live;
+    pub fn with_live_registers(mut self, live: impl IntoIterator<Item = PhysicalRegister>) -> Self {
+        self.live_registers = live.into_iter().collect();
         self
     }
 
@@ -231,7 +234,7 @@ impl ParallelMoveResolver {
     ) -> Result<Vec<MachineInstruction>, CodegenError> {
         // 1. Validation & No-Op filtering
         let mut pending: Vec<MoveOperation> = Vec::new();
-        let mut seen_dsts: HashSet<MoveLocation> = HashSet::new();
+        let mut seen_dsts: HashSet<MoveLocation> = HashSet::default();
 
         for m in input_moves {
             if m.dst.is_immediate() {
@@ -332,7 +335,7 @@ impl ParallelMoveResolver {
         class: RegisterClass,
         exclude: Option<PhysicalRegister>,
     ) -> Result<PhysicalRegister, CodegenError> {
-        let mut used_in_pending: HashSet<PhysicalRegister> = HashSet::new();
+        let mut used_in_pending: HashSet<PhysicalRegister> = HashSet::default();
 
         for m in pending {
             if let Some(p) = m.dst.physical_reg() {

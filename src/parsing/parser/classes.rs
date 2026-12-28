@@ -226,20 +226,7 @@ impl Parser {
                         fty = self.parse_type_name("Expect type name for field")?;
                     }
                     let init_expr = if self.matchk(&[TokenKind::Equal]) {
-                        if self.check(TokenKind::Identifier)
-                            || self.check(TokenKind::String)
-                            || self.check(TokenKind::Number)
-                            || self.check(TokenKind::True)
-                            || self.check(TokenKind::False)
-                            || self.check(TokenKind::Null)
-                            || self.check(TokenKind::LeftBracket)
-                            || self.check(TokenKind::LeftBrace)
-                            || self.check(TokenKind::LeftParen)
-                        {
-                            Some(self.expr()?)
-                        } else {
-                            None
-                        }
+                        Some(self.expr()?)
                     } else {
                         None
                     };
@@ -326,7 +313,7 @@ impl Parser {
                 std::sync::Arc::new(Vec::new())
             } else {
                 self.consume(TokenKind::LeftBrace, "Expect '{' for method body")?;
-                std::sync::Arc::new(self.block()?)
+                std::sync::Arc::new(self.function_body(None)?)
             };
 
             let mut func = Function::new(

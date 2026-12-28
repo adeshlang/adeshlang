@@ -3,20 +3,21 @@
 //! This module handles lowering of HIR statements to LIR instructions,
 //! including control flow, variable binding, and exception handling.
 
-use super::super::{LirFunction, LirInst, LirModule, LirType, ValueId};
+use super::super::{CheckedOp, LirFunction, LirInst, LirModule, LirType, ValueId};
+use super::checked_int::{check_fits, check_store, declared_int, emit_checked, note_bigint_store};
 use super::core::{
     DropLoweringKind, LowerCtx, has_return, is_block_terminated, pop_defer_scope, push_defer_scope,
 };
 use super::core::{track_drop_var, untrack_drop_var};
 use super::expressions::lower_expr;
-use super::functions::{
-    collect_free_vars, insert_exception_check, lower_class_def, lower_hir_function,
-};
+use super::functions::{insert_exception_check, lower_class_def, lower_hir_function};
 use super::memory::{
-    emit_all_defers, emit_defers_until_depth, emit_drops_for_location,
-    emit_drops_for_location_except, emit_scope_defers, record_var_kind,
+    emit_all_defers, emit_defers_of_exception, emit_defers_until_depth, emit_drops_for_location,
+    emit_drops_for_location_except, emit_drops_for_location_only, emit_scope_defers,
+    record_var_kind,
 };
-use super::types::{apply_type_conversion, hir_type_to_lir};
+use super::types::{apply_type_conversion, hir_type_to_lir, is_joined_by_add, is_untyped};
+use crate::backends::common::instance_readers;
 use crate::parsing::drop_insertion::DropPlan;
 use crate::parsing::hir::{BinOp, HirExpr, HirLiteral, HirStmt, HirType};
 use crate::parsing::hir_lower::clean_type_name;
@@ -45,6 +46,26 @@ pub(super) fn lower_stmt(
     loc: &str,
     drop_plan: Option<&DropPlan>,
 ) -> Result<(), String> {
+    let parts = instance_readers::parts_of_statement(stmt, |_, method| {
+        super::expressions::method_kind(lir, method)
+    });
+    if parts.is_empty() {
+        return lower_stmt_parts(lir, func, ctx, stmt, loc, drop_plan);
+    }
+    ctx.readers.enter(&parts);
+    let result = lower_stmt_parts(lir, func, ctx, stmt, loc, drop_plan);
+    super::expressions::release_readers(func, ctx);
+    result
+}
+
+fn lower_stmt_parts(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    stmt: &HirStmt,
+    loc: &str,
+    drop_plan: Option<&DropPlan>,
+) -> Result<(), String> {
     match stmt {
         HirStmt::Let {
             name,
@@ -57,6 +78,9 @@ pub(super) fn lower_stmt(
             if let Some(hir_type) = ty {
                 record_var_kind(ctx, name, hir_type);
             }
+            // A new binding hides an outer one of the same name, but only
+            // once its initializer has been evaluated.
+            let declared = ty.as_ref().and_then(declared_int);
             if let Some(init_expr) = init {
                 // Auto-detect and record ARC drop kinds when type annotations are missing
                 match init_expr {
@@ -81,7 +105,9 @@ pub(super) fn lower_stmt(
                     | HirExpr::Call(_, _, _)
                     | HirExpr::MethodCall(_, _, _)
                     | HirExpr::TupleLiteral(_) => {
-                        ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Owned);
+                        if !ctx.kept_locals.contains(name) {
+                            ctx.drop_kinds.insert(name.clone(), DropLoweringKind::Owned);
+                        }
                     }
                     _ => {}
                 }
@@ -113,9 +139,37 @@ pub(super) fn lower_stmt(
                     lower_expr(lir, func, ctx, init_expr)?
                 };
 
+                let val = if matches!(ty, Some(HirType::F64 | HirType::Float))
+                    && (super::checked_int::is_int(ctx, val) || ctx.big_values.contains(&val))
+                {
+                    let number = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::I64ToF64(number, val));
+                    ctx.value_types.insert(number, LirType::F64);
+                    number
+                } else {
+                    val
+                };
+
+                ctx.big_vars.remove(name);
+                match declared {
+                    Some(int) => {
+                        check_fits(lir, func, ctx, val, int)?;
+                        ctx.int_vars.insert(name.clone(), int);
+                    }
+                    None => {
+                        note_bigint_store(ctx, name, val);
+                        ctx.int_vars.remove(name);
+                    }
+                }
+
                 // Apply type conversion if a type annotation is present
                 let converted_val = if let Some(hir_type) = ty {
-                    apply_type_conversion(func, ctx, val, hir_type)?
+                    let converted = apply_type_conversion(func, ctx, val, hir_type)?;
+                    if matches!(hir_type, HirType::Array(..)) {
+                        // An element may not fit the declared type.
+                        insert_exception_check(lir, func, ctx)?;
+                    }
+                    converted
                 } else {
                     val
                 };
@@ -126,7 +180,7 @@ pub(super) fn lower_stmt(
                     let cell = func.alloc_value();
                     func.push_to_block(
                         ctx.current_block,
-                        LirInst::CallBuiltin(cell, "make_array".to_string(), vec![converted_val]),
+                        LirInst::CallBuiltin(cell, "make_cell".to_string(), vec![converted_val]),
                     );
                     cell
                 } else {
@@ -192,6 +246,9 @@ pub(super) fn lower_stmt(
                 };
                 if let Some(expr) = default_expr {
                     let val = lower_expr(lir, func, ctx, &expr)?;
+                    if let Some(int) = declared {
+                        ctx.int_vars.insert(name.clone(), int);
+                    }
                     let converted_val = apply_type_conversion(func, ctx, val, hir_type)?;
                     func.push_to_block(
                         ctx.current_block,
@@ -252,7 +309,17 @@ pub(super) fn lower_stmt(
             }
             match target {
                 HirExpr::LoadVar(name) => {
-                    let val = lower_expr(lir, func, ctx, value)?;
+                    let mut val = lower_expr(lir, func, ctx, value)?;
+                    check_store(lir, func, ctx, name, val)?;
+                    // A float variable holds no integers.
+                    if matches!(ctx.var_types.get(name), Some(LirType::F64 | LirType::F32))
+                        && (super::checked_int::is_int(ctx, val) || ctx.big_values.contains(&val))
+                    {
+                        let number = func.alloc_value();
+                        func.push_to_block(ctx.current_block, LirInst::I64ToF64(number, val));
+                        ctx.value_types.insert(number, LirType::F64);
+                        val = number;
+                    }
                     if ctx.boxed_vars.contains(name) {
                         let cell = func.alloc_value();
                         func.push_to_block(ctx.current_block, LirInst::LoadVar(cell, name.clone()));
@@ -372,6 +439,7 @@ pub(super) fn lower_stmt(
                                 vec![parent_val, key_val, updated_obj],
                             ),
                         );
+                        write_back_nested(lir, func, ctx, parent_expr, set_res)?;
                     }
                 }
                 HirExpr::MemberAccess(obj, field) => {
@@ -406,6 +474,8 @@ pub(super) fn lower_stmt(
                         if func.var_map.contains_key(&name) || !lir.globals.contains_key(&name) {
                             func.set_var(name, updated_obj);
                         }
+                    } else {
+                        write_back_nested(lir, func, ctx, obj, updated_obj)?;
                     }
                 }
                 _ => {
@@ -432,6 +502,9 @@ pub(super) fn lower_stmt(
                 .as_ref()
                 .map(|e| lower_expr(lir, func, ctx, e))
                 .transpose()?;
+            if let Some(value) = ret_val {
+                check_fits(lir, func, ctx, value, func.ret_type)?;
+            }
             // Evaluate the return expression while its inputs are still live.
             emit_all_defers(lir, func, ctx, loc, drop_plan)?;
             emit_drops_for_location_except(func, ctx, drop_plan, loc, skip_var);
@@ -562,17 +635,19 @@ pub(super) fn lower_stmt(
                 // Check if bounds are compile-time constants
                 if let (Some(start_i), Some(end_i)) = (extract_hir_int(start), extract_hir_int(end))
                 {
-                    let count = if *inclusive {
-                        end_i - start_i + 1
-                    } else {
-                        end_i - start_i
-                    };
+                    let count = end_i
+                        .saturating_sub(start_i)
+                        .saturating_add(i64::from(*inclusive));
                     if count <= 0 {
                         // Zero iterations, dead loop elimination
                         return Ok(());
                     }
-                    if count > 0 && count <= 8 {
-                        let start_val = lower_expr(lir, func, ctx, start)?;
+                    // Copies of the body have no loop to `continue` or `break`.
+                    if count <= 8
+                        && !crate::backends::native::scalar_structs::leaves_iteration(body)
+                    {
+                        let start_val =
+                            super::expressions::lower_range_bound(lir, func, ctx, start)?;
                         let is_float = matches!(
                             ctx.value_types.get(&start_val),
                             Some(LirType::F64 | LirType::F32)
@@ -632,20 +707,44 @@ pub(super) fn lower_stmt(
                                         let is_add = *op == BinOp::Add;
                                         let is_sub = *op == BinOp::Sub;
 
-                                        if is_add || is_sub {
+                                        let is_float_target = matches!(
+                                            ctx.var_types.get(target_name),
+                                            Some(LirType::F64 | LirType::F32)
+                                        );
+                                        // A sum of floats rounds at every step, so it
+                                        // has no closed form.
+                                        // An overflow leaves the partial sum behind, so
+                                        // nothing may be able to read it afterwards.
+                                        let sum_is_private = ctx.try_defer_depths.is_empty()
+                                            && !ctx.boxed_vars.contains(target_name)
+                                            && !lir.globals.contains_key(target_name);
+                                        if (is_add || is_sub) && !is_float_target && sum_is_private
+                                        {
+                                            let sum_type = ctx
+                                                .int_vars
+                                                .get(target_name)
+                                                .copied()
+                                                .unwrap_or(LirType::I64);
+                                            let final_op = if is_add {
+                                                CheckedOp::Add
+                                            } else {
+                                                CheckedOp::Sub
+                                            };
                                             // Case 1: Accumulator with constant: target = target +/- K
                                             if let Some(lit_num) = extract_hir_int(rhs_bin.as_ref())
                                             {
-                                                let raw_start = lower_expr(lir, func, ctx, start)?;
-                                                let raw_end = lower_expr(lir, func, ctx, end)?;
+                                                let raw_start =
+                                                    super::expressions::lower_range_bound(
+                                                        lir, func, ctx, start,
+                                                    )?;
+                                                let raw_end =
+                                                    super::expressions::lower_range_bound(
+                                                        lir, func, ctx, end,
+                                                    )?;
                                                 let start_val =
                                                     ensure_i64_val(func, ctx, raw_start);
                                                 let end_val = ensure_i64_val(func, ctx, raw_end);
 
-                                                let is_float_target = matches!(
-                                                    ctx.var_types.get(target_name),
-                                                    Some(LirType::F64 | LirType::F32)
-                                                );
                                                 let target_val = func.alloc_value();
                                                 func.push_to_block(
                                                     ctx.current_block,
@@ -654,14 +753,7 @@ pub(super) fn lower_stmt(
                                                         target_name.clone(),
                                                     ),
                                                 );
-                                                ctx.value_types.insert(
-                                                    target_val,
-                                                    if is_float_target {
-                                                        LirType::F64
-                                                    } else {
-                                                        LirType::I64
-                                                    },
-                                                );
+                                                ctx.value_types.insert(target_val, LirType::I64);
 
                                                 let diff_val = func.alloc_value();
                                                 func.push_to_block(
@@ -698,62 +790,24 @@ pub(super) fn lower_stmt(
                                                         LirInst::ConstI64(lit_val, lit_num),
                                                     );
                                                     ctx.value_types.insert(lit_val, LirType::I64);
-                                                    let scaled = func.alloc_value();
-                                                    func.push_to_block(
-                                                        ctx.current_block,
-                                                        LirInst::MulI64(scaled, count_val, lit_val),
-                                                    );
+                                                    let scaled = emit_checked(
+                                                        lir,
+                                                        func,
+                                                        ctx,
+                                                        CheckedOp::Mul,
+                                                        count_val,
+                                                        lit_val,
+                                                        LirType::I64,
+                                                    )?;
                                                     ctx.value_types.insert(scaled, LirType::I64);
                                                     scaled
                                                 };
 
-                                                let final_val = func.alloc_value();
-                                                if is_float_target {
-                                                    let float_scale = func.alloc_value();
-                                                    func.push_to_block(
-                                                        ctx.current_block,
-                                                        LirInst::I64ToF64(float_scale, scale_val),
-                                                    );
-                                                    ctx.value_types
-                                                        .insert(float_scale, LirType::F64);
-                                                    if is_add {
-                                                        func.push_to_block(
-                                                            ctx.current_block,
-                                                            LirInst::AddF64(
-                                                                final_val,
-                                                                target_val,
-                                                                float_scale,
-                                                            ),
-                                                        );
-                                                    } else {
-                                                        func.push_to_block(
-                                                            ctx.current_block,
-                                                            LirInst::SubF64(
-                                                                final_val,
-                                                                target_val,
-                                                                float_scale,
-                                                            ),
-                                                        );
-                                                    }
-                                                    ctx.value_types.insert(final_val, LirType::F64);
-                                                } else {
-                                                    if is_add {
-                                                        func.push_to_block(
-                                                            ctx.current_block,
-                                                            LirInst::AddI64(
-                                                                final_val, target_val, scale_val,
-                                                            ),
-                                                        );
-                                                    } else {
-                                                        func.push_to_block(
-                                                            ctx.current_block,
-                                                            LirInst::SubI64(
-                                                                final_val, target_val, scale_val,
-                                                            ),
-                                                        );
-                                                    }
-                                                    ctx.value_types.insert(final_val, LirType::I64);
-                                                }
+                                                let final_val = emit_checked(
+                                                    lir, func, ctx, final_op, target_val,
+                                                    scale_val, sum_type,
+                                                )?;
+                                                ctx.value_types.insert(final_val, LirType::I64);
                                                 func.push_to_block(
                                                     ctx.current_block,
                                                     LirInst::StoreVar(
@@ -797,18 +851,25 @@ pub(super) fn lower_stmt(
                                                 _ => (false, 1),
                                             };
 
-                                            if is_var_term {
+                                            // With a negative start the running sum can
+                                            // leave the type although the total fits. With
+                                            // a large one, twice the start does not fit.
+                                            let monotonic = extract_hir_int(start)
+                                                .is_some_and(|n| (0..=1 << 61).contains(&n));
+                                            if is_var_term && monotonic {
                                                 // Formula for sum of range: N * (2*start + N - 1) / 2
-                                                let raw_start = lower_expr(lir, func, ctx, start)?;
-                                                let raw_end = lower_expr(lir, func, ctx, end)?;
+                                                let raw_start =
+                                                    super::expressions::lower_range_bound(
+                                                        lir, func, ctx, start,
+                                                    )?;
+                                                let raw_end =
+                                                    super::expressions::lower_range_bound(
+                                                        lir, func, ctx, end,
+                                                    )?;
                                                 let start_val =
                                                     ensure_i64_val(func, ctx, raw_start);
                                                 let end_val = ensure_i64_val(func, ctx, raw_end);
 
-                                                let is_float_target = matches!(
-                                                    ctx.var_types.get(target_name),
-                                                    Some(LirType::F64 | LirType::F32)
-                                                );
                                                 let target_val = func.alloc_value();
                                                 func.push_to_block(
                                                     ctx.current_block,
@@ -817,14 +878,7 @@ pub(super) fn lower_stmt(
                                                         target_name.clone(),
                                                     ),
                                                 );
-                                                ctx.value_types.insert(
-                                                    target_val,
-                                                    if is_float_target {
-                                                        LirType::F64
-                                                    } else {
-                                                        LirType::I64
-                                                    },
-                                                );
+                                                ctx.value_types.insert(target_val, LirType::I64);
 
                                                 let diff_val = func.alloc_value();
                                                 func.push_to_block(
@@ -891,20 +945,49 @@ pub(super) fn lower_stmt(
                                                 );
                                                 ctx.value_types.insert(inner_term, LirType::I64);
 
-                                                // N * inner_term
-                                                let num_val = func.alloc_value();
-                                                func.push_to_block(
-                                                    ctx.current_block,
-                                                    LirInst::MulI64(num_val, n_val, inner_term),
-                                                );
-                                                ctx.value_types.insert(num_val, LirType::I64);
-
-                                                // sum_of_i = (N * inner_term) / 2
-                                                let sum_i = func.alloc_value();
-                                                func.push_to_block(
-                                                    ctx.current_block,
-                                                    LirInst::DivI64(sum_i, num_val, two_val),
-                                                );
+                                                // (N * inner_term) / 2 without an
+                                                // intermediate that is larger than the
+                                                // sum. One of the factors is even.
+                                                let mut int_op = |inst: fn(
+                                                    ValueId,
+                                                    ValueId,
+                                                    ValueId,
+                                                )
+                                                    -> LirInst,
+                                                                  a: ValueId,
+                                                                  b: ValueId| {
+                                                    let result = func.alloc_value();
+                                                    func.push_to_block(
+                                                        ctx.current_block,
+                                                        inst(result, a, b),
+                                                    );
+                                                    ctx.value_types.insert(result, LirType::I64);
+                                                    result
+                                                };
+                                                let half_n =
+                                                    int_op(LirInst::DivI64, n_val, two_val);
+                                                let odd = int_op(LirInst::ModI64, n_val, two_val);
+                                                let half_inner =
+                                                    int_op(LirInst::DivI64, inner_term, two_val);
+                                                let last = int_op(LirInst::MulI64, odd, half_inner);
+                                                let pairs = emit_checked(
+                                                    lir,
+                                                    func,
+                                                    ctx,
+                                                    CheckedOp::Mul,
+                                                    half_n,
+                                                    inner_term,
+                                                    LirType::I64,
+                                                )?;
+                                                let sum_i = emit_checked(
+                                                    lir,
+                                                    func,
+                                                    ctx,
+                                                    CheckedOp::Add,
+                                                    pairs,
+                                                    last,
+                                                    LirType::I64,
+                                                )?;
                                                 ctx.value_types.insert(sum_i, LirType::I64);
 
                                                 // Multiply by scale_k if scaled
@@ -917,57 +1000,24 @@ pub(super) fn lower_stmt(
                                                         LirInst::ConstI64(k_val, scale_k),
                                                     );
                                                     ctx.value_types.insert(k_val, LirType::I64);
-                                                    let scaled = func.alloc_value();
-                                                    func.push_to_block(
-                                                        ctx.current_block,
-                                                        LirInst::MulI64(scaled, sum_i, k_val),
-                                                    );
+                                                    let scaled = emit_checked(
+                                                        lir,
+                                                        func,
+                                                        ctx,
+                                                        CheckedOp::Mul,
+                                                        sum_i,
+                                                        k_val,
+                                                        LirType::I64,
+                                                    )?;
                                                     ctx.value_types.insert(scaled, LirType::I64);
                                                     scaled
                                                 };
 
-                                                let final_val = func.alloc_value();
-                                                if is_float_target {
-                                                    let float_sum = func.alloc_value();
-                                                    func.push_to_block(
-                                                        ctx.current_block,
-                                                        LirInst::I64ToF64(float_sum, scaled_sum),
-                                                    );
-                                                    ctx.value_types.insert(float_sum, LirType::F64);
-                                                    if is_add {
-                                                        func.push_to_block(
-                                                            ctx.current_block,
-                                                            LirInst::AddF64(
-                                                                final_val, target_val, float_sum,
-                                                            ),
-                                                        );
-                                                    } else {
-                                                        func.push_to_block(
-                                                            ctx.current_block,
-                                                            LirInst::SubF64(
-                                                                final_val, target_val, float_sum,
-                                                            ),
-                                                        );
-                                                    }
-                                                    ctx.value_types.insert(final_val, LirType::F64);
-                                                } else {
-                                                    if is_add {
-                                                        func.push_to_block(
-                                                            ctx.current_block,
-                                                            LirInst::AddI64(
-                                                                final_val, target_val, scaled_sum,
-                                                            ),
-                                                        );
-                                                    } else {
-                                                        func.push_to_block(
-                                                            ctx.current_block,
-                                                            LirInst::SubI64(
-                                                                final_val, target_val, scaled_sum,
-                                                            ),
-                                                        );
-                                                    }
-                                                    ctx.value_types.insert(final_val, LirType::I64);
-                                                }
+                                                let final_val = emit_checked(
+                                                    lir, func, ctx, final_op, target_val,
+                                                    scaled_sum, sum_type,
+                                                )?;
+                                                ctx.value_types.insert(final_val, LirType::I64);
                                                 func.push_to_block(
                                                     ctx.current_block,
                                                     LirInst::StoreVar(
@@ -987,8 +1037,8 @@ pub(super) fn lower_stmt(
                 }
 
                 // Optimized path: direct integer loop (no array creation)
-                let raw_start = lower_expr(lir, func, ctx, start)?;
-                let raw_end = lower_expr(lir, func, ctx, end)?;
+                let raw_start = super::expressions::lower_range_bound(lir, func, ctx, start)?;
+                let raw_end = super::expressions::lower_range_bound(lir, func, ctx, end)?;
                 let start_val = ensure_i64_val(func, ctx, raw_start);
                 let end_val = ensure_i64_val(func, ctx, raw_end);
 
@@ -1107,7 +1157,7 @@ pub(super) fn lower_stmt(
                 let len_val = func.alloc_value();
                 func.push_to_block(
                     ctx.current_block,
-                    LirInst::CallBuiltin(len_val, "len".to_string(), vec![iter_val]),
+                    LirInst::CallBuiltin(len_val, "length".to_string(), vec![iter_val]),
                 );
 
                 func.push_to_block(ctx.current_block, LirInst::Jump(cond_block));
@@ -1146,6 +1196,7 @@ pub(super) fn lower_stmt(
                     ),
                 );
                 func.push_to_block(ctx.current_block, LirInst::StoreVar(var.clone(), elem_val));
+                ctx.loop_vars.insert(var.clone());
 
                 let saved_loop = ctx.loop_exit;
                 let saved_loop_cond = ctx.loop_cond;
@@ -1233,7 +1284,8 @@ pub(super) fn lower_stmt(
                 .iter()
                 .map(|(n, ty, _default)| (n.clone(), ty.clone()))
                 .collect();
-            let captured_vars = collect_free_vars(&param_names, body);
+            let captured_vars =
+                super::expressions::captured_vars(lir, func, ctx, &param_names, body);
 
             // Create LIR parameters - captured vars come first as hidden params
             let mut lir_params: Vec<(String, LirType)> = captured_vars
@@ -1296,6 +1348,7 @@ pub(super) fn lower_stmt(
                 ptr_elem_sizes: std::collections::HashMap::new(),
                 var_ptr_elem_sizes: std::collections::HashMap::new(),
                 drop_kinds: std::collections::HashMap::new(),
+                kept_locals: Default::default(),
                 in_unsafe_context: false,
                 defer_scopes: vec![Vec::new()],
                 drop_scopes: vec![Vec::new()],
@@ -1303,9 +1356,18 @@ pub(super) fn lower_stmt(
                 try_defer_depths: Vec::new(),
                 suppress_exception_checks: false,
                 boxed_vars: HashSet::new(),
+                int_vars: std::collections::HashMap::new(),
+                big_values: std::collections::HashSet::new(),
+                big_vars: std::collections::HashSet::new(),
+                readers: Default::default(),
+                loop_vars: Default::default(),
+                int_values: std::collections::HashMap::new(),
             };
 
-            for (pname, _ty, default) in params {
+            for (pname, ty, default) in params {
+                if is_untyped(ty.as_ref()) || is_joined_by_add(ty.as_ref()) {
+                    nested_ctx.var_types.insert(pname.clone(), LirType::Ptr);
+                }
                 if let Some(default_expr) = default {
                     // Generate: if param == null { param = default }
                     let param_val = nested_func
@@ -1401,7 +1463,10 @@ pub(super) fn lower_stmt(
             // Lower try block - if there's a throw, it will jump directly to catch
             let try_loc = format!("{loc}.try");
             ctx.try_defer_depths.push(ctx.defer_scopes.len());
+            // Also in a defer, which waits for the end of its own exceptions.
+            let suppressed = std::mem::take(&mut ctx.suppress_exception_checks);
             lower_stmt(lir, func, ctx, try_block, &try_loc, drop_plan)?;
+            ctx.suppress_exception_checks = suppressed;
             ctx.try_defer_depths.pop();
 
             // Restore previous catch block
@@ -1425,6 +1490,12 @@ pub(super) fn lower_stmt(
                 LirInst::StoreVar(error_name.clone(), err_val),
             );
             func.set_var(error_name.clone(), err_val);
+            let kind = if ctx.kept_locals.contains(error_name) {
+                DropLoweringKind::Unknown
+            } else {
+                DropLoweringKind::Caught
+            };
+            let hidden_kind = ctx.drop_kinds.insert(error_name.clone(), kind);
             // Clear exception
             let clear_val = func.alloc_value();
             func.push_to_block(
@@ -1435,18 +1506,31 @@ pub(super) fn lower_stmt(
             let catch_loc = format!("{loc}.catch");
             lower_stmt(lir, func, ctx, catch_block, &catch_loc, drop_plan)?;
             if !is_block_terminated(func, ctx.current_block) {
+                emit_drops_for_location_only(func, ctx, drop_plan, loc, error_name);
                 func.push_to_block(ctx.current_block, LirInst::Jump(after_block));
             }
+            match hidden_kind {
+                Some(kind) => ctx.drop_kinds.insert(error_name.clone(), kind),
+                None => ctx.drop_kinds.remove(error_name),
+            };
 
             // Continue after try-catch
             ctx.current_block = after_block;
-            emit_drops_for_location(func, ctx, drop_plan, loc);
+            emit_drops_for_location_except(func, ctx, drop_plan, loc, Some(error_name));
             Ok(())
         }
 
         // Handle throw - store exception value and jump to catch block
         HirStmt::Throw(expr) => {
             let exc_val = lower_expr(lir, func, ctx, expr)?;
+            // The exception takes an owner over.
+            if !instance_readers::gives_owner(expr) {
+                let unused = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(unused, "aot_retain_instance".to_string(), vec![exc_val]),
+                );
+            }
             let throw_result = func.alloc_value();
             func.push_to_block(
                 ctx.current_block,
@@ -1457,12 +1541,12 @@ pub(super) fn lower_stmt(
             if let Some(catch_target) = ctx.catch_block {
                 // Emit defers from scopes inside the enclosing `try` block before jumping to catch
                 let target_depth = ctx.try_defer_depths.last().copied().unwrap_or(0);
-                emit_defers_until_depth(lir, func, ctx, target_depth, loc, drop_plan)?;
+                emit_defers_of_exception(lir, func, ctx, target_depth, loc, drop_plan)?;
                 emit_drops_for_location(func, ctx, drop_plan, loc);
                 func.push_to_block(ctx.current_block, LirInst::Jump(catch_target));
             } else {
                 // No try/catch - emit ALL defers then return null to exit the function
-                emit_all_defers(lir, func, ctx, loc, drop_plan)?;
+                emit_defers_of_exception(lir, func, ctx, 0, loc, drop_plan)?;
                 emit_drops_for_location(func, ctx, drop_plan, loc);
                 func.push_to_block(ctx.current_block, LirInst::Return(None));
             }
@@ -1776,5 +1860,54 @@ fn ensure_i64_val(func: &mut LirFunction, ctx: &mut LowerCtx, val: ValueId) -> V
             ctx.value_types.insert(val, LirType::I64);
             val
         }
+    }
+}
+
+/// Reading `target` gave a copy of a nested container, and `child` holds that
+/// copy after a change. Store it back into the container it came from, and
+/// that one into its own container, up to the variable.
+pub(super) fn write_back_nested(
+    lir: &mut LirModule,
+    func: &mut LirFunction,
+    ctx: &mut LowerCtx,
+    target: &HirExpr,
+    child: ValueId,
+) -> Result<(), String> {
+    if !is_stored_place(func, lir, target) {
+        return Ok(());
+    }
+    let (parent, setter, key) = match target {
+        HirExpr::MemberAccess(parent, field) => {
+            let key = func.alloc_value();
+            func.push_to_block(ctx.current_block, LirInst::ConstString(key, field.clone()));
+            (parent, "set_field", key)
+        }
+        HirExpr::Index(parent, index) => (parent, "set_index", lower_expr(lir, func, ctx, index)?),
+        _ => return Ok(()),
+    };
+    let parent_val = lower_expr(lir, func, ctx, parent)?;
+    let updated = func.alloc_value();
+    func.push_to_block(
+        ctx.current_block,
+        LirInst::CallBuiltin(updated, setter.to_string(), vec![parent_val, key, child]),
+    );
+    insert_exception_check(lir, func, ctx)?;
+    // Both setters change the parent in place, so its handle stays valid.
+    write_back_nested(lir, func, ctx, parent, parent_val)
+}
+
+/// Whether `expr` names storage: a variable, or a field or element of one that
+/// can be read twice without side effects.
+fn is_stored_place(func: &LirFunction, lir: &LirModule, expr: &HirExpr) -> bool {
+    match expr {
+        HirExpr::This => true,
+        HirExpr::LoadVar(name) => {
+            name == "self" || func.var_map.contains_key(name) || lir.globals.contains_key(name)
+        }
+        HirExpr::MemberAccess(parent, _) => is_stored_place(func, lir, parent),
+        HirExpr::Index(parent, index) => {
+            is_stored_place(func, lir, parent) && index.is_repeatable()
+        }
+        _ => false,
     }
 }

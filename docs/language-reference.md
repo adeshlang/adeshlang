@@ -102,7 +102,7 @@ The WASM backend currently supports numeric functions and returns; return infere
 
 - Arithmetic: `+ - * /`
 - Grouping: `(expr)`
-- Arrays: `[1,2,3]`
+- Arrays: `[1,2,3]`. `push(x)` adds an element; `pop()` removes the last element and returns it (`pop(i)` the one at index `i`), and raises an error on an empty array
 - Tuples: `(1,2,3)` with single-element tuple `(x,)`
 - Objects: `{ key: value }`
 - Sets: `{1,2,3}`
@@ -121,6 +121,19 @@ WASM supports `if/else` and `while` with numeric conditions compiled to integer 
 ## Errors
 
 - `throw Error("message")`; `try { ... } catch(e) { ... }`
+- `catch` gets the value that was thrown, whatever its type is. The runtime's own errors, such as `index out of bounds`, are texts.
+- Built-in classes: `Error`, and `UserError`, `RuntimeError`, `TypeError`, `ParseError`, `LexicalError` and `IoError`, which extend it. All have the fields `message` and `name`. `Error("m")` and `error("m")` without `new` make a `UserError`.
+- An error is printed as its message. `e instanceof Error` and `typeof(e)` tell its class.
+- Errors with fields of their own extend `Error`:
+
+  ```adesh
+  class NotFound extends Error {
+      key: string;
+      constructor(key: string) { super("no " + key); this.name = "NotFound"; this.key = key; }
+  }
+  try { throw new NotFound("user"); } catch (e) { if (e instanceof NotFound) { print(e.key); } else { throw e; } }
+  ```
+- `assert(cond, "message")`, `assert_eq(a, b)` and `assert_ne(a, b)` throw a text if they fail.
 - Rich diagnostics include file/line/col and caret (`LangError` in `src/parsing/error.rs`)
 
 ## Async and Concurrency
@@ -431,6 +444,7 @@ AdeshLang uses Rust-inspired ownership for deterministic, GC-free memory managem
 1. **Each value has a single owner**
 2. **Ownership can be transferred (moved)**
 3. **Values are dropped when owner goes out of scope**
+   The last value goes first. This also holds for the elements of an array.
 4. **No garbage collector** - deterministic cleanup
 
 ```adesh
@@ -479,15 +493,20 @@ All arithmetic operations have well-defined overflow behavior:
 
 ```adesh
 // Checked arithmetic (default)
-let a: u8 = 255u8;
-// let b = a + 1;    // Runtime error: overflow
+let a: u8 = 255;
+// let b: u8 = a + 1;    // Runtime error: integer overflow
 
 // Explicit wrapping (when needed)
-// let c = a.wrapping_add(1);  // Wraps to 0
+let c = a.wrapping_add(1);  // Wraps to 0
 
 // Saturating arithmetic
-// let d = a.saturating_add(1);  // Saturates at 255
+let d = a.saturating_add(1);  // Saturates at 255
 ```
+
+`wrapping_add`, `wrapping_sub`, `wrapping_mul`, `saturating_add`,
+`saturating_sub` and `saturating_mul` work on every integer type. The checks do
+not depend on the optimization level or build mode, and `try` / `catch` can
+catch the error. Integer division and remainder by zero are errors too.
 
 ### Comparison Operators
 
@@ -604,6 +623,32 @@ match option {
 // }  // ERROR: non-exhaustive pattern
 ```
 
+An arm can be a block. In a `match` that is a statement, `return`, `break` and
+`continue` act on the function or loop around it, as they do in an `if`:
+
+```adesh
+fn first_even(values: [Option<i64>]): Option<i64> {
+    for (value in values) {
+        match value {
+            Some(v) => { if (v % 2 == 0) { return Some(v); } },
+            None => { break; }
+        }
+    }
+    return None;
+}
+```
+
+In a `match` that gives a value, `return` is how a block gives the arm its
+value. It does not leave the function, and `break` and `continue` cannot be
+used to leave the block:
+
+```adesh
+let size = match option {
+    Some(x) => { let twice = x * 2; return twice; },
+    None => 0
+};
+```
+
 ### Loops
 
 Deterministic loop behavior:
@@ -673,6 +718,24 @@ let result = maybe_value
 ```
 
 ---
+
+### Errors in `defer`
+
+A `defer` block runs when its scope ends, also when an error ends it. The block
+registered last runs first, and all of them run. An error that a block lets out goes
+on to the next `catch`, in place of a `return` or `break`:
+
+```adesh
+fn save(): int {
+    defer { throw "could not close"; }
+    return 1;
+}
+
+try { print(save()); } catch (e) { print(e); }  // could not close
+```
+
+If another error is on its way already, the interpreter and the JITs go on with the
+newer one. Executables stop with "double exception during unwind cleanup".
 
 ## Concurrency Semantics
 
@@ -898,6 +961,49 @@ fn power(base: i64, exponent: i64 = 2): i64 {
 power(3);     // 9 (3^2)
 power(3, 3);  // 27 (3^3)
 ```
+
+### Default Values
+
+A parameter can have a default value, which a call without that argument uses.
+It is evaluated for each such call, and can use the parameters before it. A
+parameter without a default value is `null` then, which is an error if its type
+has no `null`.
+
+```adesh
+fn area(width, height = width) { return width * height; }
+
+println(area(3));     // 9
+println(area(3, 2));  // 6
+```
+
+Methods work the same way: the default value is the one of the method that runs.
+
+### Arrays and Dictionaries as Arguments
+
+A function works on the array, set or dictionary that the caller's variable
+holds. What it does to the elements is seen by the caller, and nothing is
+copied:
+
+```adesh
+let scores = [1, 2];
+
+fn add(list) {
+    list.push(3);   // changes `scores`
+    list = [9];     // `list` now holds another array; `scores` is unchanged
+}
+
+add(scores);
+```
+
+- Numbers, booleans, characters, strings, structs and enum values are copied:
+  changing the parameter does not change the caller's variable.
+- A class instance is a reference wherever it is stored.
+- An array that the caller reads out of a container or a field
+  (`add(rows[0])`) is a copy. Store the result to keep the change.
+- The ownership rules still apply: after a local array is passed to a plain
+  function, the caller can no longer use its name (`MEM-E001`), so two names
+  never compete for one array. Module variables and arguments of methods stay
+  usable, and show the change.
 
 ### Rest Parameters (Variadic)
 
@@ -1170,6 +1276,26 @@ print(is_even(4));  // true
 print(is_odd(4));   // false
 ```
 
+### Endless Recursion
+
+When too little of the stack is left for another call, the call throws. How many
+calls fit depends on the engine and on the size of the functions.
+
+```adesh
+fn forever(n: i64): i64 {
+    return forever(n + 1) + 1;
+}
+
+try {
+    forever(0);
+} catch (e) {
+    print(e);  // stack overflow: too many nested calls in forever
+}
+```
+
+Executables for targets other than Linux on x86-64 do not check this yet: there
+the program ends.
+
 ---
 
 ## Async Functions
@@ -1219,27 +1345,34 @@ async fn safe_fetch(url: string): Result<string, string> {
 
 ---
 
-## Function Overloading
+## Overloading
 
-AdeshLang supports type-based function overloading:
+A class can have several methods or constructors with one name. The number of
+arguments of the call selects one:
 
 ```adesh
-fn process(value: i64): string {
-    return "Integer: " + string(value);
+class Point {
+    x: float;
+    y: float;
+
+    constructor() { this.x = 0.0; this.y = 0.0; }
+    constructor(x: float, y: float) { this.x = x; this.y = y; }
+
+    fn move(by: float): float { return this.x + by; }
+    fn move(x: float, y: float): float { return this.x + x + this.y + y; }
 }
 
-fn process(value: string): string {
-    return "String: " + value;
-}
-
-fn process(value: f64): string {
-    return "Float: " + string(value);
-}
-
-print(process(42));      // "Integer: 42"
-print(process("hello")); // "String: hello"
-print(process(3.14));    // "Float: 3.14"
+let p = new Point(1.0, 2.0);
+print(p.move(1.0));       // 2.0
+print(p.move(1.0, 1.0));  // 5.0
 ```
+
+A call with a number of arguments that fits none throws "No overload matches 3
+arguments". In compiled code, overloads need different numbers of arguments: two that
+take as many are a compile error. So is a call through `...`, or of an object whose
+class the compiler does not know if the name can mean something else.
+
+Functions outside of classes cannot be overloaded yet: use one name for each type.
 
 ---
 

@@ -344,6 +344,7 @@ fn test_values_live_across_function_call_e2e() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     // Main has 10 values live across calls to multiply_by_two

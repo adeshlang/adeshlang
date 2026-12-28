@@ -2,6 +2,7 @@
 
 use crate::error::{ErrorCode, LinkError, LinkResult};
 use crate::object::ObjectFile;
+use crate::object::binary_reader::part;
 use crate::pe::header::*;
 use crate::section::{Section, SectionKind, flags};
 use crate::symbol::{Symbol, SymbolBinding, SymbolType, SymbolVisibility};
@@ -200,6 +201,15 @@ impl PeReader {
         let mut comdat_select: Vec<Option<u8>> = vec![None; num_sections];
         let mut comdat_assoc: Vec<Option<usize>> = vec![None; num_sections];
 
+        // Images and import objects may have no symbol table.
+        let num_symbols = if sym_ptr == 0 { 0 } else { num_symbols };
+        part(
+            bytes,
+            sym_ptr as u64,
+            num_symbols as u64 * 18,
+            "COFF symbol table",
+        )?;
+
         // String table is located immediately after the COFF symbol table
         let sym_table_end = num_symbols
             .checked_mul(18)
@@ -290,12 +300,9 @@ impl PeReader {
                 sec_flags |= flags::COMDAT;
             }
 
-            let data = if !matches!(kind, SectionKind::Bss | SectionKind::TBss)
-                && raw_data_ptr
-                    .checked_add(raw_data_size)
-                    .is_some_and(|end| end <= bytes.len())
-            {
-                bytes[raw_data_ptr..raw_data_ptr + raw_data_size].to_vec()
+            let data = if !matches!(kind, SectionKind::Bss | SectionKind::TBss) {
+                let what = format!("COFF section `{name}` of `{}`", path.display());
+                part(bytes, raw_data_ptr as u64, raw_data_size as u64, &what)?.to_vec()
             } else {
                 Vec::new()
             };
@@ -696,8 +703,21 @@ impl PeReader {
             let num_relocs =
                 u16::from_le_bytes(bytes[s_off + 32..s_off + 34].try_into().unwrap()) as usize;
 
-            if num_relocs > 0 && relocs_ptr > 0 && relocs_ptr + num_relocs * 10 <= bytes.len() {
-                for r_i in 0..num_relocs {
+            let characteristics =
+                u32::from_le_bytes(bytes[s_off + 36..s_off + 40].try_into().unwrap());
+
+            if num_relocs > 0 && relocs_ptr > 0 {
+                let table = "COFF relocation table";
+                // The first entry holds the count if it needs more than 16 bits.
+                let long = num_relocs == 0xFFFF && characteristics & IMAGE_SCN_LNK_NRELOC_OVFL != 0;
+                let num_relocs = if long {
+                    let count = part(bytes, relocs_ptr as u64, 4, table)?;
+                    u32::from_le_bytes(count.try_into().unwrap()) as usize
+                } else {
+                    num_relocs
+                };
+                part(bytes, relocs_ptr as u64, num_relocs as u64 * 10, table)?;
+                for r_i in usize::from(long)..num_relocs {
                     let r_off = relocs_ptr + r_i * 10;
                     let vaddr =
                         u32::from_le_bytes(bytes[r_off..r_off + 4].try_into().unwrap()) as u64;
@@ -707,11 +727,16 @@ impl PeReader {
                     let reloc_type =
                         u16::from_le_bytes(bytes[r_off + 8..r_off + 10].try_into().unwrap());
 
-                    let sym_name = if sym_idx < raw_symbol_names.len() {
-                        raw_symbol_names[sym_idx].clone()
-                    } else {
-                        String::new()
-                    };
+                    let sym_name = raw_symbol_names.get(sym_idx).cloned().ok_or_else(|| {
+                        LinkError::new(
+                            ErrorCode::InvalidObject,
+                            format!(
+                                "COFF relocation in section `{}` of `{}` names missing symbol {sym_idx}",
+                                sec.name,
+                                path.display()
+                            ),
+                        )
+                    })?;
 
                     let v_usize = vaddr as usize;
 

@@ -299,7 +299,7 @@ impl AdobV2 {
             };
 
             let reloc_count = reader.read_u32_le()? as usize;
-            let mut relocations = Vec::with_capacity(reloc_count);
+            let mut relocations = Vec::with_capacity(reloc_count.min(reader.remaining()));
 
             for _ in 0..reloc_count {
                 let r_off = reader.read_u64_le()?;

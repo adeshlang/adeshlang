@@ -16,7 +16,7 @@
 
 use super::errors::{MergeError, MergeErrorKind};
 use super::{BorrowId, BorrowStateMap, BranchInfo, CfgBorrowState, SourceSpan};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// Result of merging borrow states
 pub type MergeResult = Result<BorrowStateMap, MergeError>;
@@ -39,30 +39,40 @@ pub fn merge_states_with_recovery(
         return (predecessors[0].clone(), Vec::new());
     }
 
-    let mut all_vars: Vec<String> = predecessors
-        .iter()
-        .flat_map(|p| p.keys().cloned())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    all_vars.sort();
+    // Most variables are in the same state on every way here. Joining that
+    // state with itself gives it back.
+    let mut result = predecessors[0].clone();
+    let mut differing: Vec<&String> = Vec::new();
+    for (var, state) in predecessors[0] {
+        let unchanged = matches!(
+            state,
+            CfgBorrowState::Unborrowed | CfgBorrowState::Moved { .. }
+        ) && predecessors[1..].iter().all(|p| p.get(var) == Some(state));
+        if !unchanged {
+            differing.push(var);
+        }
+    }
+    for (at, other) in predecessors.iter().enumerate().skip(1) {
+        let new = |var: &&String| !predecessors[..at].iter().any(|p| p.contains_key(*var));
+        differing.extend(other.keys().filter(new));
+    }
+    differing.sort();
 
-    let mut result = HashMap::new();
     let mut errors = Vec::new();
 
-    for var in all_vars {
+    for var in differing {
         let states: Vec<&CfgBorrowState> = predecessors
             .iter()
-            .map(|p| p.get(&var).unwrap_or(&CfgBorrowState::Unborrowed))
+            .map(|p| p.get(var).unwrap_or(&CfgBorrowState::Unborrowed))
             .collect();
 
         match merge_single_var(var.clone(), &states, join_span) {
             Ok(merged) => {
-                result.insert(var, merged);
+                result.insert(var.clone(), merged);
             }
             Err(e) => {
                 errors.push(e);
-                result.insert(var, CfgBorrowState::Conflict { at: join_span });
+                result.insert(var.clone(), CfgBorrowState::Conflict { at: join_span });
             }
         }
     }

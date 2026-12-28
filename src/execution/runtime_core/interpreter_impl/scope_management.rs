@@ -97,7 +97,7 @@ pub const MAX_CHAIN_DEPTH: usize = 100;
 /// - Str (heap-allocated)
 /// - Array (heap-allocated)
 /// - Object (heap-allocated)
-/// - Functions (may have captured state)
+/// - Function literals (may have captured state)
 /// - Instances (heap-allocated fields)
 #[inline]
 pub fn is_copy_value(v: &Value) -> bool {
@@ -121,7 +121,7 @@ pub fn is_copy_value(v: &Value) -> bool {
             | Value::F64(_)
             // Enum constructors (like Some, None) are copyable
             | Value::EnumCtor(_, _)
-    )
+    ) || matches!(v, Value::UserFunction(function) if function.name != "<anon>")
 }
 
 /// Scope chain walker for debugging.

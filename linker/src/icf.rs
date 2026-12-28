@@ -2,9 +2,9 @@
 
 use crate::config::IcfMode;
 use crate::hash::fnv1a_64;
+use crate::names::{HashMap, HashSet};
 use crate::object::ObjectFile;
 use crate::symbol::SymbolBinding;
-use std::collections::{HashMap, HashSet};
 
 pub struct IcfEngine;
 
@@ -16,7 +16,7 @@ impl IcfEngine {
 
         // Map: hash -> list of (file_index, section_index, canonical_symbol_name)
         // Storing a bucket avoids missing valid folds on a hash collision.
-        let mut hashes: HashMap<u64, Vec<(usize, usize, String)>> = HashMap::new();
+        let mut hashes: HashMap<u64, Vec<(usize, usize, String)>> = HashMap::default();
         let mut folded_count = 0;
         let indexed_targets: HashSet<(usize, usize)> = objects
             .iter()
@@ -39,8 +39,8 @@ impl IcfEngine {
         // In Safe mode, functions whose addresses are taken (referenced from data
         // sections, absolute relocations, or exported) must not be folded.
         let address_taken: HashSet<(usize, usize)> = if mode == IcfMode::Safe {
-            let mut set = HashSet::new();
-            let mut def_index: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
+            let mut set = HashSet::default();
+            let mut def_index: HashMap<&str, Vec<(usize, usize)>> = HashMap::default();
             for (f_idx, obj) in objects.iter().enumerate() {
                 for sym in &obj.symbols {
                     if sym.is_defined
@@ -95,7 +95,7 @@ impl IcfEngine {
             }
             set
         } else {
-            HashSet::new()
+            HashSet::default()
         };
 
         for f_idx in 0..objects.len() {

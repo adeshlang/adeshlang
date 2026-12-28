@@ -103,6 +103,7 @@ fn test_e2e_nested_if_else_and_arithmetic() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let main_fn = HirFunction {
@@ -126,6 +127,7 @@ fn test_e2e_nested_if_else_and_arithmetic() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let hir = HirModule {
@@ -233,6 +235,7 @@ fn test_e2e_while_loop_with_break_and_continue() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let hir = HirModule {
@@ -297,6 +300,7 @@ fn test_e2e_match_expression_lowering() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let main_fn = HirFunction {
@@ -325,6 +329,7 @@ fn test_e2e_match_expression_lowering() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let hir = HirModule {
@@ -394,6 +399,7 @@ fn test_e2e_tuple_destructuring_and_operations() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let hir = HirModule {
@@ -459,6 +465,7 @@ fn test_e2e_memory_borrow_and_deref() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let hir = HirModule {
@@ -526,6 +533,7 @@ fn test_e2e_defer_execution_order() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let hir = HirModule {
@@ -578,6 +586,7 @@ fn test_e2e_indirect_lambda_calls() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let main_fn = HirFunction {
@@ -623,6 +632,7 @@ fn test_e2e_indirect_lambda_calls() {
         test_expect_fail: false,
         test_timeout: None,
         is_unsafe: false,
+        generic: None,
     };
 
     let hir = HirModule {

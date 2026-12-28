@@ -456,7 +456,7 @@ fn main() {
     print(Math.PI > 3.14, Math.sqrt(16.0));
 }
 "#,
-        "42 true\ntrue 4",
+        "42 true\ntrue 4.0",
     );
 }
 
@@ -787,7 +787,7 @@ fn main() {
     print(v[0] * 2.0);
 }
 "#,
-        "f64 f64\n1 2\n3\n3\n2",
+        "f64 f64\n1.0 2.0\n3.0\n3.0\n2.0",
     );
 }
 

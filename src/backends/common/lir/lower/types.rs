@@ -60,6 +60,18 @@ pub(super) fn hir_type_to_lir_type(hir_type: &HirType) -> LirType {
     }
 }
 
+/// Whether a variable of the declared type `ty` can hold any value. Its word is
+/// an integer or a handle then.
+pub(super) fn is_untyped(ty: Option<&HirType>) -> bool {
+    matches!(ty, None | Some(HirType::Any | HirType::Unknown))
+}
+
+/// Whether `+` joins values of the declared type `ty`, whose words would pass
+/// for integers without their type.
+pub(super) fn is_joined_by_add(ty: Option<&HirType>) -> bool {
+    matches!(ty, Some(HirType::String | HirType::Array(..)))
+}
+
 pub(super) fn hir_type_to_lir(ty: Option<&HirType>) -> LirType {
     match ty {
         Some(HirType::Int) => LirType::I64,
@@ -123,6 +135,16 @@ pub(super) fn apply_type_conversion(
     val: ValueId,
     hir_type: &HirType,
 ) -> Result<ValueId, String> {
+    let is_float = matches!(hir_type, HirType::Float | HirType::F64 | HirType::F32);
+    let val = if is_float && _ctx.big_values.contains(&val) {
+        // The builtins below would convert the handle of a BigInt.
+        let number = func.alloc_value();
+        func.push_to_block(_ctx.current_block, LirInst::I64ToF64(number, val));
+        _ctx.value_types.insert(number, LirType::F64);
+        number
+    } else {
+        val
+    };
     match hir_type {
         HirType::Int => {
             if matches!(
@@ -268,6 +290,7 @@ pub(super) fn apply_type_conversion(
                 _ctx.current_block,
                 LirInst::CallBuiltin(result, "str".to_string(), vec![val]),
             );
+            _ctx.value_types.insert(result, LirType::Ptr);
             Ok(result)
         }
         HirType::Char => {
@@ -276,6 +299,7 @@ pub(super) fn apply_type_conversion(
                 _ctx.current_block,
                 LirInst::CallBuiltin(result, "char".to_string(), vec![val]),
             );
+            _ctx.value_types.insert(result, LirType::Ptr);
             Ok(result)
         }
         HirType::Bool => {
@@ -353,5 +377,30 @@ pub(super) fn apply_type_conversion(
             // No conversion needed for other types
             Ok(val)
         }
+    }
+}
+
+/// The type of a value that has type `a` on one path and `b` on another.
+/// Values with different machine representations are held as handles.
+pub(super) fn join_types(a: LirType, b: LirType) -> LirType {
+    let is_int = |ty| {
+        matches!(
+            ty,
+            LirType::I8
+                | LirType::I16
+                | LirType::I32
+                | LirType::I64
+                | LirType::U8
+                | LirType::U16
+                | LirType::U32
+                | LirType::U64
+        )
+    };
+    if a == b {
+        a
+    } else if is_int(a) && is_int(b) {
+        LirType::I64
+    } else {
+        LirType::Ptr
     }
 }

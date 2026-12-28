@@ -9,14 +9,18 @@ fn native_cycle_break_only_severs_edges_reaching_root() {
         adesh_rt_arc_new, adesh_rt_arc_set, aot_free_handle, aot_store_value,
     };
     fn new_owner() -> u64 {
-        let payload = aot_store_value(RuntimeValue::Array(vec![]));
+        let payload = aot_store_value(RuntimeValue::Array(vec![].into()));
         let owner = adesh_rt_arc_new(payload);
         aot_free_handle(payload);
         owner
     }
     fn link(owner: u64, edges: &[u64]) {
         let payload = aot_store_value(RuntimeValue::Array(
-            edges.iter().map(|id| RuntimeValue::U64(*id)).collect(),
+            edges
+                .iter()
+                .map(|id| RuntimeValue::U64(*id))
+                .collect::<Vec<_>>()
+                .into(),
         ));
         adesh_rt_arc_set(owner, payload);
         aot_free_handle(payload);

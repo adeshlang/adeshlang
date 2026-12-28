@@ -17,6 +17,7 @@
 
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::runtime::scheduler::{global_scheduler, num_workers, set_global_workers};
+use crate::runtime::simd::ops::like_inputs;
 use crate::runtime::stdlib_src::concurrency::helpers::{CrossThread, call_fn};
 use crate::stdlib::registry::BuiltinRegistry;
 use rayon::prelude::*;
@@ -732,7 +733,7 @@ fn builtin_sum(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Str
                 })
                 .sum()
         });
-        return Ok(Value::Number(total));
+        return Ok(like_inputs(&[&args[0]], Value::Number(total)));
     }
 
     let cross_arr: Vec<CrossThread> = arr.into_iter().map(CrossThread).collect();
@@ -743,7 +744,7 @@ fn builtin_sum(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Str
             .map(|v| value_to_f64(&v.get_value()))
             .sum()
     });
-    Ok(Value::Number(total))
+    Ok(like_inputs(&[&args[0]], Value::Number(total)))
 }
 
 /// Parallel.product(array) -> number
@@ -764,7 +765,7 @@ fn builtin_product(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value,
             .map(|v| value_to_f64(&v.get_value()))
             .product()
     });
-    Ok(Value::Number(prod))
+    Ok(like_inputs(&[&args[0]], Value::Number(prod)))
 }
 
 /// Parallel.min(array) -> number
@@ -785,7 +786,7 @@ fn builtin_min(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Str
             .map(|v| value_to_f64(&v.get_value()))
             .reduce(|| f64::INFINITY, |a, b| a.min(b))
     });
-    Ok(Value::Number(min_val))
+    Ok(like_inputs(&[&args[0]], Value::Number(min_val)))
 }
 
 /// Parallel.max(array) -> number
@@ -806,7 +807,7 @@ fn builtin_max(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Str
             .map(|v| value_to_f64(&v.get_value()))
             .reduce(|| f64::NEG_INFINITY, |a, b| a.max(b))
     });
-    Ok(Value::Number(max_val))
+    Ok(like_inputs(&[&args[0]], Value::Number(max_val)))
 }
 
 /// Parallel.mean(array) -> number
@@ -818,11 +819,11 @@ fn builtin_mean(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, St
     if arr.is_empty() {
         return Ok(Value::Number(f64::NAN));
     }
-    let sum_val = builtin_sum(_env, args)?;
-    if let Value::Number(s) = sum_val {
-        Ok(Value::Number(s / arr.len() as f64))
-    } else {
-        Err("Parallel.mean: unexpected sum value".to_string())
+    let count = arr.len() as f64;
+    match builtin_sum(_env, args)? {
+        Value::Number(sum) => Ok(Value::Number(sum / count)),
+        Value::F64(sum) => Ok(Value::F64(sum / count)),
+        _ => Err("Parallel.mean: unexpected sum value".to_string()),
     }
 }
 
@@ -856,7 +857,7 @@ fn builtin_dot(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Str
             .sum()
     });
 
-    Ok(Value::Number(total))
+    Ok(like_inputs(&[&args[0], &args[1]], Value::Number(total)))
 }
 
 // ============================================================================

@@ -319,7 +319,9 @@ fn phase19_3_closures_and_enums_use_tracked_alloc_not_aot_alloc() {
             return Boxed::Val(v);
         }
         fn main(): int {
-            let f = fn(x) { return x + 1; };
+            // Without a captured variable it would need no memory at all.
+            let one = 1;
+            let f = fn(x) { return x + one; };
             let e = Boxed::Val(41);
             let r = match e {
                 Boxed::Val(v) => f(v),
@@ -344,14 +346,22 @@ fn phase19_3_closures_and_enums_use_tracked_alloc_not_aot_alloc() {
         "expected adesh_rt_alloc_closure for escaping lambda: {:?}",
         module.imports
     );
+    // An enum value is a counted value of the runtime, whether it escapes or
+    // not, and has to be released. Cells from
+    // `adesh_rt_alloc_enum` were never freed.
     assert!(
-        module_calls_symbol(&module, "adesh_rt_alloc_tracked"),
-        "expected adesh_rt_alloc_tracked for non-escaping enum: {:?}",
+        module_calls_symbol(&module, "aot_make_enum"),
+        "expected aot_make_enum for enum values: {:?}",
         module.imports
     );
     assert!(
-        module_calls_symbol(&module, "adesh_rt_alloc_enum"),
-        "expected adesh_rt_alloc_enum for escaping enum: {:?}",
+        module_calls_symbol(&module, "aot_release_handle"),
+        "enum values must be released: {:?}",
+        module.imports
+    );
+    assert!(
+        !module_calls_symbol(&module, "adesh_rt_alloc_enum"),
+        "enum values must not be cells that nothing frees: {:?}",
         module.imports
     );
 }
@@ -1073,4 +1083,53 @@ fn phase19_5_elf_catch_binds_unboxed_payload() {
         "catch variable must hold the unboxed thrown int, stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// A word next to the frame, or one that belongs to another variable, could
+/// move into a register behind the back of the code that holds its address.
+#[test]
+fn frame_addresses_stay_inside_the_frame() {
+    use adesh_codegen::machine_ir::{MachineInstruction, MachineOperand, MachineRegister};
+    let module = lower_module(
+        r#"
+fn sum(numbers: [i64], weights: [f64]): i64 {
+    let total: i64 = 0;
+    for (let i: i64 = 0; i < numbers.length; i = i + 1) {
+        if (weights[i] > 0.5) { total = total + numbers[i]; }
+    }
+    return total;
+}
+print(sum([1, 2, 3], [0.25, 1.5, 2.5]));
+"#,
+    );
+    let mut seen = 0;
+    for function in &module.functions {
+        for block in &function.blocks {
+            for pair in block.instructions.windows(2) {
+                let [
+                    MachineInstruction::Move {
+                        dst,
+                        src: MachineOperand::Register(MachineRegister::Physical(base)),
+                    },
+                    MachineInstruction::Sub {
+                        dst: address,
+                        src: MachineOperand::Immediate(distance),
+                    },
+                ] = pair
+                else {
+                    continue;
+                };
+                if dst == address && base.0 == 5 {
+                    seen += 1;
+                    assert!(
+                        (8..=function.stack_size as i64).contains(distance),
+                        "{} takes the address of rbp-{distance}, its frame has {} bytes",
+                        function.name,
+                        function.stack_size
+                    );
+                }
+            }
+        }
+    }
+    assert!(seen > 0, "no frame address in the module");
 }

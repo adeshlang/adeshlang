@@ -445,7 +445,7 @@ impl DropPlanner {
             HirStmt::TryCatch {
                 try_block,
                 catch_block,
-                ..
+                error_name,
             } => {
                 // Handle try block
                 let entry = scopes.clone();
@@ -458,8 +458,18 @@ impl DropPlanner {
                     }
                 }
                 *scopes = entry.clone();
-                // Handle catch block
-                scopes.drops_by_scope.push(Vec::new());
+                // Handle catch block, which owns what was thrown. Drops go by
+                // name, so one that hides another variable is left alive.
+                let is_hiding = scopes
+                    .drops_by_scope
+                    .iter()
+                    .flatten()
+                    .any(|v| v == error_name);
+                scopes.drops_by_scope.push(if is_hiding {
+                    Vec::new()
+                } else {
+                    vec![error_name.clone()]
+                });
                 self.plan_stmt(
                     format!("{loc}.catch"),
                     catch_block,
@@ -811,6 +821,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let planner = DropPlanner::new();
         let plan = planner.plan(&f);
@@ -846,6 +857,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let planner = DropPlanner::new();
         let plan = planner.plan(&f);
@@ -890,6 +902,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let planner = DropPlanner::new();
         let plan = planner.plan(&f);
@@ -960,6 +973,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         let break_drops: Vec<_> = plan
@@ -1005,6 +1019,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         assert!(
@@ -1047,6 +1062,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         assert!(
@@ -1103,6 +1119,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         let throw_vars: Vec<_> = plan
@@ -1151,6 +1168,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         assert!(
@@ -1213,6 +1231,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         assert!(
@@ -1270,6 +1289,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         assert_eq!(
@@ -1312,6 +1332,7 @@ mod tests {
             test_expect_fail: false,
             test_timeout: None,
             is_unsafe: false,
+            generic: None,
         };
         let plan = DropPlanner::new().plan(&f);
         let ret_vars: Vec<_> = plan

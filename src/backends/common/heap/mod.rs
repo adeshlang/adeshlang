@@ -563,6 +563,13 @@ pub fn size_of_checked(ptr: u64) -> Result<usize, String> {
         })
 }
 
+/// Whether `word` is a pointer that `alloc` returned, freed or not.
+pub fn is_allocation(word: u64) -> bool {
+    let allocations = GLOBAL_ALLOCATIONS.lock();
+    let allocations = allocations.unwrap_or_else(std::sync::PoisonError::into_inner);
+    allocations.contains_key(&decode_handle(word))
+}
+
 /// Get element size in bytes recorded for the pointer
 #[inline]
 pub fn elem_size_of_ptr(ptr: u64) -> Result<usize, String> {

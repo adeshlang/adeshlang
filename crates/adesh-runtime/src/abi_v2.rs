@@ -528,7 +528,9 @@ pub unsafe extern "C" fn adesh_v2_string_new(ptr: *const u8, len: usize) -> Repl
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_v2_array_new() -> Reply {
-    reply(boundary(|| encode(crate::RuntimeValue::Array(Vec::new()))))
+    reply(boundary(|| {
+        encode(crate::RuntimeValue::Array(Vec::new().into()))
+    }))
 }
 
 #[cfg(test)]

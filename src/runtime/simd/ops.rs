@@ -3,12 +3,106 @@
 //! Fast paths for element-wise numeric array operations.
 //! Uses native SIMD when profitable, scalar fallback otherwise.
 
+use crate::execution::runtime_core::ops::is_float;
 use crate::parsing::ast::Value;
 use crate::runtime::simd::broadcast::{
     BroadcastMode, broadcast_scalar_left, broadcast_scalar_right, detect_broadcast,
 };
 use crate::runtime::simd::cpu_features::cpu_features;
 use crate::runtime::simd::fusion::{fused_mul_add, fused_sqrt_mul_add};
+
+/// Whether an operand is a float or an array that holds one.
+fn has_floats(value: &Value) -> bool {
+    match value {
+        Value::Array(a) | Value::RawArray(_, a) => a.iter().any(is_float),
+        Value::DynArray(d) => d.data.iter().any(is_float),
+        other => is_float(other),
+    }
+}
+
+fn as_floats(result: Value) -> Value {
+    match result {
+        Value::Number(n) => Value::F64(n),
+        Value::Array(a) => Value::Array(a.into_iter().map(as_floats).collect()),
+        other => other,
+    }
+}
+
+/// The numbers computed from `inputs`: floats if one of the inputs holds a
+/// float, as in scalar arithmetic.
+pub fn like_inputs(inputs: &[&Value], result: Value) -> Value {
+    if inputs.iter().any(|input| has_floats(input)) {
+        as_floats(result)
+    } else {
+        result
+    }
+}
+
+/// Element-wise array addition (NumPy-style, not concatenation)
+pub fn array_add(left: &Value, right: &Value) -> Result<Value, String> {
+    let result = add_numbers(left, right)?;
+    Ok(like_inputs(&[left, right], result))
+}
+
+/// Element-wise array subtraction
+pub fn array_sub(left: &Value, right: &Value) -> Result<Value, String> {
+    let result = sub_numbers(left, right)?;
+    Ok(like_inputs(&[left, right], result))
+}
+
+/// Element-wise array multiplication
+pub fn array_mul(left: &Value, right: &Value) -> Result<Value, String> {
+    let result = mul_numbers(left, right)?;
+    Ok(like_inputs(&[left, right], result))
+}
+
+/// Element-wise array division
+pub fn array_div(left: &Value, right: &Value) -> Result<Value, String> {
+    let result = div_numbers(left, right)?;
+    Ok(like_inputs(&[left, right], result))
+}
+
+/// Array sum reduction
+pub fn array_sum(arr: &Value) -> Result<Value, String> {
+    let result = sum_numbers(arr)?;
+    Ok(like_inputs(&[arr], result))
+}
+
+/// Array mean
+pub fn array_mean(arr: &Value) -> Result<Value, String> {
+    let result = mean_numbers(arr)?;
+    Ok(like_inputs(&[arr], result))
+}
+
+/// Array min
+pub fn array_min(arr: &Value) -> Result<Value, String> {
+    let result = min_numbers(arr)?;
+    Ok(like_inputs(&[arr], result))
+}
+
+/// Array max
+pub fn array_max(arr: &Value) -> Result<Value, String> {
+    let result = max_numbers(arr)?;
+    Ok(like_inputs(&[arr], result))
+}
+
+/// Element-wise abs
+pub fn array_abs(arr: &Value) -> Result<Value, String> {
+    let result = abs_numbers(arr)?;
+    Ok(like_inputs(&[arr], result))
+}
+
+/// Dot product of two arrays
+pub fn array_dot(a: &Value, b: &Value) -> Result<Value, String> {
+    let result = dot_numbers(a, b)?;
+    Ok(like_inputs(&[a, b], result))
+}
+
+/// Fused: c = a * b + d
+pub fn array_fused_mul_add(a: &Value, b: &Value, d: &Value) -> Result<Value, String> {
+    let result = fused_mul_add_numbers(a, b, d)?;
+    Ok(like_inputs(&[a, b, d], result))
+}
 
 /// Extract f64 slice from numeric array for SIMD processing
 fn extract_f64_slice(arr: &[Value]) -> Option<Vec<f64>> {
@@ -81,8 +175,7 @@ fn simd_div_f64(a: &[f64], b: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Element-wise array addition (NumPy-style, not concatenation)
-pub fn array_add(left: &Value, right: &Value) -> Result<Value, String> {
+fn add_numbers(left: &Value, right: &Value) -> Result<Value, String> {
     match detect_broadcast(left, right) {
         BroadcastMode::ElementWise => {
             let (la, ra) = extract_arrays(left, right)?;
@@ -126,8 +219,7 @@ pub fn array_add(left: &Value, right: &Value) -> Result<Value, String> {
     }
 }
 
-/// Element-wise array subtraction
-pub fn array_sub(left: &Value, right: &Value) -> Result<Value, String> {
+fn sub_numbers(left: &Value, right: &Value) -> Result<Value, String> {
     match detect_broadcast(left, right) {
         BroadcastMode::ElementWise => {
             let (la, ra) = extract_arrays(left, right)?;
@@ -159,8 +251,7 @@ pub fn array_sub(left: &Value, right: &Value) -> Result<Value, String> {
     }
 }
 
-/// Element-wise array multiplication
-pub fn array_mul(left: &Value, right: &Value) -> Result<Value, String> {
+fn mul_numbers(left: &Value, right: &Value) -> Result<Value, String> {
     match detect_broadcast(left, right) {
         BroadcastMode::ElementWise => {
             let (la, ra) = extract_arrays(left, right)?;
@@ -198,8 +289,7 @@ pub fn array_mul(left: &Value, right: &Value) -> Result<Value, String> {
     }
 }
 
-/// Element-wise array division
-pub fn array_div(left: &Value, right: &Value) -> Result<Value, String> {
+fn div_numbers(left: &Value, right: &Value) -> Result<Value, String> {
     match detect_broadcast(left, right) {
         BroadcastMode::ElementWise => {
             let (la, ra) = extract_arrays(left, right)?;
@@ -231,8 +321,7 @@ pub fn array_div(left: &Value, right: &Value) -> Result<Value, String> {
     }
 }
 
-/// Array sum reduction
-pub fn array_sum(arr: &Value) -> Result<Value, String> {
+fn sum_numbers(arr: &Value) -> Result<Value, String> {
     let data = extract_single_array(arr)?;
     if let Some(f64_data) = extract_f64_slice(&data) {
         let lanes = cpu_features().simd_lanes_f64().max(1);
@@ -255,13 +344,12 @@ pub fn array_sum(arr: &Value) -> Result<Value, String> {
     Ok(Value::Number(acc))
 }
 
-/// Array mean
-pub fn array_mean(arr: &Value) -> Result<Value, String> {
+fn mean_numbers(arr: &Value) -> Result<Value, String> {
     let data = extract_single_array(arr)?;
     if data.is_empty() {
         return Ok(Value::Number(f64::NAN));
     }
-    let sum = array_sum(arr)?;
+    let sum = sum_numbers(arr)?;
     if let Value::Number(s) = sum {
         Ok(Value::Number(s / data.len() as f64))
     } else {
@@ -269,8 +357,7 @@ pub fn array_mean(arr: &Value) -> Result<Value, String> {
     }
 }
 
-/// Array min
-pub fn array_min(arr: &Value) -> Result<Value, String> {
+fn min_numbers(arr: &Value) -> Result<Value, String> {
     let data = extract_single_array(arr)?;
     if data.is_empty() {
         return Err("min of empty array".to_string());
@@ -282,8 +369,7 @@ pub fn array_min(arr: &Value) -> Result<Value, String> {
     Ok(Value::Number(min))
 }
 
-/// Array max
-pub fn array_max(arr: &Value) -> Result<Value, String> {
+fn max_numbers(arr: &Value) -> Result<Value, String> {
     let data = extract_single_array(arr)?;
     if data.is_empty() {
         return Err("max of empty array".to_string());
@@ -295,8 +381,7 @@ pub fn array_max(arr: &Value) -> Result<Value, String> {
     Ok(Value::Number(max))
 }
 
-/// Element-wise abs
-pub fn array_abs(arr: &Value) -> Result<Value, String> {
+fn abs_numbers(arr: &Value) -> Result<Value, String> {
     let data = extract_single_array(arr)?;
     Ok(Value::Array(
         data.iter()
@@ -310,13 +395,12 @@ pub fn array_sqrt(arr: &Value) -> Result<Value, String> {
     let data = extract_single_array(arr)?;
     Ok(Value::Array(
         data.iter()
-            .map(|v| Value::Number(value_to_f64(v).sqrt()))
+            .map(|v| Value::F64(value_to_f64(v).sqrt()))
             .collect(),
     ))
 }
 
-/// Dot product of two arrays
-pub fn array_dot(a: &Value, b: &Value) -> Result<Value, String> {
+fn dot_numbers(a: &Value, b: &Value) -> Result<Value, String> {
     let (la, ra) = extract_arrays(a, b)?;
     if la.len() != ra.len() {
         return Err("dot product: length mismatch".to_string());
@@ -342,8 +426,7 @@ pub fn array_dot(a: &Value, b: &Value) -> Result<Value, String> {
     Ok(Value::Number(acc))
 }
 
-/// Fused: c = a * b + d
-pub fn array_fused_mul_add(a: &Value, b: &Value, d: &Value) -> Result<Value, String> {
+fn fused_mul_add_numbers(a: &Value, b: &Value, d: &Value) -> Result<Value, String> {
     let la = extract_single_array(a)?;
     let lb = extract_single_array(b)?;
     let ld = extract_single_array(d)?;
@@ -355,7 +438,8 @@ pub fn array_fused_sqrt_mul_add(a: &Value, b: &Value, c: &Value) -> Result<Value
     let la = extract_single_array(a)?;
     let lb = extract_single_array(b)?;
     let lc = extract_single_array(c)?;
-    Ok(Value::Array(fused_sqrt_mul_add(&la, &lb, &lc)?))
+    let roots = fused_sqrt_mul_add(&la, &lb, &lc)?;
+    Ok(as_floats(Value::Array(roots)))
 }
 
 // --- Helpers ---
@@ -391,6 +475,8 @@ fn value_to_f64(v: &Value) -> f64 {
         Value::I32(n) => *n as f64,
         Value::U64(n) => *n as f64,
         Value::U32(n) => *n as f64,
+        Value::I16(n) => *n as f64,
+        Value::U16(n) => *n as f64,
         Value::I8(n) => *n as f64,
         Value::U8(n) => *n as f64,
         _ => 0.0,

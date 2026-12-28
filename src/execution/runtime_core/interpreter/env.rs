@@ -27,10 +27,75 @@ pub struct Env {
     pub ownership: HashMap<String, Arc<OwnershipTracker>>,
     pub defers: Vec<Box<Stmt>>, // Defer stack for LIFO execution
     pub is_captured: bool,
+    /// Whether this is the outermost scope of a function call.
+    pub(crate) is_call: bool,
     binding_order: Vec<String>,
+    /// Parameters that name an array or dictionary of the caller.
+    aliases: Vec<(String, Binding)>,
+    /// Variables of `let` that got an array, a dictionary or the like. A
+    /// parameter or a loop variable can hold a container of somebody else.
+    containers: Vec<String>,
+}
+
+/// A variable: the scope that holds it and its name there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub env: usize,
+    pub name: String,
 }
 
 impl Env {
+    /// The caller's variable that `name` stands for in this scope.
+    #[inline]
+    pub(crate) fn alias_of(&self, name: &str) -> Option<&Binding> {
+        if self.aliases.is_empty() {
+            return None;
+        }
+        self.aliases
+            .iter()
+            .find_map(|(alias, target)| (alias == name).then_some(target))
+    }
+
+    /// Make `name` stand for the caller's variable `target`.
+    ///
+    /// `target` must hold a value, not be an alias itself, and belong to a
+    /// scope that outlives this one or its next `reset`.
+    pub(crate) fn alias(&mut self, name: String, target: Binding) {
+        self.values.remove(&name);
+        self.aliases.retain(|(alias, _)| *alias != name);
+        self.aliases.push((name, target));
+    }
+
+    /// Every parameter that stands for a variable of the caller.
+    pub(crate) fn aliases(&self) -> &[(String, Binding)] {
+        &self.aliases
+    }
+}
+
+impl Env {
+    /// Note that `let` declared `name`, so that instances in its value end with
+    /// this scope.
+    pub(crate) fn note_container(&mut self, name: &str) {
+        let is_container = matches!(
+            self.values.get(name),
+            Some(
+                Value::Array(_)
+                    | Value::RawArray(..)
+                    | Value::DynArray(_)
+                    | Value::Tuple(_)
+                    | Value::Object(_)
+                    | Value::Set(_)
+            )
+        );
+        if is_container && !self.is_container(name) {
+            self.containers.push(name.to_string());
+        }
+    }
+
+    pub(crate) fn is_container(&self, name: &str) -> bool {
+        self.containers.iter().any(|container| container == name)
+    }
+
     /// Declaration order of currently tracked bindings.
     pub(crate) fn binding_order_snapshot(&self) -> Vec<String> {
         self.binding_order.clone()
@@ -50,7 +115,10 @@ impl Env {
             ownership: HashMap::default(),
             defers: Vec::new(),
             is_captured: false,
+            is_call: false,
             binding_order: Vec::new(),
+            aliases: Vec::new(),
+            containers: Vec::new(),
         }
     }
 
@@ -66,7 +134,10 @@ impl Env {
             ownership: HashMap::default(),
             defers: Vec::new(),
             is_captured: false,
+            is_call: false,
             binding_order: Vec::with_capacity(cap),
+            aliases: Vec::new(),
+            containers: Vec::new(),
         }
     }
 
@@ -74,6 +145,10 @@ impl Env {
     /// Overwriting a live binding does not change its position.
     pub fn insert_value(&mut self, name: String, value: Value) -> Option<Value> {
         use std::collections::hash_map::Entry;
+        if !self.aliases.is_empty() {
+            // The name now has a value of its own.
+            self.aliases.retain(|(alias, _)| *alias != name);
+        }
         match self.values.entry(name) {
             Entry::Occupied(mut slot) => Some(slot.insert(value)),
             Entry::Vacant(slot) => {
@@ -89,6 +164,8 @@ impl Env {
         self.values.clear();
         self.type_ann.clear();
         self.binding_order.clear();
+        self.aliases.clear();
+        self.containers.clear();
     }
 
     /// Reset the environment for reuse (scope recycling).
@@ -111,6 +188,8 @@ impl Env {
                 }
             }
         }
+        self.aliases.clear();
+        self.containers.clear();
         self.values.clear();
         if self.values.capacity() > 1024 {
             self.values.shrink_to(64);
@@ -137,6 +216,7 @@ impl Env {
             self.defers.shrink_to_fit();
         }
         self.is_captured = false;
+        self.is_call = false;
         if let Some(payload) = first_panic {
             if !already_unwinding {
                 std::panic::resume_unwind(payload);

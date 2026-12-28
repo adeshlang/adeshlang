@@ -3838,6 +3838,7 @@ Created comprehensive build argument parser with support for:
 --emit <type>          Output type (exe, lib, obj, shared, asm)
 --library, --lib       Static library
 --shared, --dylib      Shared library
+--emit-boxing-report   List for each function where values leave registers, and why
 ```
 
 #### Build Modes

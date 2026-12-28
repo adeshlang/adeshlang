@@ -5,6 +5,7 @@
 //! memory accesses, alias facts, loop dependencies, reductions, and typed
 //! rejection reasons. No transformation is enabled by these facts.
 
+use crate::fast_hash::{HashMap, HashSet};
 use crate::machine_ir::{
     MachineFunction, MachineInstruction, MachineOperand, MachineRegister, VirtualRegister,
 };
@@ -12,7 +13,6 @@ use crate::opt::alias_analysis::{AliasAnalysis, AliasResult};
 use crate::opt::dominance::DominatorTree;
 use crate::opt::induction::analyze_induction_variables;
 use crate::opt::loop_analysis::LoopInfo;
-use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::time::Instant;
@@ -824,7 +824,7 @@ fn loop_dependencies(
         }
     }
 
-    let mut definitions: HashMap<VirtualRegister, (u32, usize)> = HashMap::new();
+    let mut definitions: HashMap<VirtualRegister, (u32, usize)> = HashMap::default();
     for block in &func.blocks {
         if !natural_loop.block_ids.contains(&block.id) {
             continue;

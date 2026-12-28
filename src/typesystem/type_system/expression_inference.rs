@@ -192,6 +192,38 @@ fn array_broadcast_binary(lt: &Ty, rt: &Ty) -> Option<Ty> {
     }
 }
 
+/// Refuse a value that a field of a struct cannot hold.
+fn check_field_store(object: &Ty, field: &str, value: &Expr, found: &Ty) -> Result<(), String> {
+    let Ty::Record { required, .. } = object else {
+        return Ok(());
+    };
+    match required.iter().find(|(name, _)| name == field) {
+        Some((_, declared))
+            if !matches!(declared, Ty::Any | Ty::Unknown | Ty::Null)
+                && !expr_matches_expected_type(value, found, declared) =>
+        {
+            Err(format!(
+                "type mismatch assigning to field '{field}': expected {declared}, found {found}"
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The type of arithmetic with a value that is a number of one of several types.
+fn one_number(ty: Ty) -> Ty {
+    match &ty {
+        Ty::Union(choices) if choices.iter().all(is_numeric) => {
+            let mut choices = choices.iter().cloned();
+            let first = choices.next();
+            first
+                .and_then(|first| choices.try_fold(first, |a, b| numeric_result_type(&a, &b)))
+                .unwrap_or(ty)
+        }
+        _ => ty,
+    }
+}
+
 pub(crate) fn infer_expr_type(
     e: &Expr,
     env: &mut Vec<FastMap<String, Ty>>,
@@ -333,6 +365,24 @@ pub(crate) fn infer_expr_type(
                     }
                     set_var(env, name, final_ty.clone());
                     Ok(final_ty)
+                }
+                // `delete object.field` stores null.
+                ExprKind::Get(object, field)
+                    if *_op != crate::parsing::ast::TokenKind::NullCoalesceEqual
+                        && rt != Ty::Null =>
+                {
+                    let object = infer_expr_type(
+                        object,
+                        env,
+                        fns,
+                        fns_type_params,
+                        fns_ret_types,
+                        aliases,
+                        generic_aliases,
+                        type_params,
+                    )?;
+                    check_field_store(&object, field, rhs, &rt)?;
+                    Ok(rt)
                 }
                 _ => Ok(rt),
             }
@@ -479,6 +529,9 @@ pub(crate) fn infer_expr_type(
                 generic_aliases,
                 type_params,
             )?;
+            // An element of `[x, 1]` has the type of `x` or of the literal.
+            let lt = one_number(lt);
+            let rt = one_number(rt);
             let l_base = match &lt {
                 Ty::Nullable(inner) => &**inner,
                 other => other,
@@ -849,8 +902,8 @@ pub(crate) fn infer_expr_type(
                 _ => Ok(Ty::Any),
             }
         }
-        ExprKind::Set(obj, _key, val) => {
-            let _ = infer_expr_type(
+        ExprKind::Set(obj, key, val) => {
+            let object = infer_expr_type(
                 obj,
                 env,
                 fns,
@@ -870,6 +923,7 @@ pub(crate) fn infer_expr_type(
                 generic_aliases,
                 type_params,
             )?;
+            check_field_store(&object, key, val, &vt)?;
             Ok(vt)
         }
         ExprKind::Fn(params, body, _is_async) => {
@@ -952,6 +1006,18 @@ pub(crate) fn infer_expr_type(
                                     t
                                 });
                             }
+                        }
+                        StmtKind::Block(bs)
+                            if let [first, _] = bs.as_slice()
+                                && let StmtKind::Let(name, _, Some(ty), ..) = &first.kind
+                                && name == crate::parsing::ast::RETURNED_VALUE =>
+                        {
+                            let t = resolve_type_name(ty, aliases, generic_aliases, type_params)
+                                .unwrap_or(Ty::Any);
+                            *acc = Some(match acc.take() {
+                                Some(other) => union_merge(other, t),
+                                None => t,
+                            });
                         }
                         StmtKind::Block(bs) => {
                             collect_return_types(
@@ -1049,6 +1115,41 @@ pub(crate) fn infer_expr_type(
                                 generic_aliases,
                                 type_params,
                             )?;
+                        }
+                        StmtKind::ExprStmt(Expr {
+                            kind: ExprKind::Match(value, arms),
+                            ..
+                        }) => {
+                            let value = infer_expr_type(
+                                value,
+                                env,
+                                fns,
+                                fns_type_params,
+                                fns_ret_types,
+                                aliases,
+                                generic_aliases,
+                                type_params,
+                            )?;
+                            for (pattern, arm) in arms {
+                                let Some(body) = arm.arm_block() else {
+                                    continue;
+                                };
+                                let mut scope = FastMap::default();
+                                bind_pattern_types(pattern, &value, &mut scope);
+                                env.push(scope);
+                                collect_return_types(
+                                    body,
+                                    env,
+                                    fns,
+                                    fns_type_params,
+                                    fns_ret_types,
+                                    acc,
+                                    aliases,
+                                    generic_aliases,
+                                    type_params,
+                                )?;
+                                env.pop();
+                            }
                         }
                         // other statements don't contain returns we care about for now
                         _ => {}
@@ -1715,7 +1816,6 @@ pub(crate) fn infer_expr_type(
                                     | "push_back"
                                     | "push_front"
                                     | "unshift"
-                                    | "pop"
                                     | "shift"
                                     | "set_index"
                                     | "removeAt"
@@ -1742,12 +1842,32 @@ pub(crate) fn infer_expr_type(
                                         type_params,
                                     )?;
                                 }
+                                // The elements are what the callback returns.
+                                if key == "map" || key == "flatMap" {
+                                    return Ok(Ty::Any);
+                                }
                                 if key == "flat" {
                                     if let Ty::Array(inner) = elem_ty {
                                         return Ok(Ty::Array(inner));
                                     }
                                 }
                                 return Ok(Ty::Array(Box::new(elem_ty)));
+                            }
+                            // `pop` returns the removed element.
+                            if key == "pop" && matches!(obj_ty_for_arr, Ty::Array(_)) {
+                                for a in args {
+                                    let _ = infer_expr_type(
+                                        a,
+                                        env,
+                                        fns,
+                                        fns_type_params,
+                                        fns_ret_types,
+                                        aliases,
+                                        generic_aliases,
+                                        type_params,
+                                    )?;
+                                }
+                                return Ok(elem_ty);
                             }
                         }
                     }
@@ -2152,25 +2272,8 @@ pub(crate) fn infer_expr_type(
                 for (pat, expr) in arms {
                     env.push(FastMap::default());
 
-                    // Bind pattern variables with narrowed types for Option-like matches.
                     if let Some(scope) = env.last_mut() {
-                        match pat {
-                            Pattern::Variable(name) => {
-                                scope.insert(name.clone(), val_ty.clone());
-                            }
-                            Pattern::EnumVariant(variant, inner_patterns) => {
-                                if variant == "Some" {
-                                    if let Ty::Nullable(inner) = &val_ty {
-                                        if inner_patterns.len() == 1 {
-                                            if let Pattern::Variable(name) = &inner_patterns[0] {
-                                                scope.insert(name.clone(), (**inner).clone());
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
+                        bind_pattern_types(pat, &val_ty, scope);
                     }
 
                     arm_tys.push(infer_expr_type(
@@ -2224,5 +2327,21 @@ pub(crate) fn infer_expr_type(
                     .unwrap_or(Ty::Unknown),
             )
         }
+    }
+}
+
+/// Declare the names of `pattern`, which looks at a value of type `value`.
+/// The payload of a present optional has the type of the optional.
+pub(super) fn bind_pattern_types(pattern: &Pattern, value: &Ty, scope: &mut FastMap<String, Ty>) {
+    match (pattern, value) {
+        (Pattern::Variable(name), _) => {
+            scope.insert(name.clone(), value.clone());
+        }
+        (Pattern::EnumVariant(variant, parts), Ty::Nullable(inner)) if variant == "Some" => {
+            if let [Pattern::Variable(name)] = parts.as_slice() {
+                scope.insert(name.clone(), (**inner).clone());
+            }
+        }
+        _ => {}
     }
 }

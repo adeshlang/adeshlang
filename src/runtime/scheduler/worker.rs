@@ -27,6 +27,7 @@ impl Scheduler {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(count)
             .thread_name(|idx| format!("adesh-worker-{idx}"))
+            .stack_size(adesh_runtime::stack::PROGRAM_STACK_SIZE)
             .panic_handler(|panic_info| {
                 eprintln!("[adesh-parallel-worker panic]: {:?}", panic_info);
             })

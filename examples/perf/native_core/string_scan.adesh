@@ -1,0 +1,19 @@
+// Build a string by concatenation, then scan it by index.
+fn main() {
+    let n = 500;
+    let s = "";
+    for (i in 0..n) {
+        if (i % 3 == 0) {
+            s = s + "a";
+        } else {
+            s = s + "b";
+        }
+    }
+    let hits = 0;
+    for (i in 0..n) {
+        if (s[i] == "a") {
+            hits = hits + 1;
+        }
+    }
+    print(hits);
+}

@@ -461,6 +461,7 @@ fn infer_int_value_type(n: i64) -> Value {
 #[allow(dead_code)]
 fn runtime_value_to_value(v: &RuntimeValue) -> Value {
     match v {
+        RuntimeValue::Instance(instance) => instance.convert(runtime_value_to_value),
         RuntimeValue::Int(n) => infer_int_value_type(*n),
         RuntimeValue::Float(n) => Value::F64(*n),
         RuntimeValue::Bool(b) => Value::Bool(*b),
@@ -1068,7 +1069,7 @@ fn format_jit_input_type_error(type_name: &str, value: &RuntimeValue, reason: &s
         RuntimeValue::String(s) => s.clone(),
         RuntimeValue::Bool(b) => b.to_string(),
         RuntimeValue::Int(n) => n.to_string(),
-        RuntimeValue::Float(f) => f.to_string(),
+        RuntimeValue::Float(f) => adesh_runtime::float_text(*f),
         RuntimeValue::U8(n) => n.to_string(),
         RuntimeValue::U16(n) => n.to_string(),
         RuntimeValue::U32(n) => n.to_string(),
@@ -1079,8 +1080,8 @@ fn format_jit_input_type_error(type_name: &str, value: &RuntimeValue, reason: &s
         RuntimeValue::I32(n) => n.to_string(),
         RuntimeValue::I64(n) => n.to_string(),
         RuntimeValue::I128(n) => n.to_string(),
-        RuntimeValue::F32(n) => n.to_string(),
-        RuntimeValue::F64(n) => n.to_string(),
+        RuntimeValue::F32(n) => adesh_runtime::float_text(*n),
+        RuntimeValue::F64(n) => adesh_runtime::float_text(*n),
         RuntimeValue::BigInt(bi) => bi.to_string(),
         _ => format!("{:?}", value),
     };

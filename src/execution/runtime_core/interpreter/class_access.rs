@@ -110,6 +110,44 @@ pub(in crate::execution::runtime_core) fn find_method_in_class_chain(
         .and_then(|methods| methods.first().cloned())
 }
 
+/// The methods among which a call of `method` selects one by its arguments.
+///
+/// These are the ones declared together with it. The class of the object can
+/// have others of that name, which `super.name()` does not mean.
+pub(in crate::execution::runtime_core) fn overloads_of<'a>(
+    method: &UserFn,
+    class: &'a UserClass,
+) -> Option<&'a Vec<UserFn>> {
+    let mut class = Some(class);
+    while let Some(declared) = class {
+        if let Some(all) = declared.methods.get(&method.name)
+            && all
+                .iter()
+                .any(|other| other.defining_class == method.defining_class)
+        {
+            return Some(all);
+        }
+        class = declared.parent.as_deref();
+    }
+    None
+}
+
+/// What `super` means in `method` when it runs for an object of `class`: the
+/// parent of the class that declares the method.
+pub(in crate::execution::runtime_core) fn super_class_of(
+    method: &UserFn,
+    class: &UserClass,
+) -> Option<Box<UserClass>> {
+    let mut declaring = Some(class);
+    while let Some(candidate) = declaring {
+        if method.defining_class.as_ref() == Some(&candidate.name) {
+            return candidate.parent.clone();
+        }
+        declaring = candidate.parent.as_deref();
+    }
+    class.parent.clone()
+}
+
 /// Find method in class chain with visibility checking.
 ///
 /// Searches through the class hierarchy for a method with the given name,

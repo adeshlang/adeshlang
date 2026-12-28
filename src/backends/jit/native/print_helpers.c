@@ -14,30 +14,6 @@ void print_i64(int64_t value) {
     fflush(stdout);
 }
 
-// Print a float (f64) with newline
-void print_f64_nl(double value) {
-    printf("%.17g\n", value);
-    fflush(stdout);
-}
-
-// Print a float (f64) without newline
-void print_f64(double value) {
-    printf("%.17g", value);
-    fflush(stdout);
-}
-
-// Print a 32-bit float (f32) with newline
-void print_f32_nl(float value) {
-    printf("%.7g\n", value);
-    fflush(stdout);
-}
-
-// Print a 32-bit float (f32) without newline
-void print_f32(float value) {
-    printf("%.7g", value);
-    fflush(stdout);
-}
-
 // Print a string with newline (uses puts which adds newline)
 void print_str_nl(const char* str) {
     puts(str ? str : "");
@@ -72,14 +48,5 @@ void file_write_i64(const char* path, int64_t value) {
     FILE* f = fopen(path, "ab");
     if (!f) return;
     fprintf(f, "%lld", (long long)value);
-    fclose(f);
-}
-
-// Append an f64 to a file
-void file_write_f64(const char* path, double value) {
-    if (!path) return;
-    FILE* f = fopen(path, "ab");
-    if (!f) return;
-    fprintf(f, "%.17g", value);
     fclose(f);
 }

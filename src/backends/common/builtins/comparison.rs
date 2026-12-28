@@ -5,18 +5,34 @@
 //! as well as membership testing and type checking operations.
 
 use super::RuntimeValue;
+use super::parent_class;
+
+/// The order of two texts, each a string or a character.
+pub(crate) fn text_order(left: &RuntimeValue, right: &RuntimeValue) -> Option<std::cmp::Ordering> {
+    let (mut left_char, mut right_char) = ([0; 4], [0; 4]);
+    fn text<'a>(value: &'a RuntimeValue, buffer: &'a mut [u8; 4]) -> Option<&'a str> {
+        match value {
+            RuntimeValue::String(text) => Some(text),
+            RuntimeValue::Char(c) => Some(c.encode_utf8(buffer)),
+            _ => None,
+        }
+    }
+    Some(text(left, &mut left_char)?.cmp(text(right, &mut right_char)?))
+}
 
 fn numeric_cmp(
     args: &[RuntimeValue],
     int_cmp: fn(i64, i64) -> bool,
     float_cmp: fn(f64, f64) -> bool,
-    str_cmp: fn(&str, &str) -> bool,
+    text_cmp: fn(std::cmp::Ordering) -> bool,
 ) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Bool(false);
     }
+    if let Some(order) = text_order(&args[0], &args[1]) {
+        return RuntimeValue::Bool(text_cmp(order));
+    }
     let res = match (&args[0], &args[1]) {
-        (RuntimeValue::String(a), RuntimeValue::String(b)) => str_cmp(a, b),
         (RuntimeValue::Int(a), RuntimeValue::Int(b)) => int_cmp(*a, *b),
         _ => match (args[0].as_float(), args[1].as_float()) {
             (Some(a), Some(b)) => float_cmp(a, b),
@@ -30,19 +46,19 @@ fn numeric_cmp(
 }
 
 pub(crate) fn runtime_lt(args: &[RuntimeValue]) -> RuntimeValue {
-    numeric_cmp(args, |a, b| a < b, |a, b| a < b, |a, b| a < b)
+    numeric_cmp(args, |a, b| a < b, |a, b| a < b, |o| o.is_lt())
 }
 
 pub(crate) fn runtime_le(args: &[RuntimeValue]) -> RuntimeValue {
-    numeric_cmp(args, |a, b| a <= b, |a, b| a <= b, |a, b| a <= b)
+    numeric_cmp(args, |a, b| a <= b, |a, b| a <= b, |o| o.is_le())
 }
 
 pub(crate) fn runtime_gt(args: &[RuntimeValue]) -> RuntimeValue {
-    numeric_cmp(args, |a, b| a > b, |a, b| a > b, |a, b| a > b)
+    numeric_cmp(args, |a, b| a > b, |a, b| a > b, |o| o.is_gt())
 }
 
 pub(crate) fn runtime_ge(args: &[RuntimeValue]) -> RuntimeValue {
-    numeric_cmp(args, |a, b| a >= b, |a, b| a >= b, |a, b| a >= b)
+    numeric_cmp(args, |a, b| a >= b, |a, b| a >= b, |o| o.is_ge())
 }
 
 /// Loose equality operator (==).
@@ -148,8 +164,15 @@ pub(crate) fn runtime_in(args: &[RuntimeValue]) -> RuntimeValue {
 /// Used by `runtime_in` for array membership testing.
 /// Handles cross-type numeric comparisons (Int and Float).
 pub(crate) fn runtime_values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
+    // Whole numbers must not go through f64, which merges neighbours above 2^53.
+    if let (Some(x), Some(y)) = (whole_number(a), whole_number(b)) {
+        return x == y;
+    }
     if let (Some(x), Some(y)) = (numeric_f64(a), numeric_f64(b)) {
         return x == y;
+    }
+    if let Some(order) = text_order(a, b) {
+        return order.is_eq();
     }
     match (a, b) {
         (RuntimeValue::Int(x), RuntimeValue::Int(y)) => x == y,
@@ -159,6 +182,7 @@ pub(crate) fn runtime_values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
         (RuntimeValue::Bool(x), RuntimeValue::Bool(y)) => x == y,
         (RuntimeValue::String(x), RuntimeValue::String(y)) => x == y,
         (RuntimeValue::Null, RuntimeValue::Null) => true,
+        (RuntimeValue::Instance(x), RuntimeValue::Instance(y)) => x == y,
         (RuntimeValue::Char(x), RuntimeValue::Char(y)) => x == y,
         (RuntimeValue::BigInt(x), RuntimeValue::BigInt(y)) => x == y,
         (RuntimeValue::Array(x), RuntimeValue::Array(y))
@@ -183,7 +207,23 @@ pub(crate) fn runtime_values_equal(a: &RuntimeValue, b: &RuntimeValue) -> bool {
     }
 }
 
-fn numeric_f64(v: &RuntimeValue) -> Option<f64> {
+pub(crate) fn whole_number(v: &RuntimeValue) -> Option<i128> {
+    Some(match v {
+        RuntimeValue::Bool(b) => i128::from(*b),
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => i128::from(*n),
+        RuntimeValue::I8(n) => i128::from(*n),
+        RuntimeValue::I16(n) => i128::from(*n),
+        RuntimeValue::I32(n) => i128::from(*n),
+        RuntimeValue::I128(n) => *n,
+        RuntimeValue::U8(n) => i128::from(*n),
+        RuntimeValue::U16(n) => i128::from(*n),
+        RuntimeValue::U32(n) => i128::from(*n),
+        RuntimeValue::U64(n) => i128::from(*n),
+        _ => return None,
+    })
+}
+
+pub(crate) fn numeric_f64(v: &RuntimeValue) -> Option<f64> {
     Some(match v {
         RuntimeValue::Bool(b) => u8::from(*b) as f64,
         RuntimeValue::Int(n) | RuntimeValue::I64(n) => *n as f64,
@@ -211,6 +251,7 @@ pub(crate) fn is_identity_value(v: &RuntimeValue) -> bool {
             | RuntimeValue::Tuple(_)
             | RuntimeValue::Set(_)
             | RuntimeValue::Object(_)
+            | RuntimeValue::Instance(_)
             | RuntimeValue::Function(_)
     )
 }
@@ -288,12 +329,12 @@ fn implements_interface(type_name: &str, iface_name: &str) -> bool {
 /// - Class instances (via __class__ property)
 /// - Primitive type names (number, string, boolean, etc.)
 /// - Constructor functions
-/// - Special inheritance (UserError instanceof Error)
+/// - Classes that the class of the instance extends
 pub(crate) fn runtime_instanceof(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 2 {
         return RuntimeValue::Bool(false);
     }
-    let instance = &args[0];
+    let instance = &*args[0].resolved();
     let type_check = &args[1];
 
     // For class instances (Object with __class__), compare the constructor
@@ -317,27 +358,37 @@ pub(crate) fn runtime_instanceof(args: &[RuntimeValue]) -> RuntimeValue {
                 _ => None,
             };
             if let Some(class_name) = class_name {
+                let extends = |target: &str| {
+                    let RuntimeValue::Object(class) = class_value else {
+                        return false;
+                    };
+                    let parents = std::iter::successors(parent_class(class), |c| parent_class(c));
+                    parents.take(256).any(|class| {
+                        matches!(class.get("name"), Some(RuntimeValue::String(name)) if name == target)
+                    })
+                };
                 if let RuntimeValue::Object(type_obj) = type_check {
                     if let Some(RuntimeValue::String(type_name)) = type_obj.get("name") {
                         return RuntimeValue::Bool(
-                            class_name == type_name || implements_interface(class_name, type_name),
+                            class_name == type_name
+                                || implements_interface(class_name, type_name)
+                                || extends(type_name),
                         );
                     }
                 }
                 if let RuntimeValue::Function(func_info) = type_check {
-                    if func_info.name == "Error" && class_name == "UserError" {
-                        return RuntimeValue::Bool(true);
-                    }
                     return RuntimeValue::Bool(
                         func_info.name == class_name
-                            || implements_interface(class_name, &func_info.name),
+                            || implements_interface(class_name, &func_info.name)
+                            || extends(&func_info.name),
                     );
                 }
                 // Matches the interpreter: `obj instanceof "ClassName"` compares by name.
                 if let RuntimeValue::String(type_name) = type_check {
                     return RuntimeValue::Bool(
                         class_name == type_name.as_str()
-                            || implements_interface(class_name, type_name.as_str()),
+                            || implements_interface(class_name, type_name.as_str())
+                            || extends(type_name.as_str()),
                     );
                 }
             }
@@ -354,7 +405,7 @@ pub(crate) fn runtime_instanceof(args: &[RuntimeValue]) -> RuntimeValue {
             RuntimeValue::Array(_) => "array",
             RuntimeValue::Set(_) => "set",
             RuntimeValue::Tuple(_) => "tuple",
-            RuntimeValue::Object(_) => "object",
+            RuntimeValue::Object(_) | RuntimeValue::Instance(_) => "object",
             RuntimeValue::Promise(_) => "promise",
             RuntimeValue::Function(_) => "function",
             RuntimeValue::BigInt(_) => "bigint",

@@ -420,3 +420,50 @@ fn njit_test_runner_resolves_imports_relative_to_test_source() {
     );
     assert!(stdout.lines().any(|line| line.trim() == "5"), "{stdout}");
 }
+
+/// What a program prints about an imported type has the name of the type, and
+/// patterns find an imported enum. Two types of one name stay apart.
+#[test]
+fn imported_types_keep_their_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, source: &str| std::fs::write(dir.path().join(name), source).unwrap();
+    write(
+        "lib.adesh",
+        r#"export enum Color { Red, Mix(int) }
+export class P { x: int; constructor(x: int) { this.x = x; } }
+export class Bad extends Error { constructor(m: string) { super(m); } }
+export fn label(c) { return match c { Color.Red => "red", Color.Mix(n) => "mix " + str(n), _ => "?" }; }"#,
+    );
+    write(
+        "other.adesh",
+        "class P { z: int; constructor() { this.z = 8; } } export fn z() { return new P().z; }",
+    );
+    write(
+        "main.adesh",
+        r#"import { Color, P, Bad, label } from "./lib.adesh";
+print(label(Color.Red), label(Color.Mix(4)), Color.Mix(7).__enum);
+print(match Color.Mix(7) { Color.Red => 0, Color.Mix(n) => n });
+let p = new P(3); print(p, typeof(p), p instanceof P);
+try { throw new Bad("no"); } catch (e) { print(e, typeof(e), e instanceof Error); }"#,
+    );
+    write(
+        "same.adesh",
+        r#"import { P } from "./lib.adesh"; import { z } from "./other.adesh"; print(new P(3).x, z());"#,
+    );
+    for engine in ["--backend=interpreter", "--njit", "--adesh-njit"] {
+        let run = |file: &str| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_adesh"));
+            command.args(["run", engine, "--quiet"]);
+            let output = command.arg(dir.path().join(file)).output().unwrap();
+            let shown = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+            assert!(output.status.success(), "{engine}: {output:?}");
+            shown.trim().to_string()
+        };
+        assert_eq!(
+            run("main.adesh"),
+            "red mix 4 Color\n7\n<P instance> P true\nno Bad true",
+            "{engine}"
+        );
+        assert_eq!(run("same.adesh"), "3 8", "{engine}");
+    }
+}
