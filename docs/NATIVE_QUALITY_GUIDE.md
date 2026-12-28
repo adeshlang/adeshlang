@@ -146,8 +146,8 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
 7. Floating point on AArch64 and RISC-V.
 8. Compiled code does not check the range of numbers stored in class fields
    with a narrow type.
-9. Linker: read each input once, work in parallel, fold sections by comparing
-   their relocations, and use or remove `IncrementalState`.
+9. Linker: only parsing inputs and archive members, hashing and part of code
+   folding run in parallel; layout and relocation still use one thread.
 10. Not planned until a measurement asks for it: SSA form, splitting of live
    ranges, unrolling of short loops, a section for cold code.
 

@@ -1426,6 +1426,7 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                             &triple,
                         )?;
                     let mut link_inputs = vec![temp_adob.clone()];
+                    let mut preloaded = Vec::new();
                     if !config.no_stdlib {
                         if let Some(ref std_path) = config.stdlib_path {
                             let std_bytes = fs::read(std_path).map_err(|e| {
@@ -1480,6 +1481,7 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                                 })?;
                             }
                             link_inputs.push(std_path.clone());
+                            preloaded.push((std_path.clone(), std_bytes));
                         } else if adesh_codegen::stdlib_builder::StdlibAdobBuilder::is_native_target_supported(&target) {
                             let referenced_std: Vec<&str> = adob
                                 .symbols
@@ -1509,7 +1511,7 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                         }
                     }
                     link_inputs.push(runtime);
-                    adesh_linker::Linker::link(&link_inputs, link_config)
+                    adesh_linker::Linker::link_preloaded(&link_inputs, preloaded, link_config)
                 } else {
                     // Bare-metal / DOS / DSP runtime profiles do not link the desktop
                     // host runtime archive; the target linker/backend supplies minimal

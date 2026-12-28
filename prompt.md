@@ -129,9 +129,11 @@ gain left for real programs, and the riskiest: show that no data race is possibl
 B3. `split`, `throw` and `catch`, untyped arrays and dictionaries are slow.
 B4. Floating point on AArch64 and RISC-V, where most such programs are rejected.
 B5. Range checks for numbers in class fields of a narrow type.
-B6. Linker: read each input once, link in parallel with the same output for any
-number of threads, fold sections by comparing relocations, and use or delete
-`IncrementalState`.
+B6. Linker: each input is read once, inputs and archive members are parsed in
+parallel with the same output for any number of threads (`linker/src/parallel.rs`,
+`linker/tests/link_inputs_test.rs`), folding compares relocations and unwind
+information (`linker/src/icf.rs`), and `IncrementalState` keys a cache of linked
+output for `adeshlink --incremental`. Left: layout and relocation use one thread.
 B7. Release builds on Windows and macOS were never tested. Someone has to run them
 there; exceptions are the risk, see 1.4 of the guide.
 

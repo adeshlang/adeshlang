@@ -90,7 +90,8 @@ fn resolver_self_base(name: &str) -> Option<&str> {
 
 fn find_rust_mangled_candidate<'a>(
     undef_sym: &str,
-    index: &'a std::collections::HashMap<String, Vec<usize>>,
+    index: &'a HashMap<String, Vec<usize>>,
+    sorted: &mut Option<Vec<&'a String>>,
 ) -> Option<(String, &'a Vec<usize>)> {
     if !undef_sym.starts_with("_ZN") && !undef_sym.starts_with("_R") {
         return None;
@@ -107,11 +108,67 @@ fn find_rust_mangled_candidate<'a>(
     // rebuilds), and HashMap iteration order is randomized per process. Pick
     // the lexicographically smallest match so every link binds the same
     // definition.
-    let mut matches: Vec<&String> = index.keys().filter(|k| k.starts_with(base_name)).collect();
-    matches.sort();
-    matches
-        .first()
-        .and_then(|k| index.get(*k).map(|v| ((*k).clone(), v)))
+    let sorted = sorted.get_or_insert_with(|| {
+        let mut names: Vec<&String> = index.keys().collect();
+        names.sort_unstable();
+        names
+    });
+    let first = sorted.partition_point(|name| name.as_str() < base_name);
+    let name = sorted
+        .get(first)
+        .filter(|name| name.starts_with(base_name))?;
+    index.get(*name).map(|v| ((*name).clone(), v))
+}
+
+/// The members of `ar` that define `undef_sym`, and the name under which it
+/// was found if that is another spelling of a Rust name.
+fn archive_candidates<'a>(
+    ar: &'a Archive,
+    undef_sym: &str,
+    target: &crate::target::Target,
+    sorted: &mut Option<Vec<&'a String>>,
+) -> (Option<&'a Vec<usize>>, Option<String>) {
+    let candidates = ar.symbol_index.get(undef_sym);
+    let candidates = if candidates.is_some() {
+        candidates
+    } else if target.format == crate::target::ObjectFormat::MachO {
+        if let Some(stripped) = undef_sym.strip_prefix('_') {
+            ar.symbol_index
+                .get(stripped)
+                .or_else(|| ar.symbol_index.get(&format!("_{}", stripped)))
+        } else {
+            ar.symbol_index
+                .get(&format!("_{}", undef_sym))
+                .or_else(|| ar.symbol_index.get(undef_sym))
+        }
+    } else if target.arch == crate::target::Arch::X86 {
+        let stripped = undef_sym.strip_prefix('_').unwrap_or(undef_sym);
+        ar.symbol_index
+            .get(stripped)
+            .or_else(|| ar.symbol_index.get(&format!("_{}", undef_sym)))
+    } else {
+        None
+    };
+    if candidates.is_some() {
+        (candidates, None)
+    } else if let Some((key, c)) = find_rust_mangled_candidate(undef_sym, &ar.symbol_index, sorted)
+    {
+        (Some(c), Some(key))
+    } else {
+        (None, None)
+    }
+}
+
+fn read_member(
+    member: &crate::archive::ar::ArchiveMember,
+    target: &crate::target::Target,
+) -> LinkResult<ObjectFile> {
+    crate::object::reader::ObjectReader::read_from_memory(
+        &member.data,
+        std::path::Path::new(&member.name),
+        target,
+        0,
+    )
 }
 
 impl SymbolResolver {
@@ -178,6 +235,10 @@ impl SymbolResolver {
         // Keyed by (archive index, member index) so the fixed-point loop does
         // not allocate a PathBuf per lookup.
         let mut extracted_members: HashSet<(usize, usize)> = HashSet::default();
+        let mut sorted_names: Vec<Option<Vec<&String>>> = archives.iter().map(|_| None).collect();
+        // Members read ahead of time. Only those that the loop below extracts
+        // are used, so the order of extraction stays the same.
+        let mut read_ahead: HashMap<(usize, usize), LinkResult<ObjectFile>> = HashMap::default();
         while progress && (!self.undefined.is_empty() || has_lto_promoted_locals(self)) {
             progress = false;
             for (ar_idx, ar) in archives.iter().enumerate() {
@@ -211,50 +272,42 @@ impl SymbolResolver {
                 }
                 current_undef.sort();
                 current_undef.dedup();
+                if crate::parallel::threads() > 1 {
+                    let mut wanted = Vec::new();
+                    let mut seen = HashSet::default();
+                    for undef_sym in &current_undef {
+                        let (candidates, _) =
+                            archive_candidates(ar, undef_sym, target, &mut sorted_names[ar_idx]);
+                        if let Some(&m_idx) = candidates.and_then(|candidates| {
+                            candidates.iter().find(|&&idx| {
+                                idx < ar.members.len()
+                                    && !extracted_members.contains(&(ar_idx, idx))
+                            })
+                        }) && ar.members[m_idx].obj.is_none()
+                            && !read_ahead.contains_key(&(ar_idx, m_idx))
+                            && seen.insert(m_idx)
+                        {
+                            wanted.push(m_idx);
+                        }
+                    }
+                    let bytes: usize = wanted.iter().map(|&m_idx| ar.members[m_idx].size).sum();
+                    if wanted.len() > 1 && bytes >= 64 * 1024 {
+                        let read = crate::parallel::map(&wanted, |&m_idx| {
+                            read_member(&ar.members[m_idx], target)
+                        });
+                        for (m_idx, object) in wanted.into_iter().zip(read) {
+                            read_ahead.insert((ar_idx, m_idx), object);
+                        }
+                    }
+                }
                 for undef_sym in current_undef {
                     let is_promoted_local =
                         is_lto_promoted_name(&undef_sym) && !self.undefined.contains(&undef_sym);
                     if !self.undefined.contains(&undef_sym) && !is_promoted_local {
                         continue;
                     }
-                    let candidates = ar.symbol_index.get(&undef_sym);
-                    let prefixed;
-                    let unprefixed;
-                    let mut matched_key: Option<String> = None;
-                    let candidates = if candidates.is_some() {
-                        candidates
-                    } else if target.format == crate::target::ObjectFormat::MachO {
-                        if let Some(stripped) = undef_sym.strip_prefix('_') {
-                            unprefixed = format!("_{}", stripped);
-                            ar.symbol_index
-                                .get(stripped)
-                                .or_else(|| ar.symbol_index.get(&unprefixed))
-                        } else {
-                            prefixed = format!("_{}", undef_sym);
-                            ar.symbol_index
-                                .get(&prefixed)
-                                .or_else(|| ar.symbol_index.get(undef_sym.as_str()))
-                        }
-                    } else if target.arch == crate::target::Arch::X86 {
-                        let stripped = undef_sym.strip_prefix('_').unwrap_or(&undef_sym);
-                        prefixed = format!("_{}", undef_sym);
-                        ar.symbol_index
-                            .get(stripped)
-                            .or_else(|| ar.symbol_index.get(&prefixed))
-                    } else {
-                        None
-                    };
-
-                    let candidates = if candidates.is_some() {
-                        candidates
-                    } else if let Some((key, c)) =
-                        find_rust_mangled_candidate(&undef_sym, &ar.symbol_index)
-                    {
-                        matched_key = Some(key);
-                        Some(c)
-                    } else {
-                        None
-                    };
+                    let (candidates, matched_key) =
+                        archive_candidates(ar, &undef_sym, target, &mut sorted_names[ar_idx]);
                     if let Some(candidates) = candidates {
                         // A COFF archive can contain several COMDAT
                         // definitions with the same name. If one candidate
@@ -267,13 +320,10 @@ impl SymbolResolver {
                             let member = &ar.members[m_idx];
                             let mut member_obj = if let Some(ref o) = member.obj {
                                 o.clone()
+                            } else if let Some(object) = read_ahead.remove(&(ar_idx, m_idx)) {
+                                object?
                             } else {
-                                crate::object::reader::ObjectReader::read_from_memory(
-                                    &member.data,
-                                    std::path::Path::new(&member.name),
-                                    target,
-                                    0,
-                                )?
+                                read_member(member, target)?
                             };
                             // Archive members are pre-parsed with a
                             // placeholder file index; every embedded
