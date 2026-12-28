@@ -2235,8 +2235,7 @@ print(x_of(a), a.next.x);
 /// Fast arrays and slots come back once every thread has been joined.
 #[test]
 fn arrays_and_fields_work_after_threads_were_joined() {
-    assert_executable_prints(
-        r#"
+    let source = r#"
 class A { x: i64; constructor(x) { this.x = x; } }
 fn work(xs: [i64], a: A) {
     for (i in 0..xs.length) { xs[i] = xs[i] + 1; a.x = a.x + xs[i]; }
@@ -2253,9 +2252,25 @@ print(xs, a.x);
 Parallel.forEach(0, 64, fn(i) { let zs: [i64] = [i, i]; work(zs, new A(0)); });
 a = work(xs, a);
 print(xs, a.x);
-"#,
-        "[2, 3, 4, 9] 9\n15\n[3, 4, 5, 10, 31] 31\n[4, 5, 6, 11, 32, 89] 89",
-    );
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    for opt in ["-O0", "-O2", "-O3", "--adesh-njit"] {
+        let output = if opt.starts_with("--") {
+            let mut run = adesh();
+            run.args(["run", "--quiet", opt]).arg(&program);
+            run.output().unwrap()
+        } else {
+            build_and_run(&program, dir.path(), opt)
+        };
+        assert!(output.status.success(), "{opt}: {}", text(&output.stderr));
+        assert_eq!(
+            text(&output.stdout),
+            "[2, 3, 4, 9] 9\n15\n[3, 4, 5, 10, 31] 31\n[4, 5, 6, 11, 32, 89] 89",
+            "{opt}"
+        );
+    }
 }
 
 /// `true` became `1` and a character its code where no type was known.

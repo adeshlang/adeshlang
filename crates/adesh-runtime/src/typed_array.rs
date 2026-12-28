@@ -689,6 +689,23 @@ pub(crate) fn exit_threads() {
     }
 }
 
+/// One [`enter_threads`] that [`exit_threads`] undoes when this value is dropped,
+/// including when the work panics.
+pub(crate) struct OtherThreads;
+
+impl OtherThreads {
+    pub(crate) fn enter() -> Self {
+        enter_threads();
+        Self
+    }
+}
+
+impl Drop for OtherThreads {
+    fn drop(&mut self) {
+        exit_threads();
+    }
+}
+
 /// The header of an array with elements of the kind `code`. If the array cannot
 /// have one, the result matches no handle and is empty.
 #[unsafe(no_mangle)]

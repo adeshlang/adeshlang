@@ -562,7 +562,9 @@ mod tests {
                 vec![crate::RuntimeValue::I64(1); 8].into(),
             ));
             let is_fast = || {
-                let typed = crate::with_typed_array(array, crate::words::kind::I64, |_| ());
+                // `0` is the element kind compiled code passes for an array of
+                // integers. `i64` is that kind, not `words::kind::I64`.
+                let typed = crate::with_typed_array(array, 0, |_| ());
                 let slots = crate::instance_slots::has_inline_access();
                 assert_eq!(typed.is_some(), slots);
                 slots

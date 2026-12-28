@@ -127,7 +127,8 @@ first: weak references exist, a cycle collector is a decision for the user.
 B2. Fast arrays and slots come back once every started thread has been joined and
 after `Parallel.forEach` (`enter_threads` and `exit_threads` in
 `crates/adesh-runtime/src/typed_array.rs`, test
-`arrays_and_fields_work_after_threads_were_joined`). Left: they are off while other
+`arrays_and_fields_work_after_threads_were_joined`, on executables and
+`--adesh-njit`; the interpreter has no `join` for a spawned thread). Left: they are off while other
 threads run, for good if a thread is never joined or the async runtime starts, and
 `Parallel.forEach` is a compile error in executables after `import Parallel`. A
 change here must show that no data race is possible.
