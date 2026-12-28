@@ -100,10 +100,10 @@ fn unencodable_instructions() -> Vec<(MachineInstruction, &'static str)> {
             },
             "Custom",
         ),
-        (MachineInstruction::FNeg { dst: v(0), size: 8 }, "FNeg"),
+        (MachineInstruction::FNeg { dst: x(0), size: 8 }, "FNeg"),
         (
             MachineInstruction::FCmp {
-                lhs: v(0),
+                lhs: x(0),
                 rhs: v(1),
                 size: 8,
             },
@@ -112,7 +112,7 @@ fn unencodable_instructions() -> Vec<(MachineInstruction, &'static str)> {
         (
             MachineInstruction::FCvtIntToFloat {
                 dst: v(0),
-                src: x(0),
+                src: v(1),
                 is_f64: true,
                 is_signed: true,
             },
@@ -121,7 +121,7 @@ fn unencodable_instructions() -> Vec<(MachineInstruction, &'static str)> {
         (
             MachineInstruction::FCvtFloatToInt {
                 dst: x(0),
-                src: v(0),
+                src: x(1),
                 is_f64: true,
                 is_signed: true,
             },
@@ -129,7 +129,7 @@ fn unencodable_instructions() -> Vec<(MachineInstruction, &'static str)> {
         ),
         (
             MachineInstruction::FCvtFloatToFloat {
-                dst: v(0),
+                dst: x(0),
                 src: v(1),
                 to_f64: true,
             },
@@ -267,7 +267,7 @@ fn aarch64_rejects_unencodable_operand_forms() {
         (
             MachineInstruction::Move {
                 dst: v(0),
-                src: MachineOperand::Immediate(7),
+                src: MachineOperand::Label("block_1".to_string()),
             },
             "no move form",
         ),
@@ -584,7 +584,7 @@ fn riscv_unencodable_instructions() -> Vec<(MachineInstruction, &'static str)> {
         ),
         (
             MachineInstruction::FCmp {
-                lhs: rf(0),
+                lhs: rx(0),
                 rhs: rf(1),
                 size: 8,
             },
@@ -592,7 +592,7 @@ fn riscv_unencodable_instructions() -> Vec<(MachineInstruction, &'static str)> {
         ),
         (
             MachineInstruction::FCvtFloatToFloat {
-                dst: rf(0),
+                dst: rx(0),
                 src: rf(1),
                 to_f64: true,
             },
@@ -755,17 +755,17 @@ fn riscv64_rejects_unencodable_operand_forms() {
     let cases = [
         (
             vec![MachineInstruction::Move {
-                dst: rx(5),
-                src: MachineOperand::FloatImmediate(1.5),
+                dst: MachineOperand::FloatImmediate(1.5),
+                src: rx(5),
             }],
-            "no `fmv` form takes a float immediate",
+            "no move form covers a register and FloatImmediate(1.5)",
         ),
         (
             vec![MachineInstruction::Move {
                 dst: rf(0),
-                src: MachineOperand::Immediate(7),
+                src: MachineOperand::Label("block_1".to_string()),
             }],
-            "no move form covers a register and Immediate(7)",
+            "no move form covers a register and Label",
         ),
         (
             vec![MachineInstruction::Add {

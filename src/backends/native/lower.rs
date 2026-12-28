@@ -10447,27 +10447,6 @@ impl<'a> FunctionLoweringContext<'a> {
                 rhs: MachineOperand::Register(MachineRegister::Virtual(zero)),
                 size,
             });
-            // NaN is false. On x86 the comparison finds it equal to anything.
-            if self.target.architecture == Architecture::AArch64 {
-                let (differs, ordered) = (self.func.alloc_vreg(), self.func.alloc_vreg());
-                for (flag, cc) in [
-                    (differs, ConditionCode::NotEqual),
-                    (ordered, ConditionCode::NotParity),
-                ] {
-                    self.emit(MachineInstruction::SetCc {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(flag)),
-                        cc,
-                    });
-                }
-                self.emit(MachineInstruction::And {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(differs)),
-                    src: MachineOperand::Register(MachineRegister::Virtual(ordered)),
-                });
-                self.emit(MachineInstruction::Compare {
-                    lhs: MachineOperand::Register(MachineRegister::Virtual(differs)),
-                    rhs: MachineOperand::Immediate(0),
-                });
-            }
         } else if self.is_guaranteed_raw_scalar(expr)
             || self.counts_owners() && matches!(self.infer_expr_type(expr), Some(HirType::Bool))
         {
