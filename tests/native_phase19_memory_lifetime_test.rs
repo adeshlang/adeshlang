@@ -149,8 +149,8 @@ fn phase19_lowering_emits_tracked_scope_and_alloc_symbols() {
         module.imports
     );
     assert!(
-        module_calls_symbol(&module, "adesh_rt_alloc_tracked"),
-        "expected adesh_rt_alloc_tracked in imports/calls: {:?}",
+        module_calls_symbol(&module, "adesh_rt_alloc_raw"),
+        "expected adesh_rt_alloc_raw in imports/calls: {:?}",
         module.imports
     );
     assert!(

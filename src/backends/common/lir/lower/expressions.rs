@@ -24,6 +24,19 @@ pub(super) fn unwrap_hir_expr(expr: &HirExpr) -> &HirExpr {
     }
 }
 
+/// Element width when `expr` is raw memory from `alloc`.
+fn raw_pointer_elem(ctx: &LowerCtx, expr: &HirExpr, value: ValueId) -> Option<i64> {
+    if let Some(elem) = ctx.ptr_elem_sizes.get(&value) {
+        return Some(*elem);
+    }
+    if let HirExpr::LoadVar(name) = unwrap_hir_expr(expr)
+        && let Some(elem) = ctx.var_ptr_elem_sizes.get(name)
+    {
+        return Some(*elem);
+    }
+    None
+}
+
 fn is_super_expr(expr: &HirExpr) -> bool {
     match unwrap_hir_expr(expr) {
         HirExpr::Super => true,
@@ -1707,6 +1720,8 @@ fn lower_expr_parts(
                         ));
                     }
                     func.push_to_block(ctx.current_block, LirInst::Alloc(result, arg_vals[0]));
+                    ctx.value_types.insert(result, LirType::Ptr);
+                    ctx.ptr_elem_sizes.insert(result, 1);
                     return Ok(result);
                 }
 
@@ -2137,18 +2152,7 @@ fn lower_expr_parts(
             let result = func.alloc_value();
 
             // Check if target is a pointer: if target_val's type is Ptr and has elem_size metadata, emit PtrLoad
-            let is_ptr = if let Some(LirType::Ptr) = ctx.value_types.get(&target_val) {
-                ctx.ptr_elem_sizes.get(&target_val).is_some()
-            } else if let HirExpr::LoadVar(name) = &**target {
-                // Check if variable is a pointer with known elem_size
-                if let Some(LirType::Ptr) = ctx.var_types.get(name) {
-                    ctx.var_ptr_elem_sizes.get(name).is_some()
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
+            let is_ptr = raw_pointer_elem(ctx, target, target_val).is_some();
 
             if is_ptr {
                 // Pointer indexing: use PtrLoad(result, ptr, index)
@@ -2157,6 +2161,7 @@ fn lower_expr_parts(
                     LirInst::PtrLoad(result, target_val, index_val),
                 );
                 ctx.value_types.insert(result, LirType::I64);
+                insert_exception_check(lir, func, ctx)?;
             } else {
                 // Regular array/object indexing: use get_index builtin
                 func.push_to_block(
@@ -3240,8 +3245,19 @@ fn lower_expr_parts(
         }
 
         HirExpr::Deref(ptr) => {
-            // Dereference - for now, just evaluate ptr
-            lower_expr(lir, func, ctx, ptr)
+            let ptr_val = lower_expr(lir, func, ctx, ptr)?;
+            if raw_pointer_elem(ctx, ptr, ptr_val).is_some() {
+                let zero = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+                ctx.value_types.insert(zero, LirType::I64);
+                let result = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::PtrLoad(result, ptr_val, zero));
+                ctx.value_types.insert(result, LirType::I64);
+                insert_exception_check(lir, func, ctx)?;
+                return Ok(result);
+            }
+            // A borrow is the value it names.
+            Ok(ptr_val)
         }
 
         HirExpr::Share(inner) => {

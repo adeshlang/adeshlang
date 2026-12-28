@@ -6653,6 +6653,57 @@ fn a_function_can_return_raw_memory() {
     }
 }
 
+/// `*p` is the first element, `alloc<T>` keeps elements of `T`, a `*u8`
+/// parameter can be indexed, and printing a pointer shows its address.
+#[test]
+fn raw_pointers_agree_on_every_engine() {
+    assert_prints(
+        r#"unsafe {
+            let p = alloc(2);
+            p[0] = 7;
+            *p = 9;
+            print(*p, p[0]);
+            free(p);
+        }"#,
+        "9 9",
+    );
+    assert_prints(
+        r#"unsafe {
+            let p = alloc<i32>(2);
+            p[0] = 1000;
+            p[1] = -2;
+            print(p[0], p[1], *p);
+            free(p);
+        }"#,
+        "1000 -2 1000",
+    );
+    assert_prints(
+        r#"fn first(p: *u8): int { unsafe { return p[0]; } }
+        unsafe {
+            let p = alloc(1);
+            p[0] = 4;
+            print(first(p));
+            free(p);
+        }"#,
+        "4",
+    );
+    // The address is a number. An empty text was what `--adesh-njit` printed.
+    let source = r#"unsafe { let p = alloc(1); print(p); free(p); }"#;
+    for (engine, output) in on_every_engine(source) {
+        let printed = text(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{engine}: {:?}\n{}",
+            output.status,
+            text(&output.stderr)
+        );
+        assert!(
+            printed.parse::<u64>().is_ok_and(|address| address != 0),
+            "{engine} printed `{printed}` for a pointer"
+        );
+    }
+}
+
 /// Destructors of what a container holds run when it ends, the last one first.
 /// The interpreter ran none of them, and executables the first one first.
 #[test]

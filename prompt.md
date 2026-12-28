@@ -113,12 +113,9 @@ but of other types (a compile error in compiled code; in the interpreter, a lite
 `1` counts as `f64` and does not match `int`), and overloaded functions outside of
 classes, which no engine has: the last declaration wins in the type checker.
 
-A6. **Raw pointers.** `p[i]` is byte `i` of the block, checked against its size, on
-every engine (`crates/adesh-runtime/src/raw_memory.rs`, test
-`raw_memory_is_checked_byte_by_byte`), and a function can return a block. Left: in
-`--njit`, `*p` gives the pointer; `alloc<T>(n)` with elements wider than a byte works only
-in `--njit`; the interpreter refuses to read `*p`; and `--adesh-njit` prints a pointer from
-`alloc` as an empty text.
+A6. **Raw pointers.** Done on this branch: `*p` reads the first element, `alloc<T>(n)`
+reserves `n` elements on every engine, a `*u8` parameter can be indexed, and printing
+a pointer shows its address. Tests: `raw_pointers_agree_on_every_engine`.
 
 ## Group B: after the merge, one PR each
 
