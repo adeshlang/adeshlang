@@ -481,6 +481,8 @@ pub struct FunctionLoweringContext<'a> {
     /// Where owners are not counted, the variables whose value something else
     /// keeps, and the slots of those declared so far.
     kept_names: HashSet<String>,
+    /// Where owners are not counted, the variables that are assigned to.
+    reassigned_names: HashSet<String>,
     kept_slots: HashSet<i32>,
     /// The same for closures, which functions can borrow.
     escaping_closures: HashSet<String>,
@@ -2954,6 +2956,7 @@ impl<'a> FunctionLoweringContext<'a> {
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
             kept_names: HashSet::new(),
+            reassigned_names: HashSet::new(),
             kept_slots: HashSet::new(),
             escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
@@ -3055,6 +3058,7 @@ impl<'a> FunctionLoweringContext<'a> {
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
             kept_names: HashSet::new(),
+            reassigned_names: HashSet::new(),
             kept_slots: HashSet::new(),
             escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
@@ -12155,6 +12159,15 @@ impl<'a> FunctionLoweringContext<'a> {
                         if self.counts_owners() {
                             self.owned_slots.insert(off);
                         }
+                    }
+                    Some(HirExpr::MethodCall(_, method, _))
+                        if method == adesh_runtime::weak_instance::UPGRADE
+                            && self.uses_jit_values()
+                            && !self.reassigned_names.contains(name)
+                            && self.may_be_handle(inferred_ty.as_ref()) =>
+                    {
+                        // The upgrade made this variable an owner.
+                        self.owned_slots.insert(off);
                     }
                     Some(expr) => self.own_untyped_slot(expr, inferred_ty.as_ref(), off),
                     None => {

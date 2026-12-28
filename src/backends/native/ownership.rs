@@ -1884,6 +1884,8 @@ impl<'a> FunctionLoweringContext<'a> {
             let params: Vec<_> = self.param_names.iter().map(String::as_str).collect();
             let kept = self.scope.kept_values.locals_of(statements, &params);
             self.kept_names.extend(kept);
+            self.reassigned_names
+                .extend(collect_assigned_names(statements));
         }
     }
 

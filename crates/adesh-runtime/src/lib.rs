@@ -5830,6 +5830,9 @@ pub extern "C" fn aot_typeof(handle: u64) -> *const c_char {
         };
         return name.as_ptr();
     }
+    if weak_instance::observed(&val).is_some() {
+        return c"weak".as_ptr();
+    }
     if let RuntimeValue::Object(map) = &val
         && let Some(RuntimeValue::String(name)) =
             map.get("__type__").or_else(|| map.get(CLASS_TAG_KEY))

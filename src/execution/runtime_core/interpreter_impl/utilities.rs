@@ -298,6 +298,9 @@ pub fn value_to_string(value: &Value) -> String {
             let elements: Vec<String> = s.iter().map(value_to_string).collect();
             format!("{{{}}}", elements.join(", "))
         }
+        Value::Object(obj) if crate::parsing::ast::is_weak_instance_object(obj) => {
+            "<weak>".to_string()
+        }
         Value::Object(obj) => {
             let fields = adesh_runtime::fields::in_print_order(obj);
             let pairs: Vec<String> = fields
@@ -331,6 +334,7 @@ pub fn value_to_string(value: &Value) -> String {
                 value_to_string(&strong_ref.snapshot())
             )
         }
+        Value::Weak(weak_ref) if weak_ref.is_of_instance() => "<weak>".to_string(),
         Value::Weak(weak_ref) => {
             format!(
                 "<weak strong_count={} weak_count={}>",

@@ -220,9 +220,7 @@ impl RuntimeValue {
                 // Fast path for integers using itoa
                 itoa::Buffer::new().format(*n).to_string()
             }
-            RuntimeValue::Float(n) => {
-                adesh_runtime::float_text(*n)
-            }
+            RuntimeValue::Float(n) => adesh_runtime::float_text(*n),
             RuntimeValue::Bool(b) => {
                 // Static strings - no allocation
                 if *b {
@@ -266,6 +264,11 @@ impl RuntimeValue {
                     let items: Vec<String> = tup.iter().map(|v| v.as_string()).collect();
                     format!("({})", items.join(", "))
                 }
+            }
+            RuntimeValue::Object(obj)
+                if obj.len() == 1 && obj.contains_key(adesh_runtime::weak_instance::KEY) =>
+            {
+                "<weak>".to_string()
             }
             RuntimeValue::Object(obj) => {
                 let fields = adesh_runtime::fields::in_print_order(obj);

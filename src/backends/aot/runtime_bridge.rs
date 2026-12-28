@@ -1690,10 +1690,27 @@ pub unsafe extern "C" fn aot_call_method(
     args_ptr: *const u64,
     arg_count: usize,
 ) -> u64 {
+    let named = get_string_val(method_name_ptr_or_handle);
+    if let Some(method_name) = named.as_deref()
+        && adesh_runtime::weak_instance::is_operation(method_name)
+    {
+        use crate::backends::common::builtins::weak_instance::{Outcome, call};
+        let is_live = |handle: u64| {
+            let mut is_unowned = false;
+            BRIDGE_INSTANCES.with_owners(&mut |owners| is_unowned = owners.is_unowned(handle));
+            !is_unowned
+                && aot_with_value_ref(handle, is_class_instance) == Some(true)
+                && !with_bridge_destroying(|set| set.contains(&handle))
+        };
+        return match call(obj_handle, method_name, &BRIDGE_INSTANCES, is_live) {
+            Outcome::Value(value) => aot_store_value(value),
+            Outcome::Word(word) => word,
+            Outcome::Error(message) => raise_index_error(&message),
+        };
+    }
     if obj_handle == adesh_runtime::immediate::NULL_WORD
-        && let Some(method) = get_string_val(method_name_ptr_or_handle)
+        && let Some(method) = named.as_deref()
         && method != "toString"
-        && !adesh_runtime::weak_instance::is_operation(&method)
     {
         return raise_index_error(&format!("Unknown method: '{method}'"));
     }
@@ -1707,27 +1724,12 @@ pub unsafe extern "C" fn aot_call_method(
             )
         };
     }
-    let method_name = if let Some(s) = get_string_val(method_name_ptr_or_handle) {
+    let method_name = if let Some(s) = named {
         s
     } else {
         return aot_store_value(RuntimeValue::Null);
     };
 
-    if adesh_runtime::weak_instance::is_operation(&method_name) {
-        use crate::backends::common::builtins::weak_instance::{Outcome, call};
-        let is_live = |handle: u64| {
-            let mut is_unowned = false;
-            BRIDGE_INSTANCES.with_owners(&mut |owners| is_unowned = owners.is_unowned(handle));
-            !is_unowned
-                && aot_with_value_ref(handle, is_class_instance) == Some(true)
-                && !with_bridge_destroying(|set| set.contains(&handle))
-        };
-        return match call(obj_handle, &method_name, &BRIDGE_INSTANCES, is_live) {
-            Outcome::Value(value) => aot_store_value(value),
-            Outcome::Word(word) => word,
-            Outcome::Error(message) => raise_index_error(&message),
-        };
-    }
     // Handle `__new_date` — Date() constructor: create a date object with
     // `__date_ts` set to the current UTC milliseconds (matches the
     // interpreter's `Date` builtin and Cranelift JIT's `__new_Date`).

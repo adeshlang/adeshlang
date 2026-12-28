@@ -358,6 +358,11 @@ impl WeakRef {
         }
     }
 
+    /// Whether this is a weak reference to a class instance.
+    pub fn is_of_instance(&self) -> bool {
+        self.instance().is_some()
+    }
+
     fn instance(&self) -> Option<&WeakInstance> {
         // SAFETY: this WeakRef keeps the control block alive, and `instance`
         // is never changed after the block is made.
