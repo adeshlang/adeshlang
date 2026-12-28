@@ -4242,6 +4242,23 @@ pub(crate) fn named_element(container: u64, key: &str) -> Option<RuntimeValue> {
     }
 }
 
+/// Run `f` on `container[key]` of an object, null if there is no such key. The
+/// rules of [`with_value`] apply.
+pub(crate) fn with_named_element<R>(
+    container: u64,
+    key: &str,
+    f: impl FnOnce(&RuntimeValue) -> R,
+) -> Option<R> {
+    if !is_plain(container) {
+        return None;
+    }
+    let shard = lock_shard(container);
+    match &shard.values.get(&container)?.value {
+        RuntimeValue::Object(fields) => Some(f(fields.get(key).unwrap_or(&RuntimeValue::Null))),
+        _ => None,
+    }
+}
+
 /// `container[key]` of an object, without a copy of either.
 pub(crate) fn keyed_element(container: u64, key: u64) -> Option<RuntimeValue> {
     if !is_plain(container) {
