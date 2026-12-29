@@ -6204,6 +6204,25 @@ impl<'a> FunctionLoweringContext<'a> {
         self.emit_call_with_args("adesh_rt_alloc_tracked", &[size_reg, meta]);
     }
 
+    /// A null allocation result must not become a usable guest pointer.
+    fn check_raw_allocation(&mut self, ptr: VirtualRegister) {
+        if self
+            .target
+            .arch_descriptor()
+            .runtime_capabilities
+            .exceptions
+        {
+            self.emit(MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(ptr)),
+                rhs: MachineOperand::Immediate(0),
+            });
+            self.emit_error_branch(
+                ConditionCode::Equal,
+                "allocation failed: invalid size or insufficient memory",
+            );
+        }
+    }
+
     /// Heap-allocate `size_reg` bytes of raw memory under the active scope.
     fn emit_raw_alloc(&mut self, size_reg: VirtualRegister) {
         let meta = self.emit_imm_vreg(0);
@@ -17688,6 +17707,7 @@ impl<'a> FunctionLoweringContext<'a> {
                                 PhysicalRegister(0),
                             )),
                         });
+                        self.check_raw_allocation(out_reg);
                         return out_reg;
                     }
                     if fn_name == "__free" {
@@ -19534,6 +19554,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
+                self.check_raw_allocation(out_reg);
                 out_reg
             }
             HirExpr::Free(ptr_expr) => {

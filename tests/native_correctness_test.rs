@@ -7333,3 +7333,37 @@ main();
         );
     }
 }
+
+#[test]
+fn invalid_allocation_counts_throw_before_the_pointer_escapes() {
+    assert_prints(
+        r#"
+    fn make(n: i64) {
+        unsafe {
+            try {
+                let p = alloc<i64>(n);
+                print("allocated");
+                free(p);
+            } catch (e) { print("rejected"); }
+        }
+    }
+    fn bytes(n: i64) {
+        unsafe {
+            try {
+                let p = alloc(n);
+                print("bytes");
+                free(p);
+            } catch (e) { print("rejected"); }
+        }
+    }
+    make(2305843009213693953);
+    make(-1);
+    make(0);
+    make(2);
+    bytes(-1);
+    bytes(0);
+    bytes(2);
+    "#,
+        "rejected\nrejected\nrejected\nallocated\nrejected\nrejected\nbytes",
+    );
+}

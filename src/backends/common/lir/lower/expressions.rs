@@ -1721,6 +1721,7 @@ fn lower_expr_parts(
                     }
                     func.push_to_block(ctx.current_block, LirInst::Alloc(result, arg_vals[0]));
                     ctx.value_types.insert(result, LirType::Ptr);
+                    insert_exception_check(lir, func, ctx)?;
                     ctx.ptr_elem_sizes.insert(result, 1);
                     return Ok(result);
                 }
@@ -3332,9 +3333,15 @@ fn lower_expr_parts(
             } else {
                 let width = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::ConstI64(width, elem_size));
-                let total = func.alloc_value();
-                func.push_to_block(ctx.current_block, LirInst::MulI64(total, size_val, width));
-                total
+                emit_checked(
+                    lir,
+                    func,
+                    ctx,
+                    CheckedOp::Mul,
+                    size_val,
+                    width,
+                    LirType::I64,
+                )?
             };
             let result = func.alloc_value();
             func.push_to_block(
@@ -3342,6 +3349,7 @@ fn lower_expr_parts(
                 LirInst::AllocTyped(result, total_size, elem_size),
             );
             ctx.value_types.insert(result, LirType::Ptr);
+            insert_exception_check(lir, func, ctx)?;
             // Track the element size for this pointer value for later use in Index lowering
             ctx.ptr_elem_sizes.insert(result, elem_size);
             Ok(result)

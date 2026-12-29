@@ -263,6 +263,12 @@ pub fn alloc_typed(size: usize, elem_size: usize) -> Result<u64, String> {
         return Err("Element size must be > 0".to_string());
     }
 
+    // Reject capacity overflow and allocation failure before assigning a
+    // handle. vec![0; size] can abort the process for invalid guest sizes.
+    let mut data = Vec::new();
+    data.try_reserve_exact(size)
+        .map_err(|_| "allocation size exceeds available memory".to_string())?;
+    data.resize(size, 0);
     let raw_id = NEXT_PTR_ID.fetch_add(1, Ordering::Relaxed);
     let handle = raw_id ^ *POINTER_SECRET;
     let owner_thread = current_thread_id();
@@ -273,7 +279,7 @@ pub fn alloc_typed(size: usize, elem_size: usize) -> Result<u64, String> {
             elem_size,
             owner_thread,
         },
-        data: vec![0u8; size],
+        data,
         #[cfg(debug_assertions)]
         created_at: format!("ptr:{} (thread:{})", raw_id, owner_thread),
     };
@@ -664,6 +670,18 @@ pub fn end_region(name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn impossible_layout_and_wrapping_indices_leave_the_heap_intact() {
+        assert!(alloc_typed(usize::MAX, 8).is_err());
+        let ptr = alloc_typed(8, 8).unwrap();
+        store_typed(ptr, 0, &17i64.to_le_bytes()).unwrap();
+        let index = usize::MAX / 8 + 1;
+        assert!(load_typed(ptr, index).is_err());
+        assert!(store_typed(ptr, index, &99i64.to_le_bytes()).is_err());
+        assert_eq!(load_typed(ptr, 0).unwrap(), 17i64.to_le_bytes());
+        free(ptr).unwrap();
+    }
 
     #[test]
     fn typed_alloc_uses_element_width_for_indexing() {
