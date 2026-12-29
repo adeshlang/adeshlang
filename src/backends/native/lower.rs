@@ -21752,10 +21752,18 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
         && let Some((HirStmt::Return(Some(HirExpr::LoadVar(result))), prefix)) = body.split_last()
         && prefix
             .iter()
-            .all(|stmt| matches!(stmt, HirStmt::Let { .. }))
-        && matches!(prefix.last(), Some(HirStmt::Let {
-            name, init: Some(HirExpr::Downgrade(_)), ..
-        }) if name == result)
+            .all(|stmt| matches!(stmt, HirStmt::Let { .. } | HirStmt::Expr(_)))
+        && !collect_assigned_names(prefix).contains(result)
+        && matches!(
+            prefix
+                .iter()
+                .rev()
+                .find(|stmt| matches!(stmt, HirStmt::Let {name, ..} if name == result)),
+            Some(HirStmt::Let {
+                init: Some(HirExpr::Downgrade(_)),
+                ..
+            })
+        )
     {
         return Some(first);
     }

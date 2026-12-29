@@ -7188,3 +7188,21 @@ fn weak_declarations_distinguish_instances_from_shared_values() {
         "true\ntrue true 1\ndrop 1\nend",
     );
 }
+
+#[test]
+fn returned_weak_survives_intervening_call() {
+    assert_prints(
+        r#"fn observe() {
+            share x = 5;
+            weak w = x;
+            print(w.is_alive());
+            return w;
+        }
+        fn main() {
+            weak dead = observe();
+            print(dead.is_alive());
+        }
+        main();"#,
+        "true\nfalse",
+    );
+}
