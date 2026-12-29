@@ -251,6 +251,8 @@ pub struct LirFunction {
     next_value_id: ValueId,
     next_block_id: BlockId,
     pub var_map: FastMap<String, ValueId>,
+    /// ConstFunc result to ARC capture positions and whether each is weak.
+    pub arc_captures: FastMap<ValueId, Vec<(usize, bool)>>,
     pub is_async: bool,
     pub is_exported: bool,
     pub is_string_return: bool,
@@ -274,6 +276,7 @@ impl LirFunction {
             next_value_id: 0,
             next_block_id: 0,
             var_map: FastMap::default(),
+            arc_captures: FastMap::default(),
             is_async: false,
             is_exported: false,
             is_string_return: false,

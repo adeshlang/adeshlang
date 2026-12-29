@@ -15955,6 +15955,8 @@ impl<'a> FunctionLoweringContext<'a> {
 
                 // One bit for each capture that the closure owns.
                 let mut owned = 0i64;
+                let mut strong = 0i64;
+                let mut weak = 0i64;
                 // Store captured variables
                 for (i, name) in captured.iter().enumerate() {
                     let val_reg = if let Some(&(slot, _)) = self.local_vars.get(name) {
@@ -15992,8 +15994,28 @@ impl<'a> FunctionLoweringContext<'a> {
                     };
                     // A closure that stays in this scope borrows; one that can
                     // leave it owns what it captured.
-                    if !non_esc && self.own_captured(name, val_reg) && i < 63 {
-                        owned |= 1 << i;
+                    let mut val_reg = val_reg;
+                    if !non_esc && self.counts_owners() {
+                        let ty = self.var_type(name);
+                        let boxed = self.boxed_vars.contains(name);
+                        if i >= 64 {
+                            if boxed
+                                || self.may_be_handle(ty.as_ref())
+                                || matches!(ty, Some(HirType::Shared(_) | HirType::Weak(_)))
+                            {
+                                self.unsupported(
+                                    "owned closure capture beyond the 64-bit environment mask",
+                                );
+                            }
+                        } else if !boxed && matches!(ty, Some(HirType::Shared(_))) {
+                            val_reg = self.call_for_word("adesh_rt_arc_clone", &[val_reg]);
+                            strong |= 1 << i;
+                        } else if !boxed && matches!(ty, Some(HirType::Weak(_))) {
+                            val_reg = self.call_for_word("adesh_rt_weak_clone", &[val_reg]);
+                            weak |= 1 << i;
+                        } else if self.own_captured(name, val_reg) {
+                            owned |= 1 << i;
+                        }
                     }
 
                     self.emit(MachineInstruction::Store {
@@ -16029,6 +16051,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 if self.counts_owners() && !non_esc {
                     let owned = self.emit_imm_vreg(owned);
+                    if strong != 0 || weak != 0 {
+                        let strong = self.emit_imm_vreg(strong);
+                        let weak = self.emit_imm_vreg(weak);
+                        return self.call_for_word(
+                            "aot_own_arc_closure",
+                            &[closure_reg, owned, strong, weak],
+                        );
+                    }
                     return self.call_for_word("aot_own_closure", &[closure_reg, owned]);
                 }
                 closure_reg

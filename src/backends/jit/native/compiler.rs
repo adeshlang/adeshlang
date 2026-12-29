@@ -5521,6 +5521,20 @@ impl NativeJitCompiler {
                         caps_ptr,
                         cap_count,
                     )?;
+                    if let Some(owners) = func.arc_captures.get(dst) {
+                        for &(index, weak) in owners {
+                            let index = builder.ins().iconst(types::I64, index as i64);
+                            let weak = builder.ins().iconst(types::I64, i64::from(weak));
+                            Self::call_runtime_fn_3(
+                                builder,
+                                module,
+                                "jit_own_capture",
+                                closure_handle,
+                                index,
+                                weak,
+                            )?;
+                        }
+                    }
                     value_map.insert(*dst, closure_handle);
                     value_types.insert(*dst, AotValueType::Handle);
                 }

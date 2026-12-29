@@ -7256,3 +7256,38 @@ main();
         "false false",
     );
 }
+
+#[test]
+fn weak_only_capture_does_not_retain_the_owner() {
+    assert_prints(
+        r#"
+    fn make() {
+        share x = 42;
+        weak w = x;
+        return fn() { return w.is_alive(); };
+    }
+    fn main() {
+        let check = make();
+        print(check());
+    }
+    main();"#,
+        "false",
+    );
+}
+
+#[test]
+fn strong_capture_survives_its_declaring_scope() {
+    assert_prints(
+        r#"
+    fn make() {
+        share x = 42;
+        return fn() { return x.strong_count() > 0; };
+    }
+    fn main() {
+        let check = make();
+        print(check());
+    }
+    main();"#,
+        "true",
+    );
+}

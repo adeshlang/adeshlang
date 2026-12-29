@@ -2541,6 +2541,7 @@ fn lower_expr_parts(
 
             // Return a reference to the function with captured variable names and async flag
             let result = func.alloc_value();
+            ctx.record_arc_captures(func, result, &captured_vars);
             func.push_to_block(
                 ctx.current_block,
                 LirInst::ConstFunc(result, lambda_name, captured_vars, *is_async),

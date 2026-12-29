@@ -448,6 +448,12 @@ impl Interpreter {
             .rev()
             .collect();
         for name in names {
+            if self.envs[idx].captured_names.as_ref().is_some_and(|names| {
+                names.contains(&name)
+                    || !matches!(self.envs[idx].values.get(&name), Some(Value::Instance(_)))
+            }) {
+                continue;
+            }
             if BORROWED_RECEIVERS.contains(&name.as_str()) {
                 continue;
             }

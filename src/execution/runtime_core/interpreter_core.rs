@@ -2419,8 +2419,19 @@ impl Interpreter {
     /// This ensures memory is properly reclaimed and prevents leaks
     #[inline]
     fn release_scope(&mut self, idx: usize) {
-        if idx != self.global && idx < self.envs.len() && !self.envs[idx].is_captured {
-            self.destroy_scope_instances(idx);
+        if idx != self.global && idx < self.envs.len() {
+            if !self.envs[idx].is_captured {
+                self.destroy_scope_instances(idx);
+            } else if self.envs[idx].captured_names.is_some() {
+                self.destroy_scope_instances(idx);
+                let frame = &mut self.envs[idx];
+                if let Some(names) = &frame.captured_names {
+                    frame.values.retain(|name, value| {
+                        !matches!(value, Value::Share(_) | Value::Instance(_))
+                            || names.contains(name)
+                    });
+                }
+            }
         }
         statement_helpers::release_scope(&mut self.envs, &mut self.free_envs, idx, self.global);
     }
@@ -2435,6 +2446,7 @@ impl Interpreter {
             if id >= self.envs.len() {
                 break;
             }
+            self.envs[id].captured_names = None;
             self.envs[id].is_captured = true;
             c = self.envs[id].enclosing;
         }
@@ -10995,7 +11007,31 @@ impl Interpreter {
         let ExprKind::Fn(params, body, is_async) = &e.kind else {
             unreachable!("the caller matched the kind")
         };
-        self.mark_env_captured(env);
+        let mut captured = self.capture_env_values(env);
+        if let Some(names) =
+            crate::execution::runtime_core::interpreter::env::closure_names(params, body)
+        {
+            captured.retain(|name, value| {
+                !matches!(value, Value::Share(_) | Value::Instance(_)) || names.contains(name)
+            });
+            let mut scope = Some(env);
+            while let Some(id) = scope {
+                if id == self.global {
+                    break;
+                }
+                let frame = &mut self.envs[id];
+                if !frame.is_captured {
+                    frame.captured_names = Some(Box::default());
+                }
+                if let Some(known) = &mut frame.captured_names {
+                    known.extend(names.iter().cloned());
+                }
+                frame.is_captured = true;
+                scope = frame.enclosing;
+            }
+        } else {
+            self.mark_env_captured(env);
+        }
         Ok(Value::UserFunction(UserFn {
             name: "<anon>".into(),
             type_params: Vec::new(),
@@ -11013,7 +11049,7 @@ impl Interpreter {
             is_setter: false,
             is_operator: false,
             operator_symbol: None,
-            captured: Some(self.capture_env_values(env)),
+            captured: Some(captured),
             defining_class: None,
             is_unsafe: false,
         }))

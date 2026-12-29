@@ -1455,6 +1455,7 @@ fn lower_stmt_parts(
 
             // Store a reference to the function in the current scope
             let func_ref = func.alloc_value();
+            ctx.record_arc_captures(func, func_ref, &captured_vars);
             func.push_to_block(
                 ctx.current_block,
                 LirInst::ConstFunc(func_ref, name.clone(), captured_vars, *is_async),

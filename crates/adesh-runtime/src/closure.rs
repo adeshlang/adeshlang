@@ -15,6 +15,8 @@ use std::sync::Arc;
 struct Environment {
     address: usize,
     owned: u64,
+    strong: u64,
+    weak: u64,
 }
 
 impl Drop for Environment {
@@ -24,11 +26,22 @@ impl Drop for Environment {
             return;
         };
         let words = self.address as *mut u64;
-        for capture in 0..(size / 8 - 1).min(63) {
-            if self.owned >> capture & 1 == 1 {
-                // SAFETY: the environment has `size` bytes, and this was its
-                // last reference.
-                crate::release_value(unsafe { words.add(capture + 1).read() });
+        let mut mask = self.owned | self.strong | self.weak;
+        while mask != 0 {
+            let capture = mask.trailing_zeros() as usize;
+            if capture + 1 >= size / 8 {
+                break;
+            }
+            mask &= mask - 1;
+            // SAFETY: this is the last reference and the initialized capture
+            // lies within the tracked allocation after its code pointer.
+            let word = unsafe { words.add(capture + 1).read() };
+            if self.strong >> capture & 1 != 0 {
+                crate::adesh_rt_arc_drop(word);
+            } else if self.weak >> capture & 1 != 0 {
+                crate::adesh_rt_weak_drop(word);
+            } else {
+                crate::release_value(word);
             }
         }
         // SAFETY: made by `raw_malloc`, and no longer tracked by anyone else.
@@ -68,9 +81,18 @@ impl std::fmt::Debug for ClosureRef {
 /// owns the captures in `owned`. The caller owns the handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_own_closure(address: u64, owned: u64) -> u64 {
+    aot_own_arc_closure(address, owned, 0, 0)
+}
+
+/// Strong and weak ARC references have the same tag but distinct release
+/// operations. The compiler supplies disjoint masks for the retained words.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_own_arc_closure(address: u64, owned: u64, strong: u64, weak: u64) -> u64 {
     aot_store_value(RuntimeValue::Closure(ClosureRef(Arc::new(Environment {
         address: address as usize,
         owned,
+        strong,
+        weak,
     }))))
 }
 
@@ -126,5 +148,36 @@ impl Callable {
     pub fn try_call(&self, args: &[i64]) -> Option<u64> {
         let result = self.call(args);
         (crate::aot_has_exception() == 0).then_some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn final_environment_owner_releases_matching_arc_counts() {
+        let owner = crate::adesh_rt_arc_new(42);
+        let observer = crate::adesh_rt_weak_new(owner);
+        let before = crate::adesh_rt_arc_weak_count(owner);
+        let address = crate::adesh_rt_alloc_closure(24) as *mut u64;
+        assert!(!address.is_null());
+        // SAFETY: the three words were allocated above and are unpublished.
+        unsafe {
+            address.write(0);
+            address.add(1).write(crate::adesh_rt_arc_clone(owner));
+            address.add(2).write(crate::adesh_rt_weak_clone(observer));
+        }
+        let closure = aot_own_arc_closure(address as u64, 0, 1, 2);
+        let alias = Callable::of(closure).unwrap();
+        crate::release_value(closure);
+        assert_eq!(crate::adesh_rt_arc_strong_count(owner), 2);
+        assert_eq!(crate::adesh_rt_arc_weak_count(owner), before + 1);
+        drop(alias);
+        assert_eq!(crate::adesh_rt_arc_strong_count(owner), 1);
+        assert_eq!(crate::adesh_rt_arc_weak_count(owner), before);
+        crate::adesh_rt_arc_drop(owner);
+        assert_eq!(crate::adesh_rt_weak_upgrade(observer), 0);
+        crate::adesh_rt_weak_drop(observer);
     }
 }

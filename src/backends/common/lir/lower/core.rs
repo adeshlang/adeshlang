@@ -976,3 +976,27 @@ pub(super) fn is_namespace(name: &str) -> bool {
             | "simd"
     )
 }
+
+impl LowerCtx {
+    pub(super) fn record_arc_captures(
+        &self,
+        func: &mut LirFunction,
+        result: ValueId,
+        captures: &[String],
+    ) {
+        for (index, name) in captures.iter().enumerate() {
+            if self.boxed_vars.contains(name) {
+                continue;
+            }
+            let weak = match self.drop_kinds.get(name) {
+                Some(DropLoweringKind::Shared) => false,
+                Some(DropLoweringKind::Weak) => true,
+                _ => continue,
+            };
+            func.arc_captures
+                .entry(result)
+                .or_default()
+                .push((index, weak));
+        }
+    }
+}
