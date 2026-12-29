@@ -648,6 +648,7 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
         return RuntimeValue::Int(0);
     }
     // A pointer to memory of the program is no text, and is shown as a number.
+    // A closure is allocated in a tracked block, so it is recognised first.
     if crate::backends::unsafe_heap::is_allocation(raw) {
         return RuntimeValue::U64(raw);
     }
@@ -656,6 +657,9 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     }
     if adesh_runtime::native_abi::is_native_closure(raw) {
         return function_value(raw);
+    }
+    if adesh_runtime::raw_memory::is_tracked_pointer(raw) {
+        return RuntimeValue::U64(raw);
     }
     if let Some(enum_obj) = try_unpack_packed_enum(raw) {
         return enum_obj;

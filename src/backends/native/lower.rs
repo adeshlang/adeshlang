@@ -2581,6 +2581,32 @@ fn int_switch_plan(arms: &[(HirPattern, HirExpr)]) -> Option<(Vec<(i64, usize)>,
     (cases.len() >= 4).then_some((cases, default_arm))
 }
 
+fn pointer_type_name(ty: &HirType) -> &'static str {
+    match ty {
+        HirType::U8 => "u8",
+        HirType::I8 => "i8",
+        HirType::U16 => "u16",
+        HirType::I16 => "i16",
+        HirType::U32 => "u32",
+        HirType::I32 => "i32",
+        HirType::U64 => "u64",
+        HirType::I64 | HirType::Int => "i64",
+        HirType::F32 => "f32",
+        HirType::F64 | HirType::Float => "f64",
+        _ => "u8",
+    }
+}
+
+fn element_width(ty: &HirType) -> i64 {
+    match ty {
+        HirType::U8 | HirType::I8 | HirType::Bool => 1,
+        HirType::U16 | HirType::I16 => 2,
+        HirType::U32 | HirType::I32 | HirType::F32 => 4,
+        HirType::U64 | HirType::I64 | HirType::Int | HirType::F64 | HirType::Float => 8,
+        _ => 1,
+    }
+}
+
 fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
     match expr {
         HirExpr::Literal(lit) => match lit {
@@ -2700,7 +2726,7 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
         HirExpr::Downgrade(inner) => Some(HirType::Weak(Box::new(
             infer_hir_expr_type(inner).unwrap_or(HirType::Any),
         ))),
-        HirExpr::Alloc(ty, _) => Some((**ty).clone()),
+        HirExpr::Alloc(ty, _) => Some(HirType::Class(format!("*{}", pointer_type_name(ty)))),
         HirExpr::NewInstance(name, _) => Some(HirType::Instance(clean_type_name(name).to_string())),
         HirExpr::Call(callee, _, _) => {
             if let HirExpr::LoadVar(fn_name) = &**callee {
@@ -5535,7 +5561,10 @@ impl<'a> FunctionLoweringContext<'a> {
             .flat_map(|block| &block.instructions)
             .any(|inst| {
                 matches!(inst, MachineInstruction::Call { target: MachineOperand::Symbol(name), .. }
-                    if name == "adesh_rt_alloc_tracked" || name == "adesh_rt_alloc_scoped_closure")
+                    if name == "adesh_rt_alloc_tracked"
+                        || name == "adesh_rt_alloc_raw"
+                        || name == "adesh_rt_alloc_elements"
+                        || name == "adesh_rt_alloc_scoped_closure")
             });
         if uses_scopes {
             return;
@@ -5620,6 +5649,8 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "adesh_rt_scope_exit"
                 | "adesh_rt_scope_exit_i686"
                 | "adesh_rt_alloc_tracked"
+                | "adesh_rt_alloc_raw"
+                | "adesh_rt_alloc_elements"
                 | "adesh_rt_free_tracked"
                 | "adesh_rt_keep_tracked"
                 | "adesh_rt_arc_new"
@@ -6167,30 +6198,22 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Heap-allocate `size_reg` bytes under the active tracked scope.
+    /// Non-escaping enums use this. Memory from `alloc` uses [`Self::emit_raw_alloc`].
     fn emit_tracked_alloc(&mut self, size_reg: VirtualRegister) {
         let meta = self.emit_imm_vreg(0);
         self.emit_call_with_args("adesh_rt_alloc_tracked", &[size_reg, meta]);
     }
 
-    /// Allocate a fixed-size local buffer in the current native stack frame.
-    /// This is used only when HIR escape analysis proves that the allocation
-    /// cannot be returned, captured, passed to an unknown call, stored in a
-    /// heap value, or explicitly freed.
-    fn emit_stack_alloc(&mut self, size: i32) -> VirtualRegister {
-        let bytes = size.max(1).saturating_add(7) / 8 * 8;
-        let slot = self.alloc_stack_slot(bytes);
-        let ptr = self.func.alloc_vreg();
-        let fp = self.frame_pointer_reg();
-        self.emit(MachineInstruction::Move {
-            dst: MachineOperand::Register(MachineRegister::Virtual(ptr)),
-            src: MachineOperand::Register(MachineRegister::Physical(fp)),
-        });
-        self.emit(MachineInstruction::Sub {
-            dst: MachineOperand::Register(MachineRegister::Virtual(ptr)),
-            src: MachineOperand::Immediate((slot + bytes) as i64),
-        });
-        self.func.mark_noalias(ptr);
-        ptr
+    /// Heap-allocate `size_reg` bytes of raw memory under the active scope.
+    fn emit_raw_alloc(&mut self, size_reg: VirtualRegister) {
+        let meta = self.emit_imm_vreg(0);
+        self.emit_call_with_args("adesh_rt_alloc_raw", &[size_reg, meta]);
+    }
+
+    /// Heap-allocate `count` elements of `elem_size` bytes.
+    fn emit_tracked_alloc_typed(&mut self, count: VirtualRegister, elem_size: i64) {
+        let width = self.emit_imm_vreg(elem_size);
+        self.emit_call_with_args("adesh_rt_alloc_elements", &[count, width]);
     }
 
     /// Free a pointer previously returned by `emit_tracked_alloc`.
@@ -17628,7 +17651,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             ));
                         }
                         let size_reg = self.lower_expression(&args[0]);
-                        self.emit_tracked_alloc(size_reg);
+                        self.emit_raw_alloc(size_reg);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Register(MachineRegister::Physical(
@@ -18329,33 +18352,33 @@ impl<'a> FunctionLoweringContext<'a> {
                         // use the compact native-output ABI. The string helper
                         // accepts both C-string pointers and runtime handles.
                         let has_opts = matches!(args.last(), Some(HirExpr::ObjectLiteral(_)));
-                        let can_print_without_handles = !has_opts
-                            && args.iter().all(|arg| {
-                                if matches!(arg, HirExpr::Literal(HirLiteral::String(_))) {
-                                    return true;
-                                }
-                                matches!(
-                                    self.infer_expr_type(arg),
-                                    Some(
-                                        HirType::Int
-                                            | HirType::I64
-                                            | HirType::I32
-                                            | HirType::I16
-                                            | HirType::I8
-                                            | HirType::U64
-                                            | HirType::U32
-                                            | HirType::U16
-                                            | HirType::U8
-                                            | HirType::Float
-                                            | HirType::F64
-                                            | HirType::F32
-                                            | HirType::Bool
-                                            | HirType::Char
-                                            | HirType::String
-                                            | HirType::Null
-                                    )
+                        let can_print_without_handles = !has_opts && args.iter().all(|arg| {
+                            if matches!(arg, HirExpr::Literal(HirLiteral::String(_))) {
+                                return true;
+                            }
+                            let ty = self.infer_expr_type(arg);
+                            matches!(
+                                ty,
+                                Some(
+                                    HirType::Int
+                                        | HirType::I64
+                                        | HirType::I32
+                                        | HirType::I16
+                                        | HirType::I8
+                                        | HirType::U64
+                                        | HirType::U32
+                                        | HirType::U16
+                                        | HirType::U8
+                                        | HirType::Float
+                                        | HirType::F64
+                                        | HirType::F32
+                                        | HirType::Bool
+                                        | HirType::Char
+                                        | HirType::String
+                                        | HirType::Null
                                 )
-                            });
+                            ) || matches!(ty, Some(HirType::Class(name)) if name.starts_with('*'))
+                        });
                         if can_print_without_handles {
                             let mut printable_args = Vec::with_capacity(args.len());
                             for arg in args {
@@ -18428,6 +18451,9 @@ impl<'a> FunctionLoweringContext<'a> {
                                             | HirType::U16
                                             | HirType::U8,
                                         ) => "aot_print_u64",
+                                        Some(HirType::Class(name)) if name.starts_with('*') => {
+                                            "aot_print_u64"
+                                        }
                                         Some(HirType::Null) => "aot_print_null",
                                         _ if self.has_legalized_32bit()
                                             && self.func.vreg_width(value_reg, 2) == 4 =>
@@ -19467,27 +19493,18 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
                 out_reg
             }
-            HirExpr::Alloc(_ty, size_expr) => {
-                // Dynamic allocations retain the tracked heap path. Fixed
-                // literal allocations can use the stack when the enclosing
-                // binding has a complete non-escape proof.
-                if self.current_let_non_escaping
-                    && let Some(size) = fixed_allocation_size(size_expr)
-                    && size <= 4096
-                {
-                    self.emit_stack_alloc(size)
-                } else {
-                    let size_reg = self.lower_expression(size_expr);
-                    self.emit_tracked_alloc(size_reg);
-                    let out_reg = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
-                            0,
-                        ))),
-                    });
-                    out_reg
-                }
+            HirExpr::Alloc(ty, size_expr) => {
+                // `alloc<T>(n)` is `n` elements. The block stays on the tracked
+                // heap so each access can check the element width.
+                let elem = element_width(ty);
+                let count = self.lower_expression(size_expr);
+                self.emit_tracked_alloc_typed(count, elem);
+                let out_reg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
+                out_reg
             }
             HirExpr::Free(ptr_expr) => {
                 let ptr_reg = self.lower_expression(ptr_expr);
@@ -22587,22 +22604,6 @@ fn collect_free_var_refs_expr(
         HirExpr::Alloc(_, size) => collect_free_var_refs_expr(size, defined, used),
         _ => {}
     }
-}
-
-fn fixed_allocation_size(expr: &HirExpr) -> Option<i32> {
-    let size = match expr {
-        HirExpr::Literal(HirLiteral::Int(value)) => *value,
-        HirExpr::Literal(HirLiteral::I64(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::U64(value)) => i64::try_from(*value).ok()?,
-        HirExpr::Literal(HirLiteral::I32(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::U32(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::I16(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::U16(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::I8(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::U8(value)) => i64::from(*value),
-        _ => return None,
-    };
-    (1..=4096).contains(&size).then_some(size as i32)
 }
 
 /// Conservatively collect local variables whose value may escape the defining

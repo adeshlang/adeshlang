@@ -1986,6 +1986,10 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     if let Some(v) = arc_get_runtime_value(raw) {
         return v;
     }
+    // A block from `alloc` is an address, even when its bytes look like text.
+    if raw_memory::is_tracked_pointer(raw) {
+        return RuntimeValue::U64(raw);
+    }
     if let Some(s) = guess_string(raw) {
         return RuntimeValue::String(s);
     }
@@ -3649,6 +3653,9 @@ pub extern "C" fn aot_print_string(value: u64, newline: i64) -> u64 {
             return 0;
         }
 
+        if raw_memory::is_tracked_pointer(value) {
+            return crate::native_output::aot_print_u64(value, newline);
+        }
         if value >= 0x10000 {
             crate::native_output::aot_print_cstr(value as *const c_char, newline);
         } else if newline != 0 {
@@ -4285,6 +4292,17 @@ pub(crate) fn element_at(
 }
 
 fn aot_get_index_impl(container_handle: u64, index_handle: u64) -> u64 {
+    if raw_memory::is_tracked_pointer(container_handle) {
+        let index = match unpack_index(index_handle) {
+            RuntimeValue::Int(index) => index,
+            other => other.as_i64().unwrap_or(i64::MIN),
+        };
+        let loaded = raw_memory::aot_pointer_load(container_handle, index);
+        if loaded == INDEX_ERROR_WORD {
+            return loaded;
+        }
+        return aot_store_value(RuntimeValue::Int(loaded as i64));
+    }
     if let Some(element) = keyed_element(container_handle, index_handle) {
         return aot_store_value(element);
     }
@@ -4347,6 +4365,21 @@ pub unsafe extern "C" fn aot_set_index(
 }
 
 fn aot_set_index_impl(container_handle: u64, index_handle: u64, val_handle: u64) -> u64 {
+    if raw_memory::is_tracked_pointer(container_handle) {
+        let index = match unpack_index(index_handle) {
+            RuntimeValue::Int(index) => index,
+            other => other.as_i64().unwrap_or(i64::MIN),
+        };
+        let value = stored_value(val_handle);
+        let Some(value) = value.as_i64() else {
+            return fail_invalid_index("pointer store requires a number");
+        };
+        let stored = raw_memory::aot_pointer_store(container_handle, index, value);
+        if stored == INDEX_ERROR_WORD {
+            return stored;
+        }
+        return container_handle;
+    }
     set_index_value(
         container_handle,
         &unpack_index(index_handle),
@@ -5169,6 +5202,8 @@ pub extern "C" fn adesh_rt_weak_drop(handle: u64) -> u64 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TrackedKind {
     Scope,
+    /// Memory from `alloc`. Only these blocks are raw pointers.
+    Raw,
     Closure,
     Enum,
 }
@@ -5177,6 +5212,8 @@ enum TrackedKind {
 struct TrackedAllocation {
     scope_token: u64,
     size: usize,
+    /// Width of one element. `alloc` and `alloc<u8>` use 1.
+    elem_size: usize,
     kind: TrackedKind,
     /// OS thread key from `thread_key()` — never `std::thread::ThreadId`
     /// (that path needs Rust TLS, which freestanding Mach-O lacks).
@@ -5260,33 +5297,60 @@ pub extern "C" fn adesh_rt_scope_enter_i686(scope_id: u32) -> u32 {
     adesh_rt_scope_enter(i64::from(scope_id)) as u32
 }
 
+fn alloc_tracked_kind(size: i64, kind: TrackedKind) -> i64 {
+    let Ok(size) = usize::try_from(size) else {
+        return 0;
+    };
+    if size == 0 {
+        return 0;
+    }
+    let ptr = unsafe { crate::wasm_alloc::raw_malloc(size) };
+    if ptr.is_null() {
+        return 0;
+    }
+    let (_scope_id, scope_token) =
+        with_tracked_scope_stack(|stack| stack.last().copied().unwrap_or((0, 0)));
+    lock_tracked_allocations().insert(
+        ptr as usize,
+        TrackedAllocation {
+            scope_token,
+            size,
+            elem_size: 1,
+            kind,
+            thread_id: thread_key(),
+            enum_names: None,
+        },
+    );
+    ptr as i64
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_alloc_tracked(size: i64, _metadata_ptr: i64) -> i64 {
-    ffi_guard(|| {
-        let Ok(size) = usize::try_from(size) else {
-            return 0;
-        };
-        if size == 0 {
-            return 0;
-        }
-        let ptr = unsafe { crate::wasm_alloc::raw_malloc(size) };
-        if ptr.is_null() {
-            return 0;
-        }
-        let (_scope_id, scope_token) =
-            with_tracked_scope_stack(|stack| stack.last().copied().unwrap_or((0, 0)));
-        lock_tracked_allocations().insert(
-            ptr as usize,
-            TrackedAllocation {
-                scope_token,
-                size,
-                kind: TrackedKind::Scope,
-                thread_id: thread_key(),
-                enum_names: None,
-            },
-        );
-        ptr as i64
-    })
+    ffi_guard(|| alloc_tracked_kind(size, TrackedKind::Scope))
+}
+
+/// Memory from `alloc(n)`: `n` bytes that a raw pointer may read and write.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_rt_alloc_raw(size: i64, _metadata_ptr: i64) -> i64 {
+    ffi_guard(|| alloc_tracked_kind(size, TrackedKind::Raw))
+}
+
+/// `count` elements of `elem_size` bytes. `p[i]` is then element `i`.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_rt_alloc_elements(count: i64, elem_size: i64) -> i64 {
+    let Some(bytes) = count.checked_mul(elem_size) else {
+        return 0;
+    };
+    if elem_size <= 0 {
+        return 0;
+    }
+    let pointer = adesh_rt_alloc_raw(bytes, 0);
+    if pointer != 0
+        && let Some(block) = lock_tracked_allocations().get_mut(&(pointer as usize))
+    {
+        block.elem_size = elem_size as usize;
+    }
+    pointer
 }
 
 /// Allocate and track a closure environment `[fn_ptr, captures...]` that may
@@ -5311,6 +5375,7 @@ pub extern "C" fn adesh_rt_alloc_closure(size: i64) -> *mut core::ffi::c_void {
             TrackedAllocation {
                 scope_token: 0,
                 size,
+                elem_size: 1,
                 kind: TrackedKind::Closure,
                 thread_id: thread_key(),
                 enum_names: None,
@@ -5344,6 +5409,7 @@ pub extern "C" fn adesh_rt_alloc_scoped_closure(size: i64) -> *mut core::ffi::c_
             TrackedAllocation {
                 scope_token,
                 size,
+                elem_size: 1,
                 kind: TrackedKind::Closure,
                 thread_id: thread_key(),
                 enum_names: None,
@@ -5374,6 +5440,7 @@ pub extern "C" fn adesh_rt_alloc_enum(size: i64) -> *mut core::ffi::c_void {
             TrackedAllocation {
                 scope_token: 0,
                 size,
+                elem_size: 1,
                 kind: TrackedKind::Enum,
                 thread_id: thread_key(),
                 enum_names: None,

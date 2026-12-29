@@ -804,6 +804,14 @@ impl StandardHostSymbolResolver {
             adesh_runtime::adesh_rt_alloc_tracked as *const u8,
         );
         symbols.insert(
+            "adesh_rt_alloc_raw".to_string(),
+            adesh_runtime::adesh_rt_alloc_raw as *const u8,
+        );
+        symbols.insert(
+            "adesh_rt_alloc_elements".to_string(),
+            adesh_runtime::adesh_rt_alloc_elements as *const u8,
+        );
+        symbols.insert(
             "adesh_rt_alloc_closure".to_string(),
             adesh_runtime::adesh_rt_alloc_closure as *const u8,
         );

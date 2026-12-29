@@ -3,10 +3,10 @@
 //! This module handles memory safety, drop insertion, defer execution,
 //! and reference counting logic during HIR to LIR lowering.
 
-use super::super::{LirFunction, LirInst, LirModule};
+use super::super::{LirFunction, LirInst, LirModule, LirType};
 use super::core::{DropLoweringKind, LowerCtx, is_block_terminated};
 use super::statements::lower_stmt;
-use super::types::hir_type_to_lir_type;
+use super::types::{hir_type_to_lir_type, pointer_elem_size};
 use crate::parsing::drop_insertion::DropPlan;
 use crate::parsing::hir::HirType;
 
@@ -32,6 +32,10 @@ pub(super) fn drop_kind_from_hir_type(hir_type: &HirType) -> DropLoweringKind {
 pub(super) fn record_var_kind(ctx: &mut LowerCtx, name: &str, hir_type: &HirType) {
     let lir_type = hir_type_to_lir_type(hir_type);
     ctx.var_types.insert(name.to_string(), lir_type);
+    if let Some(elem) = pointer_elem_size(hir_type) {
+        ctx.var_types.insert(name.to_string(), LirType::Ptr);
+        ctx.var_ptr_elem_sizes.insert(name.to_string(), elem);
+    }
     let kind = drop_kind_from_hir_type(hir_type);
     let is_kept = matches!(kind, DropLoweringKind::Owned) && ctx.kept_locals.contains(name);
     if !matches!(kind, DropLoweringKind::Unknown) && !is_kept {

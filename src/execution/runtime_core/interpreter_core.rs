@@ -38,6 +38,23 @@ use num_traits::ToPrimitive;
 use rustc_hash::FxHashMap as HashMap;
 use std::any::Any;
 
+/// The element at `pointer[index]`. A byte stays a `u8`; a wider element is the
+/// integer stored there. Reading needs `unsafe`.
+fn load_raw_element(pointer: u64, index: usize) -> Result<Value, String> {
+    if !in_unsafe_context() {
+        return Err("pointer dereference requires unsafe { ... } block".to_string());
+    }
+    let elem_size = crate::backends::unsafe_heap::elem_size_of_ptr(pointer)?;
+    if elem_size == 1 {
+        let byte = crate::backends::unsafe_heap::load_u8(pointer, index)?;
+        return Ok(Value::U8(byte));
+    }
+    let bytes = crate::backends::unsafe_heap::load_typed(pointer, index)?;
+    Ok(Value::I64(
+        crate::backends::unsafe_heap::unpack_typed_bytes(&bytes),
+    ))
+}
+
 /// Helper: given a type annotation string (e.g. "Service" or "Service?"), resolve the named
 /// type alias in the environment chain and return its base name. Used to tag object values
 /// with `__type__` so `typeof` reports the alias name instead of the generic "object".
@@ -9700,9 +9717,11 @@ impl Interpreter {
                 }
             }
             TokenKind::Star => {
-                // Dereference a shared borrow
+                // Dereference a shared borrow, or the first element of raw memory.
                 match rv {
                     Value::Ref(inner, _handle) => Ok((*inner).clone()),
+                    Value::U64(ptr) => load_raw_element(ptr, 0),
+                    Value::I64(ptr) if ptr >= 0 => load_raw_element(ptr as u64, 0),
                     _ => Err(err("* type error")),
                 }
             }
@@ -10484,9 +10503,7 @@ impl Interpreter {
                         .map_err(|e| err(e))?;
                     Ok(Value::U8(byte_val))
                 } else {
-                    let bytes = crate::backends::unsafe_heap::load_typed(ptr_addr, offset)
-                        .map_err(|e| err(e))?;
-                    Ok(Value::Array(bytes.into_iter().map(Value::U8).collect()))
+                    load_raw_element(ptr_addr, offset).map_err(err)
                 }
             }
             Value::I64(ptr_addr) => {
@@ -10506,9 +10523,7 @@ impl Interpreter {
                         .map_err(|e| err(e))?;
                     Ok(Value::U8(byte_val))
                 } else {
-                    let bytes = crate::backends::unsafe_heap::load_typed(ptr_u64, offset)
-                        .map_err(|e| err(e))?;
-                    Ok(Value::Array(bytes.into_iter().map(Value::U8).collect()))
+                    load_raw_element(ptr_u64, offset).map_err(err)
                 }
             }
             _ => Err(err_with_span(
@@ -21227,9 +21242,7 @@ impl ExecLegacy {
                                 .map_err(|e| err(e))?;
                             Ok(Value::U8(byte_val))
                         } else {
-                            let bytes = crate::backends::unsafe_heap::load_typed(ptr_addr, offset)
-                                .map_err(|e| err(e))?;
-                            Ok(Value::Array(bytes.into_iter().map(Value::U8).collect()))
+                            load_raw_element(ptr_addr, offset).map_err(err)
                         }
                     }
                     Value::I64(ptr_addr) => {
@@ -21249,9 +21262,7 @@ impl ExecLegacy {
                                 .map_err(|e| err(e))?;
                             Ok(Value::U8(byte_val))
                         } else {
-                            let bytes = crate::backends::unsafe_heap::load_typed(ptr_u64, offset)
-                                .map_err(|e| err(e))?;
-                            Ok(Value::Array(bytes.into_iter().map(Value::U8).collect()))
+                            load_raw_element(ptr_u64, offset).map_err(err)
                         }
                     }
                     _ => Err(err_with_span(
@@ -21288,6 +21299,12 @@ impl ExecLegacy {
                     TokenKind::Bang => Ok(Value::Bool(!rv.truthy())),
                     // Borrow markers (`&expr` or `&mut expr`) behave as identity in the interpreter
                     TokenKind::Ampersand | TokenKind::BangEqual => Ok(rv),
+                    TokenKind::Star => match rv {
+                        Value::Ref(inner, _) => Ok((*inner).clone()),
+                        Value::U64(ptr) => load_raw_element(ptr, 0).map_err(err),
+                        Value::I64(ptr) if ptr >= 0 => load_raw_element(ptr as u64, 0).map_err(err),
+                        _ => Err(err("* type error")),
+                    },
                     _ => Err(err("bad unary")),
                 }
             }
