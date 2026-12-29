@@ -318,22 +318,14 @@ pub fn free(ptr: u64) -> Result<(), String> {
                 return Err(format!("Double-free detected on variable {}", label));
             }
             PtrState::Alive { .. } => {
-                // Zeroize to prevent data remnants from being read after free
-                for byte in &mut entry.data {
-                    *byte = 0;
-                }
-
-                // Poison memory in debug builds
-                #[cfg(debug_assertions)]
-                {
-                    for byte in &mut entry.data {
-                        *byte = POISON_PATTERN;
-                    }
-                }
-
-                // Mark as freed but keep entry for use-after-free detection
-                // Keep label too so double-free errors can show the variable name
+                // Publish the tombstone under the lock, but scrub and
+                // release the backing allocation without blocking other users.
                 entry.state = PtrState::Freed;
+                let mut data = std::mem::take(&mut entry.data);
+                drop(guard);
+                data.fill(0);
+                #[cfg(debug_assertions)]
+                data.fill(POISON_PATTERN);
                 return Ok(());
             }
         }
@@ -365,16 +357,8 @@ pub fn load_u8(ptr: u64, offset: usize) -> Result<u8, String> {
                 }
 
                 if offset < *size {
-                    #[cfg(debug_assertions)]
-                    {
-                        let val = entry.data[offset];
-                        if val == POISON_PATTERN {
-                            return Err(format!(
-                                "Poisoned memory read at ptr {} offset {}",
-                                ptr, offset
-                            ));
-                        }
-                    }
+                    // All byte patterns are legal in a live allocation.
+                    // The state check above rejects every read after free.
                     Ok(entry.data[offset])
                 } else {
                     Err(format!(
@@ -680,6 +664,32 @@ mod tests {
         assert!(load_typed(ptr, index).is_err());
         assert!(store_typed(ptr, index, &99i64.to_le_bytes()).is_err());
         assert_eq!(load_typed(ptr, 0).unwrap(), 17i64.to_le_bytes());
+        free(ptr).unwrap();
+    }
+
+    #[test]
+    fn freeing_releases_storage_and_preserves_stale_pointer_checks() {
+        let ptr = alloc(65536).unwrap();
+        free(ptr).unwrap();
+        let capacity = GLOBAL_ALLOCATIONS.lock().unwrap()[&decode_handle(ptr)]
+            .data
+            .capacity();
+        assert_eq!(capacity, 0);
+        assert!(matches!(get_state(ptr), Some(PtrState::Freed)));
+        assert!(load_u8(ptr, 0).is_err());
+        assert!(store_u8(ptr, 0, 1).is_err());
+        assert!(load_typed(ptr, 0).is_err());
+        assert!(store_typed(ptr, 0, &[1]).is_err());
+        assert!(free(ptr).unwrap_err().contains("Double-free"));
+    }
+
+    #[test]
+    fn all_live_byte_values_round_trip() {
+        let ptr = alloc(256).unwrap();
+        for value in u8::MIN..=u8::MAX {
+            store_u8(ptr, usize::from(value), value).unwrap();
+            assert_eq!(load_u8(ptr, usize::from(value)).unwrap(), value);
+        }
         free(ptr).unwrap();
     }
 
