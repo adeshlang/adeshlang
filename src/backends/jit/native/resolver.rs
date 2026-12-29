@@ -357,6 +357,14 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
         );
         symbols.insert(
+            "aot_release_upgraded".to_string(),
+            crate::backends::aot::runtime_bridge::aot_release_upgraded as *const u8,
+        );
+        symbols.insert(
+            "aot_release_weak".to_string(),
+            crate::backends::aot::runtime_bridge::aot_release_weak as *const u8,
+        );
+        symbols.insert(
             "aot_copy_of_field".to_string(),
             crate::backends::aot::runtime_bridge::aot_copy_of_field as *const u8,
         );

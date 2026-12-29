@@ -6814,3 +6814,127 @@ main();
         }
     }
 }
+
+#[test]
+fn weak_references_to_instances_do_not_keep_them() {
+    let program = |body: &str| {
+        format!(
+            r#"class N {{
+            fn init(n) {{ this.n = n; this.next = null; this.back = null; }}
+            fn me() {{ return weak this; }}
+            fn drop() {{ print("drop", this.n); }}
+        }}
+        fn alive(w) {{ return w.is_alive(); }}
+        {body}
+        print("end");"#
+        )
+    };
+    let run = |body: &str, expected: &str| assert_prints(&program(body), expected);
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let b = new N(2);
+            a.next = b;
+            b.back = weak a;
+            print(b.back.is_alive(), alive(b.back));
+            let up = b.back.upgrade();
+            print(up.n, b.back.upgrade().n);
+            weak w = b;
+            print(w.is_alive(), w == (weak b));
+        } f();"#,
+        "true true\n1 1\ntrue true\ndrop 1\ndrop 2\nend",
+    );
+    run(
+        r#"fn f() {
+            let holder = new N(9);
+            {
+                let c = new N(3);
+                holder.back = weak c;
+                print(holder.back.is_alive());
+            }
+            print(holder.back.is_alive(), holder.back.upgrade());
+        } f();"#,
+        "true\ndrop 3\nfalse null\ndrop 9\nend",
+    );
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let w = a.me();
+            let ws = [weak a];
+            print(w.upgrade().n, ws[0].is_alive(), ws[0].upgrade().n);
+            w.upgrade();
+            let u = w.upgrade();
+            if (u != null) { print(u.n); }
+        } f();
+        fn g() {
+            let list = [new N(2)];
+            let v = weak list[0];
+            print(v.is_alive());
+        } g();"#,
+        "1 true 1\n1\ndrop 1\ntrue\ndrop 2\nend",
+    );
+    run(
+        r#"fn f() {
+            try { print(weak 5); } catch (e) { print("not an instance"); }
+            let a = new N(1);
+            let w = weak a;
+            try { print(w.strong_count()); } catch (e) { print("no count"); }
+            let x = 3;
+            try { print(x.is_alive()); } catch (e) { print("no reference"); }
+            try { print(null.upgrade()); } catch (e) { print("null"); }
+        } f();"#,
+        "not an instance\nno count\nno reference\nnull\ndrop 1\nend",
+    );
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let w = weak a;
+            print(w);
+            print(typeof w);
+            print([w]);
+        } f();"#,
+        "<weak>\nweak\n[<weak>]\ndrop 1\nend",
+    );
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let w = weak a;
+            weak v = a;
+            print(alive(w), alive(w), alive(v), alive(v));
+            let u = w.upgrade();
+            print(u.n);
+        } f();"#,
+        "true true true true\n1\ndrop 1\nend",
+    );
+    // Shared references keep their meaning in the same program.
+    run(
+        r#"fn f() {
+            share s = 5;
+            weak sw = s;
+            print(sw.is_alive(), alive(sw));
+            let up = sw.upgrade();
+            print(up.strong_count());
+            let a = new N(1);
+            a.back = weak a;
+            print(a.back.is_alive(), alive(a.back), a.back.upgrade().n);
+        } f();"#,
+        "true true\n2\ntrue true 1\ndrop 1\nend",
+    );
+    // What such an upgrade gives is released like any other.
+    run(
+        r#"fn count(w) { let u = w.upgrade(); return u.strong_count(); }
+        fn observe(x) { let seen = weak x; return seen.is_alive(); }
+        fn f() {
+            share s = 5;
+            weak sw = s;
+            print(count(sw), s.strong_count());
+            { let u = (weak s).upgrade(); print(u.strong_count()); }
+            print(observe(sw), s.strong_count(), s.weak_count());
+            let a = new N(1);
+            let w = weak a;
+            let b = w.upgrade();
+            print(b.n, observe(a));
+        } f();"#,
+        "2 1\n2\ntrue 1 1\n1 true\ndrop 1\nend",
+    );
+}

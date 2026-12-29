@@ -58,6 +58,7 @@ pub mod unsafe_pointer_tracking;
 pub mod unused_warnings;
 pub(crate) mod user_functions;
 pub mod variance;
+pub mod weak_instances;
 
 pub use error::{
     DiagnosticBag, DiagnosticSeverity, ErrorKind, LangError, RelatedLocation, SourceSpan,

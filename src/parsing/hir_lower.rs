@@ -210,6 +210,7 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
         *cell.borrow_mut() = type_aliases;
     });
     super::missing_arguments::start_module();
+    super::weak_instances::start_module();
 
     let mut module = HirModule::new();
 
@@ -248,6 +249,7 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
     let overloaded = super::overloads::separate(&mut module);
     super::inherited_constructors::add(&mut module);
     super::missing_arguments::complete(&mut module, overloaded)?;
+    super::weak_instances::rewrite(&mut module);
     super::user_functions::rename(&mut module);
     super::copied_assignments::mark(&mut module);
     crate::backends::common::stack_checks::insert(&mut module);
@@ -539,6 +541,7 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
             }))
         }
         StmtKind::WeakDeclaration(decl, _) => {
+            super::weak_instances::note();
             let inner_expr = lower_expr(&decl.expr)?;
             // Creating a weak ARC ref downgrades the strong reference to a weak handle
             let init_expr = HirExpr::Downgrade(Box::new(inner_expr));
@@ -1729,6 +1732,9 @@ fn lower_expr_kind(expr: &Expr) -> Result<HirExpr, String> {
                 // free-while-borrowed; unsafe-pointer tracking) actually see
                 // frees. `__alloc` stays a call: its argument is a raw byte
                 // size, while the Alloc node means element-count * elem_size.
+                if fn_name == "__weak" {
+                    super::weak_instances::note();
+                }
                 if fn_name == "__free" && args.len() == 1 {
                     let hir_ptr = lower_expr(&args[0])?;
                     return Ok(HirExpr::Free(Box::new(hir_ptr)));

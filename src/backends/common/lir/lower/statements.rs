@@ -96,6 +96,15 @@ fn lower_stmt_parts(
                         ctx.drop_kinds
                             .insert(name.clone(), DropLoweringKind::Shared);
                     }
+                    HirExpr::MethodCall(_, method, _)
+                        if let Some((release, _)) =
+                            adesh_runtime::weak_instance::mixed_ownership(method) =>
+                    {
+                        if !ctx.kept_locals.contains(name) {
+                            ctx.drop_kinds
+                                .insert(name.clone(), DropLoweringKind::Mixed(release));
+                        }
+                    }
                     HirExpr::ArrayLiteral(_)
                     | HirExpr::DictLiteral(_)
                     | HirExpr::ObjectLiteral(_)

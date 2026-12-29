@@ -376,6 +376,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 HirExpr::Lambda(..) | HirExpr::Call(..) => Owned,
                 _ => Unknown,
             },
+            HirExpr::MethodCall(_, method, _)
+                if adesh_runtime::weak_instance::is_operation(method) =>
+            {
+                Owned
+            }
             // Returns like any other compiled function.
             HirExpr::MethodCall(target, method, _)
                 if Self::is_super_expr(target) || self.finds_method_by_class(target, method) =>
@@ -516,6 +521,10 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     fn emit_retain(&mut self, expr: &HirExpr, value: VirtualRegister) {
+        if let Some((_, retain)) = self.mixed_ownership_of(expr) {
+            self.emit_call_with_args(retain, &[value]);
+            return;
+        }
         let ty = self.infer_expr_type(expr);
         if self.func.vreg_class(value) != RegisterClass::Float && self.may_be_handle(ty.as_ref()) {
             if matches!(ty, None | Some(HirType::Any)) {
@@ -1631,6 +1640,95 @@ impl<'a> FunctionLoweringContext<'a> {
         Some(word)
     }
 
+    /// One of the operations of [`adesh_runtime::weak_instance`].
+    pub(super) fn lower_weak_instance_call(
+        &mut self,
+        call: &HirExpr,
+        target: &HirExpr,
+        operation: &str,
+    ) -> VirtualRegister {
+        let ty = self.infer_expr_type(call);
+        let mixed = match target {
+            HirExpr::MethodCall(_, method, _) => {
+                adesh_runtime::weak_instance::mixed_ownership(method)
+            }
+            _ => None,
+        };
+        if let Some((release, _)) = mixed {
+            let receiver = self.lower_expression(target);
+            let text = self.literal_address(operation);
+            let [words, count] = self.store_words(&[]);
+            let boxed = if self.counts_owners() {
+                let want_result = self.emit_imm_vreg(1);
+                self.call_for_word(
+                    "aot_call_named",
+                    &[receiver, text, words, count, want_result],
+                )
+            } else {
+                let name = self.call_for_word("aot_make_string", &[text]);
+                self.call_for_word("aot_call_method", &[receiver, name, words, count])
+            };
+            self.emit_call_with_args(release, &[receiver]);
+            self.emit_index_error_check_of(boxed);
+            if adesh_runtime::weak_instance::gives_handle(operation) {
+                return boxed;
+            }
+            if self.counts_owners() {
+                let word = self.call_for_word(unbox_symbol(ty.as_ref()), &[boxed]);
+                self.emit_call_with_args("aot_release_replaced", &[boxed, word]);
+                return word;
+            }
+            return self.call_for_word("aot_unbox", &[boxed]);
+        }
+        if self.counts_owners() {
+            let mut held = Held::default();
+            let receiver = self.lower_copied(target, &mut held);
+            let [words, count] = self.store_words(&[]);
+            let name = self.literal_address(operation);
+            let want_result = self.emit_imm_vreg(1);
+            let boxed = self.call_for_word(
+                "aot_call_named",
+                &[receiver, name, words, count, want_result],
+            );
+            self.end_held(held);
+            self.emit_index_error_check_of(boxed);
+            if adesh_runtime::weak_instance::gives_handle(operation) {
+                return boxed;
+            }
+            let word = self.call_for_word(unbox_symbol(ty.as_ref()), &[boxed]);
+            self.emit_call_with_args("aot_release_replaced", &[boxed, word]);
+            return word;
+        }
+        let receiver = self.lower_to_handle(target);
+        let text = self.literal_address(operation);
+        let name = self.call_for_word("aot_make_string", &[text]);
+        let [words, count] = self.store_words(&[]);
+        let boxed = self.call_for_word("aot_call_method", &[receiver, name, words, count]);
+        self.emit_index_error_check_of(boxed);
+        if adesh_runtime::weak_instance::gives_handle(operation) {
+            return boxed;
+        }
+        self.call_for_word("aot_unbox", &[boxed])
+    }
+
+    /// How to release and retain the value of `expr` if it may be an ARC
+    /// reference or a handle.
+    pub(super) fn mixed_ownership_of(
+        &self,
+        expr: &HirExpr,
+    ) -> Option<(&'static str, &'static str)> {
+        match expr {
+            HirExpr::MethodCall(_, method, _) => {
+                adesh_runtime::weak_instance::mixed_ownership(method)
+            }
+            HirExpr::LoadVar(name) if self.counts_owners() && !self.mixed_slots.is_empty() => {
+                let (slot, _) = self.local_vars.get(name)?;
+                self.mixed_slots.get(slot).copied()
+            }
+            _ => None,
+        }
+    }
+
     /// Call a method that no class of the program has declared for `receiver`.
     /// The caller owns the result, which is of type `ty`.
     pub(super) fn call_method_by_name(
@@ -1846,6 +1944,8 @@ impl<'a> FunctionLoweringContext<'a> {
             let params: Vec<_> = self.param_names.iter().map(String::as_str).collect();
             let kept = self.scope.kept_values.locals_of(statements, &params);
             self.kept_names.extend(kept);
+            self.reassigned_names
+                .extend(collect_assigned_names(statements));
         }
     }
 
@@ -1928,7 +2028,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 dst: MachineOperand::StackSlot(slot),
                 src: MachineOperand::Register(MachineRegister::Virtual(value)),
             });
-            if matches!(ty, Some(HirType::String)) {
+            if let Some(&(release, _)) = self.mixed_slots.get(&slot) {
+                self.emit_call_with_args(release, &[old]);
+            } else if matches!(ty, Some(HirType::String)) {
                 self.unless_short_text(old, |ctx| {
                     ctx.emit_call_with_args("aot_release_handle", &[old]);
                 });

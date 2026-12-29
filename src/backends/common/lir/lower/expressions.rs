@@ -2534,6 +2534,31 @@ fn lower_expr_parts(
 
         // Handle new HIR expressions
         HirExpr::MethodCall(obj, method, args) => {
+            if adesh_runtime::weak_instance::is_operation(method) {
+                let receiver = lower_expr(lir, func, ctx, obj)?;
+                let name = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::ConstString(name, method.clone()),
+                );
+                let result = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(result, "__call_method".to_string(), vec![receiver, name]),
+                );
+                ctx.value_types.insert(result, LirType::Ptr);
+                if let HirExpr::MethodCall(_, inner, _) = &**obj
+                    && let Some((release, _)) = adesh_runtime::weak_instance::mixed_ownership(inner)
+                {
+                    let unused = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(unused, release.to_string(), vec![receiver]),
+                    );
+                }
+                insert_exception_check(lir, func, ctx)?;
+                return Ok(result);
+            }
             // `super.method(args)` → Parent_method(this, args)
             if is_super_expr(obj) {
                 return lower_super_call(lir, func, ctx, method, args);

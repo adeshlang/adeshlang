@@ -522,6 +522,9 @@ pub(crate) fn runtime_type(args: &[RuntimeValue]) -> RuntimeValue {
             return RuntimeValue::String(format!("[{};raw]", elem_type));
         }
         RuntimeValue::Object(obj) => {
+            if obj.len() == 1 && obj.contains_key(adesh_runtime::weak_instance::KEY) {
+                return RuntimeValue::String("weak".to_string());
+            }
             // If the object carries a type alias tag (set at `let x: Alias = {...}`),
             // report the named type instead of generic "object".
             if let Some(RuntimeValue::String(type_name)) = obj.get("__type__") {

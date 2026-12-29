@@ -1089,6 +1089,11 @@ pub enum Value {
     LazyRange(f64, f64, f64),
 }
 
+/// Whether `map` holds a weak reference to an instance made by compiled code.
+pub(crate) fn is_weak_instance_object(map: &HashMap<String, Value>) -> bool {
+    map.len() == 1 && map.contains_key(adesh_runtime::weak_instance::KEY)
+}
+
 impl fmt::Debug for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Use depth-limited formatting to prevent stack overflow on deeply nested structures
@@ -1186,6 +1191,7 @@ impl Value {
                     write!(f, ")")
                 }
             }
+            Object(map) if is_weak_instance_object(map) => write!(f, "<weak>"),
             Object(map) => {
                 let is_method_instance = !map.is_empty()
                     && map
@@ -1246,6 +1252,7 @@ impl Value {
                     strong, weak, val
                 )
             }
+            Weak(wr) if wr.is_of_instance() => write!(f, "<weak>"),
             Weak(wr) => {
                 let strong = wr.strong_count();
                 let weak = wr.weak_count();

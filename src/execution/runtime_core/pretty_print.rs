@@ -364,6 +364,9 @@ fn pretty_print_inner(
         }
 
         // Objects
+        Value::Object(obj) if crate::parsing::ast::is_weak_instance_object(obj) => {
+            output.push_str("<weak>");
+        }
         Value::Object(obj) => {
             if obj.is_empty() {
                 let _ = write!(
@@ -504,6 +507,9 @@ fn pretty_print_inner(
                 depth + 1,
                 current_indent,
             );
+        }
+        Value::Weak(weak_ref) if weak_ref.is_of_instance() => {
+            output.push_str("<weak>");
         }
         Value::Weak(weak_ref) => {
             let is_alive = weak_ref.is_alive();

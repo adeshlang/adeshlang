@@ -1216,7 +1216,12 @@ fn collect_arc_vars(cfg: &ControlFlowGraph, rpo: &[BlockId]) -> HashSet<String> 
                             .is_some_and(|t| matches!(t, HirType::Shared(_) | HirType::Weak(_)));
                         let init_arc = init.as_ref().is_some_and(|e| match e {
                             HirExpr::Share(_) | HirExpr::Downgrade(_) => true,
-                            HirExpr::MethodCall(_, m, _) if m == "upgrade" => true,
+                            HirExpr::MethodCall(_, m, _)
+                                if m == "upgrade"
+                                    || adesh_runtime::weak_instance::gives_handle(m) =>
+                            {
+                                true
+                            }
                             HirExpr::LoadVar(src) => arc_vars.contains(src),
                             _ => false,
                         });

@@ -45,6 +45,11 @@ impl Owners {
         self.more.contains_key(&handle)
     }
 
+    /// Whether the handle waits to be destroyed.
+    pub fn is_unowned(&self, handle: u64) -> bool {
+        self.unowned.contains(&handle)
+    }
+
     /// The next instance to destroy.
     pub fn next_unowned(&mut self) -> Option<u64> {
         self.unowned.pop()

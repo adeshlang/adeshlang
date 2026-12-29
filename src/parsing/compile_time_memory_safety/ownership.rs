@@ -54,6 +54,11 @@ impl super::CompileTimeMemorySafety {
                 // In both cases the source is NOT moved — ARC is a refcount bump.
                 let is_arc_decl = match init.as_ref() {
                     Some(HirExpr::Share(_)) | Some(HirExpr::Downgrade(_)) => true,
+                    Some(HirExpr::MethodCall(_, method, _))
+                        if adesh_runtime::weak_instance::is_new(method) =>
+                    {
+                        true
+                    }
                     Some(HirExpr::Borrow(_, false)) if is_borrowed.is_some() => true,
                     Some(HirExpr::BorrowImmut(_)) if is_borrowed.is_some() => true,
                     _ => false,

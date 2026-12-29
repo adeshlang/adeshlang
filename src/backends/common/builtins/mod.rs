@@ -23,6 +23,7 @@ mod regex;
 pub mod stdlib_bridge;
 mod strings;
 mod thread;
+pub mod weak_instance;
 
 use stdlib_bridge::*;
 
@@ -529,6 +530,9 @@ impl RuntimeValue {
                 }
             }
             RuntimeValue::Object(obj) => {
+                if weak_instance::observed(self).is_some() {
+                    return "<weak>".to_string();
+                }
                 if let Some(text) = instance_text(obj) {
                     return text;
                 }

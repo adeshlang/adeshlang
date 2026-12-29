@@ -70,6 +70,7 @@ pub mod typed_array;
 pub mod unwind_abi;
 pub mod url;
 pub mod wasm_alloc;
+pub mod weak_instance;
 pub mod words;
 
 pub use abi::*;
@@ -611,6 +612,9 @@ impl RuntimeValue {
             }
             RuntimeValue::Enum(value) => value.to_string(),
             RuntimeValue::Object(obj) => {
+                if weak_instance::observed(self).is_some() {
+                    return "<weak>".to_string();
+                }
                 if let Some(RuntimeValue::String(class_name)) = obj.get(CLASS_TAG_KEY) {
                     let message = native_abi::is_error_class(class_name)
                         .then(|| error_message(self))
@@ -2372,6 +2376,9 @@ fn pretty_print_inner(
                     options.colors.reset
                 );
             }
+        }
+        RuntimeValue::Object(obj) if obj.len() == 1 && obj.contains_key(weak_instance::KEY) => {
+            output.push_str("<weak>");
         }
         RuntimeValue::Object(obj) => {
             if obj.keys().all(|k| k == CLASS_TAG_KEY) {
@@ -5823,6 +5830,9 @@ pub extern "C" fn aot_typeof(handle: u64) -> *const c_char {
         };
         return name.as_ptr();
     }
+    if weak_instance::observed(&val).is_some() {
+        return c"weak".as_ptr();
+    }
     if let RuntimeValue::Object(map) = &val
         && let Some(RuntimeValue::String(name)) =
             map.get("__type__").or_else(|| map.get(CLASS_TAG_KEY))
@@ -6887,6 +6897,9 @@ fn call_named_method(
     raw_args: &[u64],
     want_result: bool,
 ) -> u64 {
+    if weak_instance::is_operation(method_name) {
+        return weak_instance::call(target_handle, method_name);
+    }
     if let Some(result) = call_text_method(target_handle, method_name, raw_args) {
         return result;
     }

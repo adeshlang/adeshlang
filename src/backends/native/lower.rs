@@ -481,6 +481,8 @@ pub struct FunctionLoweringContext<'a> {
     /// Where owners are not counted, the variables whose value something else
     /// keeps, and the slots of those declared so far.
     kept_names: HashSet<String>,
+    /// Where owners are not counted, the variables that are assigned to.
+    reassigned_names: HashSet<String>,
     kept_slots: HashSet<i32>,
     /// The same for closures, which functions can borrow.
     escaping_closures: HashSet<String>,
@@ -494,6 +496,9 @@ pub struct FunctionLoweringContext<'a> {
     is_no_text: bool,
     /// Slots that own their value although their static type is not known.
     pub owned_slots: HashSet<i32>,
+    /// Slots that may hold an ARC reference or a handle, with the functions
+    /// that release and retain what they hold.
+    mixed_slots: std::collections::HashMap<i32, (&'static str, &'static str)>,
     /// Instances that the expressions being compiled own only while they run, in
     /// the JIT.
     pub(super) readers: Readers<VirtualRegister>,
@@ -2954,12 +2959,14 @@ impl<'a> FunctionLoweringContext<'a> {
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
             kept_names: HashSet::new(),
+            reassigned_names: HashSet::new(),
             kept_slots: HashSet::new(),
             escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             is_no_text: false,
             owned_slots: HashSet::new(),
+            mixed_slots: std::collections::HashMap::new(),
             readers: Default::default(),
             arm_names: RefCell::default(),
             match_scrutinee_handle: None,
@@ -3055,12 +3062,14 @@ impl<'a> FunctionLoweringContext<'a> {
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
             kept_names: HashSet::new(),
+            reassigned_names: HashSet::new(),
             kept_slots: HashSet::new(),
             escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             is_no_text: false,
             owned_slots: HashSet::new(),
+            mixed_slots: std::collections::HashMap::new(),
             readers: Default::default(),
             arm_names: RefCell::default(),
             match_scrutinee_handle: None,
@@ -5624,6 +5633,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "aot_release_handle"
                 | "aot_copy_of_field"
                 | "aot_release_instance"
+                | "aot_release_upgraded"
+                | "aot_retain_upgraded"
+                | "aot_release_weak"
+                | "aot_retain_weak"
                 | "aot_retain_instance"
                 | "adesh_rt_array_view"
                 | "adesh_rt_array_grow"
@@ -5673,6 +5686,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         continue;
                     }
                     let release_sym = match ty.as_ref() {
+                        _ if let Some((release, _)) = self.mixed_slots.get(slot) => release,
                         _ if self.owned_slots.contains(slot) => "aot_release_handle",
                         Some(HirType::Shared(_)) => "adesh_rt_arc_drop",
                         Some(HirType::Weak(_)) => "adesh_rt_weak_drop",
@@ -6113,6 +6127,9 @@ impl<'a> FunctionLoweringContext<'a> {
             src: MachineOperand::StackSlot(slot),
         });
         match ty {
+            _ if let Some(&(release, _)) = self.mixed_slots.get(&slot) => {
+                self.emit_call_with_args(release, &[vreg]);
+            }
             // The cell of a captured variable, whatever the variable holds.
             _ if self.owned_slots.contains(&slot) => {
                 self.emit_release_if_owner(vreg);
@@ -8257,6 +8274,10 @@ impl<'a> FunctionLoweringContext<'a> {
             | "adesh_rt_arc_drop"
             | "adesh_rt_weak_drop"
             | "aot_release_handle"
+            | "aot_release_upgraded"
+            | "aot_retain_upgraded"
+            | "aot_release_weak"
+            | "aot_retain_weak"
             | "aot_finish_class_object"
             | "aot_abort_class_if_exception"
             | "aot_mark_parent_complete"
@@ -9310,6 +9331,16 @@ impl<'a> FunctionLoweringContext<'a> {
                     Box::new(element),
                     crate::ir::hir::ArrayKind::Dynamic,
                 ))
+            }
+            HirExpr::MethodCall(_, method, _)
+                if adesh_runtime::weak_instance::is_operation(method) =>
+            {
+                use adesh_runtime::weak_instance::{IS_ALIVE, STRONG_COUNT, WEAK_COUNT};
+                match method.as_str() {
+                    IS_ALIVE => Some(HirType::Bool),
+                    STRONG_COUNT | WEAK_COUNT => Some(HirType::Int),
+                    _ => None,
+                }
             }
             HirExpr::MethodCall(target, method, args)
                 if self.float_method(target, method, args).is_some() =>
@@ -11577,6 +11608,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 let value = self.lower_expression(expr);
                 self.wrap_vreg_to_handle(expr, value)
             }
+            HirExpr::MethodCall(_, method, _)
+                if adesh_runtime::weak_instance::gives_handle(method) =>
+            {
+                self.lower_expression(expr)
+            }
             HirExpr::Call(..) | HirExpr::MethodCall(..) => {
                 let value = self.lower_expression(expr);
                 self.wrap_vreg_to_handle(expr, value)
@@ -12124,6 +12160,25 @@ impl<'a> FunctionLoweringContext<'a> {
                         if self.counts_owners() {
                             self.owned_slots.insert(off);
                         }
+                    }
+                    Some(expr)
+                        if let Some(mixed) = self.mixed_ownership_of(expr)
+                            && self.may_be_handle(inferred_ty.as_ref())
+                            && (self.counts_owners()
+                                || (self.uses_jit_values()
+                                    && !self.reassigned_names.contains(name))) =>
+                    {
+                        self.owned_slots.insert(off);
+                        self.mixed_slots.insert(off, mixed);
+                    }
+                    Some(HirExpr::MethodCall(_, method, _))
+                        if method == adesh_runtime::weak_instance::UPGRADE
+                            && self.uses_jit_values()
+                            && !self.reassigned_names.contains(name)
+                            && self.may_be_handle(inferred_ty.as_ref()) =>
+                    {
+                        // The upgrade made this variable an owner.
+                        self.owned_slots.insert(off);
                     }
                     Some(expr) => self.own_untyped_slot(expr, inferred_ty.as_ref(), off),
                     None => {
@@ -14821,6 +14876,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::MethodCall(target, method_name, args) => {
+                if adesh_runtime::weak_instance::is_operation(method_name) {
+                    return self.lower_weak_instance_call(expr, target, method_name);
+                }
                 if let Some(spec) = self.float_method(target, method_name, args) {
                     return self.emit_stdlib_call(spec, std::slice::from_ref(target));
                 }

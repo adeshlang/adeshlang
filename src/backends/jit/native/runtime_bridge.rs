@@ -2019,6 +2019,9 @@ fn format_object(
     type_hint_color: &str,
 ) -> String {
     use std::fmt::Write;
+    if obj.len() == 1 && obj.contains_key(adesh_runtime::weak_instance::KEY) {
+        return "<weak>".to_string();
+    }
     if let Some(text) = crate::backends::common::builtins::instance_text(obj) {
         return text;
     }
@@ -3560,6 +3563,26 @@ pub extern "C" fn jit_release_handle(handle: u64) -> u64 {
     }
     crate::backends::aot::runtime_bridge::aot_free_handle(handle);
     0
+}
+
+/// Release what [`adesh_runtime::weak_instance::UPGRADE_OR_ARC`] gave.
+pub extern "C" fn jit_release_upgraded(value: u64) -> u64 {
+    use crate::execution::arc_bridge;
+    if arc_bridge::is_arc_handle(value) {
+        arc_bridge::adesh_rt_arc_drop(value)
+    } else {
+        jit_release_handle(value)
+    }
+}
+
+/// Release what [`adesh_runtime::weak_instance::NEW_OR_ARC`] gave.
+pub extern "C" fn jit_release_weak(value: u64) -> u64 {
+    use crate::execution::arc_bridge;
+    if arc_bridge::is_arc_handle(value) {
+        arc_bridge::adesh_rt_weak_drop(value)
+    } else {
+        jit_release_handle(value)
+    }
 }
 
 /// Make the caller an owner of `value` if it is a class instance.
@@ -5729,6 +5752,23 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
         return store_value(RuntimeValue::Null);
     };
 
+    if adesh_runtime::weak_instance::is_operation(&method_name) {
+        use crate::backends::common::builtins::weak_instance::{Outcome, call};
+        let is_live = |handle: u64| {
+            with_value_ref(handle, is_class_instance) == Some(true)
+                && !JIT_DESTROYING.with(|set| set.borrow().contains(&handle))
+                && !JIT_OWNERS.with(|owners| owners.borrow().is_unowned(handle))
+        };
+        return match call(obj_handle, &method_name, &JIT_INSTANCES, is_live) {
+            Outcome::Value(value) => store_value(value),
+            Outcome::Word(word) => word,
+            Outcome::Error(message) => {
+                set_pending_exception(message);
+                store_value(RuntimeValue::Null)
+            }
+        };
+    }
+
     if let Some(crate::parsing::ast::Value::Object(methods)) =
         JIT_NATIVE_MODULES.with(|mods| mods.borrow().get(&obj_handle).cloned())
         && let Some(crate::parsing::ast::Value::Function(crate::parsing::ast::NativeFn(f))) =
@@ -6487,6 +6527,8 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
             jit_abort_class_if_exception as *const u8,
         ),
         ("jit_release_handle", jit_release_handle as *const u8),
+        ("jit_release_upgraded", jit_release_upgraded as *const u8),
+        ("jit_release_weak", jit_release_weak as *const u8),
         (
             "adesh_rt_stack_is_low",
             adesh_runtime::stack::adesh_rt_stack_is_low as *const u8,
