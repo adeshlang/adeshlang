@@ -138,8 +138,8 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
 3. The differences between engines in `CURRENT_STATE.md`: destructors
    that do not run in some cases.
 4. Instances that refer to each other in a circle are never freed unless one
-   link is a weak reference (`weak instance`). In a program with `share`,
-   `weak w = instance` works only in the interpreter. Endless
+   link is a weak reference (`weak instance`). Test mixed ARC and instance
+   observers with overlapping local names. Endless
    recursion can be caught, but in executables only on Linux x86-64: elsewhere
    it still ends the process.
 5. Fast arrays and slots are off while other threads run, and for good once the

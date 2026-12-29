@@ -122,8 +122,7 @@ engine (`src/parsing/weak_instances.rs`, `crates/adesh-runtime/src/weak_instance
 `src/backends/common/builtins/weak_instance.rs`, test
 `weak_references_to_instances_do_not_keep_them`). `is_alive()` and `upgrade()` work;
 `strong_count()` and `weak_count()` are errors. Left: cycles without a weak link are
-still never freed (a cycle collector is a decision for the user); in a program with
-`share`, `weak w = instance` works only in the interpreter; compiled code mishandles
+still never freed (a cycle collector is a decision for the user); compiled code mishandles
 class methods named `is_alive`, `upgrade`, `strong_count` or `weak_count`, and in
 such a program also those of a weak instance reference; and
 `--adesh-njit` keeps an instance that an untyped variable got from a function that

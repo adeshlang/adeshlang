@@ -7162,3 +7162,29 @@ fn ordered_fields_survive_untyped_array_round_trip() {
         "7 2",
     );
 }
+
+#[test]
+fn weak_declarations_distinguish_instances_from_shared_values() {
+    assert_prints(
+        r#"class N {
+            fn init(n) { this.n = n; }
+            fn drop() { print("drop", this.n); }
+        }
+        fn other() {
+            share a = 42;
+            weak v = a;
+            print(v.is_alive());
+        }
+        fn f() {
+            share s = 5;
+            weak sw = s;
+            let a = new N(1);
+            weak v = a;
+            print(v.is_alive(), sw.is_alive(), v.upgrade().n);
+        }
+        other();
+        f();
+        print("end");"#,
+        "true\ntrue true 1\ndrop 1\nend",
+    );
+}

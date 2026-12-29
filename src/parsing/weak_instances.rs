@@ -1,12 +1,8 @@
 //! Weak references to class instances in HIR.
 //!
-//! `weak instance` and, in a program without `share`, `weak w = instance`
-//! become calls of the operations of [`adesh_runtime::weak_instance`]. The
-//! methods of references in such a program become those operations too, so
-//! that the runtime decides what the receiver is.
-//!
-//! A program with `share` keeps its `weak w = value` declarations: there a
-//! value of a class type can be a shared one.
+//! Both weak declarations and expressions observe class instances. Keep
+//! known shared values on the ARC path. In mixed modules the runtime can
+//! distinguish an instance from an ARC handle for an unknown receiver.
 
 use crate::backends::native::scalar_structs::{Part, each_operand, each_part};
 use crate::parsing::hir::{HirClass, HirExpr, HirFunction, HirLiteral, HirModule, HirStmt};
@@ -22,13 +18,13 @@ struct Found {
     has_share: bool,
     has_weak_call: bool,
     has_downgrade: bool,
-    /// Names that hold shared or ARC weak references.
-    arc_names: HashSet<String>,
     /// Methods that the program declares.
     methods: HashSet<String>,
 }
 
 trait Visit {
+    fn body(&mut self, body: &mut [HirStmt]);
+    fn binding(&mut self, _name: &str, _init: Option<&HirExpr>) {}
     fn statement(&mut self, _stmt: &mut HirStmt) {}
     fn expression(&mut self, expr: &mut HirExpr);
 }
@@ -39,27 +35,9 @@ fn is_weak_call(expr: &HirExpr) -> bool {
 }
 
 impl Visit for Found {
-    fn statement(&mut self, stmt: &mut HirStmt) {
-        if let HirStmt::Let {
-            name,
-            init: Some(init),
-            ..
-        } = stmt
-        {
-            let is_arc = match &*init {
-                HirExpr::Share(_) | HirExpr::Downgrade(_) => true,
-                HirExpr::LoadVar(source) => self.arc_names.contains(source),
-                HirExpr::Call(_, args, _) if is_weak_call(init) => {
-                    matches!(&args[0], HirExpr::LoadVar(source) if self.arc_names.contains(source))
-                }
-                HirExpr::MethodCall(target, method, _) if method == "upgrade" => {
-                    matches!(&**target, HirExpr::LoadVar(source) if self.arc_names.contains(source))
-                }
-                _ => false,
-            };
-            if is_arc {
-                self.arc_names.insert(name.clone());
-            }
+    fn body(&mut self, body: &mut [HirStmt]) {
+        for stmt in body {
+            walk_stmt(stmt, self);
         }
     }
 
@@ -75,6 +53,14 @@ impl Visit for Found {
 
 struct Rewrite<'a> {
     found: &'a Found,
+    arc_names: HashSet<String>,
+}
+
+impl Rewrite<'_> {
+    fn is_arc(&self, expr: &HirExpr) -> bool {
+        matches!(expr, HirExpr::Share(_))
+            || matches!(expr, HirExpr::LoadVar(name) if self.arc_names.contains(name))
+    }
 }
 
 fn take(expr: &mut HirExpr) -> HirExpr {
@@ -82,6 +68,32 @@ fn take(expr: &mut HirExpr) -> HirExpr {
 }
 
 impl Visit for Rewrite<'_> {
+    fn body(&mut self, body: &mut [HirStmt]) {
+        // A local in a sibling function says nothing about this receiver.
+        // Captures and parameters of unknown origin use runtime dispatch.
+        let outer = std::mem::take(&mut self.arc_names);
+        for stmt in body {
+            walk_stmt(stmt, self);
+        }
+        self.arc_names = outer;
+    }
+
+    fn binding(&mut self, name: &str, init: Option<&HirExpr>) {
+        let is_arc = match init {
+            Some(HirExpr::Downgrade(_)) => true,
+            Some(HirExpr::MethodCall(target, method, _)) if method == "upgrade" => {
+                self.is_arc(target)
+            }
+            Some(expr) => self.is_arc(expr),
+            None => false,
+        };
+        if is_arc {
+            self.arc_names.insert(name.to_owned());
+        } else {
+            self.arc_names.remove(name);
+        }
+    }
+
     fn statement(&mut self, stmt: &mut HirStmt) {
         if self.found.has_share
             && let HirStmt::Let {
@@ -89,7 +101,7 @@ impl Visit for Rewrite<'_> {
             } = stmt
             && is_weak_call(init)
             && let HirExpr::Call(_, args, _) = init
-            && matches!(&args[0], HirExpr::LoadVar(name) if self.found.arc_names.contains(name))
+            && matches!(&args[0], HirExpr::LoadVar(name) if self.arc_names.contains(name))
         {
             *init = HirExpr::Downgrade(Box::new(args.remove(0)));
             return;
@@ -100,11 +112,16 @@ impl Visit for Rewrite<'_> {
             is_borrowed,
             ..
         } = stmt
-            && !self.found.has_share
             && let HirExpr::Downgrade(inner) = init
+            && !self.is_arc(inner)
         {
             let target = take(inner);
-            *init = HirExpr::MethodCall(Box::new(target), NEW.to_string(), Vec::new());
+            let operation = if self.found.has_share {
+                NEW_OR_ARC
+            } else {
+                NEW
+            };
+            *init = HirExpr::MethodCall(Box::new(target), operation.to_string(), Vec::new());
             *ty = None;
             *is_borrowed = None;
         }
@@ -132,7 +149,7 @@ impl Visit for Rewrite<'_> {
             return;
         };
         if self.found.has_share
-            && matches!(&**target, HirExpr::LoadVar(name) if self.found.arc_names.contains(name))
+            && matches!(&**target, HirExpr::LoadVar(name) if self.arc_names.contains(name))
         {
             return;
         }
@@ -180,11 +197,16 @@ pub fn rewrite(module: &mut HirModule) {
         }
     }
     walk_module(module, &mut found);
-    let declares = found.has_downgrade && !found.has_share;
-    if !(found.has_weak_call || declares) {
+    if !(found.has_weak_call || found.has_downgrade) {
         return;
     }
-    walk_module(module, &mut Rewrite { found: &found });
+    walk_module(
+        module,
+        &mut Rewrite {
+            found: &found,
+            arc_names: HashSet::new(),
+        },
+    );
 }
 
 fn walk_module(module: &mut HirModule, visit: &mut dyn Visit) {
@@ -236,9 +258,7 @@ fn walk_class(class: &mut HirClass, visit: &mut dyn Visit) {
 }
 
 fn walk_body(body: &mut Arc<Vec<HirStmt>>, visit: &mut dyn Visit) {
-    for stmt in Arc::make_mut(body) {
-        walk_stmt(stmt, visit);
-    }
+    visit.body(Arc::make_mut(body).as_mut_slice());
 }
 
 fn walk_stmt(stmt: &mut HirStmt, visit: &mut dyn Visit) {
@@ -272,6 +292,10 @@ fn walk_stmt(stmt: &mut HirStmt, visit: &mut dyn Visit) {
         Part::Stmt(stmt) => walk_stmt(stmt, visit),
         Part::Expr(expr) => walk_expr(expr, visit),
     });
+    // The new name is visible only after evaluating its initializer.
+    if let HirStmt::Let { name, init, .. } = stmt {
+        visit.binding(name, init.as_ref());
+    }
 }
 
 fn walk_expr(expr: &mut HirExpr, visit: &mut dyn Visit) {
