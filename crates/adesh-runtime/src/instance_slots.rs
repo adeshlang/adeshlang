@@ -503,6 +503,32 @@ impl Slots {
         }
     }
 
+    #[inline(always)]
+    fn retire_field(&mut self, field: Field, next: &mut u32, rest: &mut Vec<Dropped>) {
+        match field {
+            Field::Instance { handle, .. } => {
+                let Some(child) = self.index(handle) else {
+                    // It moved to the table since it was stored.
+                    rest.push(Dropped(field));
+                    return;
+                };
+                let slot = &mut self.slots[child];
+                if slot.owners > 1 {
+                    // A count that reached the limit stays there.
+                    if slot.owners != u32::MAX {
+                        slot.owners -= 1;
+                    }
+                } else {
+                    slot.handle = 0;
+                    slot.shape = *next;
+                    *next = child as u32;
+                }
+            }
+            Field::Other(_) => rest.push(Dropped(field)),
+            _ => {}
+        }
+    }
+
     /// Free the slot, whose last owner is gone, and all instances that only it
     /// owned. What else the fields had goes to `rest`.
     fn destroy(&mut self, index: usize, rest: &mut Vec<Dropped>) {
@@ -514,30 +540,17 @@ impl Slots {
         loop {
             let at = dead;
             let mut next = self.slots[at].shape;
-            for field in 0..usize::from(self.slots[at].written) {
-                // Compiled code takes what is not absent for written.
-                let field = std::mem::replace(self.field_mut(at, field), Field::Absent);
-                match field {
-                    Field::Instance { handle, .. } => {
-                        let Some(child) = self.index(handle) else {
-                            // It moved to the table since it was stored.
-                            rest.push(Dropped(field));
-                            continue;
-                        };
-                        let slot = &mut self.slots[child];
-                        if slot.owners > 1 {
-                            // A count that reached the limit stays there.
-                            if slot.owners != u32::MAX {
-                                slot.owners -= 1;
-                            }
-                        } else {
-                            slot.handle = 0;
-                            slot.shape = next;
-                            next = child as u32;
-                        }
-                    }
-                    Field::Other(_) => rest.push(Dropped(field)),
-                    _ => {}
+            let written = usize::from(self.slots[at].written);
+            if written == SLOT_FIELDS {
+                // A full row can be detached at once. Both child handles
+                // still go through the ordinary generation and owner checks.
+                let [first, second] = std::mem::take(&mut self.slots[at].fields);
+                self.retire_field(first, &mut next, rest);
+                self.retire_field(second, &mut next, rest);
+            } else {
+                for field in 0..written {
+                    let value = std::mem::take(self.field_mut(at, field));
+                    self.retire_field(value, &mut next, rest);
                 }
             }
             self.free(at);
@@ -1699,6 +1712,33 @@ mod tests {
             assert!(release(head.unwrap()));
             assert!(SEEN.lock().iter().rev().copied().eq(0..100_000));
             assert_eq!(count(), 0);
+        });
+    }
+
+    #[test]
+    fn releasing_full_slots_preserves_shared_children_and_generation() {
+        alone(|| {
+            let child = instance("SharedLeaf");
+            for _ in 0..512 {
+                let parent = instance("TwoOwners");
+                drop(store_instance(parent, "left", child, false).unwrap());
+                drop(store_instance(parent, "right", child, false).unwrap());
+                assert!(release(parent));
+                assert!(!contains(parent));
+                assert!(contains(child));
+            }
+            assert!(release(child));
+            assert_eq!(count(), 0);
+
+            let leaf = instance("Leaf");
+            let root = instance("TwoOwners");
+            drop(store_instance(root, "left", leaf, false).unwrap());
+            drop(store_instance(root, "right", leaf, true).unwrap());
+            assert!(release(root));
+            assert_eq!(count(), 0);
+            let next = instance("Leaf");
+            assert!(!contains(leaf) && !contains(root));
+            assert!(release(next));
         });
     }
 
