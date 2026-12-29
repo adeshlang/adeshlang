@@ -331,3 +331,21 @@ log and name the cause. "Flaky" is not a cause.
 A change is **done** when its test failed before and passes now, the checks in
 2.3 pass, the gate passes, all engines agree or the difference is documented,
 and the report is written.
+
+## Adjacent array accesses on x86-64
+
+After register allocation, an LEA can produce an index that differs from a
+live register by a constant. The encoder can use the original register and
+a signed byte displacement for a subsequent load or store. The LEA remains
+available to other users. Control-flow joins, landing pads, unknown effects,
+overwritten registers and unrepresentable displacements stop reuse. No
+bounds check, arithmetic check or conditional store is removed.
+
+On Linux x86-64, the native core bubble sort at size 2,000 produced checksum
+19509. With a debug compiler and runtime and AOT at O2, 101 timed runs per
+executable in shuffled order after four warmups gave medians of 3.02 ms at
+791820f8 and 1.75 ms after the addressing change. The Rust reference took
+2.19 ms. Callgrind reported 18.42 million instructions before and after.
+This is a timing improvement on one host. Keep the existing gate limits.
+The regression is
+`adjacent_indexes_use_displacements_only_while_the_source_is_live`.

@@ -243,6 +243,74 @@ fn copy_and_add(first: &MachineInstruction, second: &MachineInstruction) -> Opti
     ))
 }
 
+/// An LEA computing a neighbouring index need not delay a load or store.
+/// Keep the LEA for other consumers and use the original index in the SIB
+/// address. This changes neither the access order nor the branch conditions.
+fn fold_index_displacements(func: &mut MachineFunction, flags: &[Vec<bool>]) {
+    use MachineInstruction as I;
+    use MachineOperand as Op;
+    let targets: crate::fast_hash::HashSet<_> = func
+        .blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .filter_map(|inst| match inst {
+            I::Branch { target } | I::BranchCc { target, .. } => Some(target.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut index = None;
+    for (block, live) in func.blocks.iter_mut().zip(flags) {
+        // Only carry a fact along an uninterrupted fallthrough edge.
+        if block.is_landing_pad || targets.contains(&block.label) {
+            index = None;
+        }
+        let mut iter = block.instructions.iter_mut().zip(live).peekable();
+        while let Some((inst, _)) = iter.next() {
+            if let Some((next, false)) = iter.peek()
+                && let Some((dst, src, distance)) = copy_and_add(inst, next)
+                && !matches!(src, 4 | SCRATCH | SCRATCH2)
+                && !matches!(dst, 4 | SCRATCH | SCRATCH2)
+            {
+                index = Some((dst, src, distance));
+                iter.next();
+                continue;
+            }
+            let Some((dst, src, distance)) = index else {
+                continue;
+            };
+            let (address, overwritten) = match inst {
+                I::Load { dst, src, .. } if phys_reg(dst).is_some() => (src, phys_reg(dst)),
+                I::Store { dst, src, .. } if phys_reg(src).is_some() => (dst, None),
+                I::Compare { lhs, rhs } if phys_reg(lhs).is_some() && phys_reg(rhs).is_some() => {
+                    continue;
+                }
+                I::BranchCc { .. } | I::Nop => continue,
+                _ => {
+                    index = None;
+                    continue;
+                }
+            };
+            if let Op::Memory {
+                offset,
+                index: Some((MachineRegister::Physical(reg), scale)),
+                ..
+            } = address
+                && reg.0 == dst
+                && let Some(displacement) = distance
+                    .checked_mul(i32::from(*scale))
+                    .and_then(|delta| offset.checked_add(delta))
+                && i8::try_from(displacement).is_ok()
+            {
+                reg.0 = src;
+                *offset = displacement;
+            }
+            if overwritten == Some(dst) || overwritten == Some(src) {
+                index = None;
+            }
+        }
+    }
+}
+
 impl RegisterFile for X86_64RegisterFile {
     fn has_float_memory_operands(&self) -> bool {
         true
@@ -4122,6 +4190,7 @@ impl X86_64Backend {
             rewrite_win64_frame_operands(&mut func_expanded, pushed_gpr_bytes, ctx.win64_xmm_area);
         }
         let flags_live_after = func_expanded.flags_live_after();
+        fold_index_displacements(&mut func_expanded, &flags_live_after);
         let early = early_exit(&func_expanded, &ctx);
         if let Some(early) = &early {
             for (at, inst) in early.test.iter().enumerate() {
@@ -4950,6 +5019,72 @@ impl CodegenBackend for X86_64Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjacent_indexes_use_displacements_only_while_the_source_is_live() {
+        use MachineInstruction as I;
+        let encode = |distance, clobber, alternate| {
+            let mut func = MachineFunction::new("adjacent");
+            let mem = MachineOperand::Memory {
+                base: MachineRegister::Physical(PhysicalRegister(1)),
+                offset: 0,
+                index: Some((MachineRegister::Physical(PhysicalRegister(6)), 8)),
+            };
+            let block = func.entry_block_mut();
+            if alternate {
+                block.push(I::Compare {
+                    lhs: reg(0),
+                    rhs: reg(2),
+                });
+                block.push(I::BranchCc {
+                    cc: ConditionCode::Equal,
+                    target: "store".into(),
+                });
+            }
+            block.push(I::Move {
+                dst: reg(6),
+                src: reg(7),
+            });
+            block.push(I::Add {
+                dst: reg(6),
+                src: MachineOperand::Immediate(distance),
+            });
+            block.push(I::Load {
+                dst: reg(if clobber { 7 } else { 0 }),
+                src: mem.clone(),
+                size: 8,
+            });
+            block.push(I::Compare {
+                lhs: reg(0),
+                rhs: reg(2),
+            });
+            block.push(I::BranchCc {
+                cc: ConditionCode::Equal,
+                target: "done".into(),
+            });
+            func.create_block("store");
+            func.blocks[1].push(I::Store {
+                dst: mem,
+                src: reg(2),
+                size: 8,
+            });
+            func.create_block("done");
+            func.blocks[2].push(I::Return);
+            let target = TargetDescriptor::from_triple("x86_64-unknown-linux-gnu").unwrap();
+            X86_64Backend::new(target).encode_function(&func).unwrap().0
+        };
+        // mov rax,[rcx+rdi*8+8] and mov [rcx+rdi*8+8],rdx
+        let code = encode(1, false, false);
+        assert!(contains_subsequence(&code, &[0x48, 0x8b, 0x44, 0xf9, 8]));
+        assert!(contains_subsequence(&code, &[0x48, 0x89, 0x54, 0xf9, 8]));
+        for code in [
+            encode(1, true, false),
+            encode(1, false, true),
+            encode(i32::MAX.into(), false, false),
+        ] {
+            assert!(contains_subsequence(&code, &[0x48, 0x89, 0x14, 0xf1]));
+        }
+    }
 
     #[test]
     fn spill_transfers_reject_unsupported_widths() {
