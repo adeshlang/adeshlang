@@ -1028,3 +1028,154 @@ fn join_wake_observes_failure_and_cancellation_accounting() {
         rt.shutdown();
     }
 }
+
+#[test]
+fn abi_cancel_reclaims_once_and_wakes_a_parked_joiner() {
+    #[derive(Default)]
+    struct Counts {
+        cancelled: AtomicUsize,
+        dropped: AtomicUsize,
+        woken: AtomicUsize,
+    }
+    impl std::task::Wake for Counts {
+        fn wake(self: Arc<Self>) {
+            self.woken.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    struct Pending(Arc<Counts>);
+    impl DynAbiFuture for Pending {
+        fn poll_abi(&mut self, _: i64, _: &std::task::Waker) -> AbiPoll {
+            AbiPoll::Pending
+        }
+        fn cancel(&mut self) {
+            self.0.cancelled.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            self.0.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let counts = Arc::new(Counts::default());
+    let h = register_abi_future(Box::new(Pending(counts.clone())));
+    let mut join = HandleFuture::new(h);
+    let w = std::task::Waker::from(counts.clone());
+    let mut cx = Context::from_waker(&w);
+    assert!(Pin::new(&mut join).poll(&mut cx).is_pending());
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| cancel_future_handle(h));
+        }
+    });
+    assert_eq!(counts.cancelled.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.woken.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        Pin::new(&mut join).poll(&mut cx),
+        Poll::Ready(Err(POLL_CANCELLED))
+    );
+    drop_future_handle(h);
+    assert_eq!(counts.cancelled.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn abi_early_take_preserves_result_and_competing_polls_complete_once() {
+    let polls = Arc::new(AtomicUsize::new(0));
+    let seen = polls.clone();
+    let h = register_rust_future(async move {
+        seen.fetch_add(1, Ordering::SeqCst);
+        91
+    });
+    assert_eq!(take_future_handle_result(h), 0);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                while poll_future_handle(h, 0) == POLL_PENDING {
+                    std::thread::yield_now();
+                }
+                assert_eq!(poll_future_handle(h, 0), POLL_READY);
+            });
+        }
+    });
+    assert_eq!(polls.load(Ordering::SeqCst), 1);
+    assert_eq!(take_future_handle_result(h), 91);
+    assert_eq!(take_future_handle_result(h), 0);
+}
+
+#[test]
+fn abi_cancel_during_poll_leaves_cleanup_to_poll_owner() {
+    let (entered, ready) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let dropped = Arc::new(AtomicUsize::new(0));
+    struct Count(Arc<AtomicUsize>);
+    impl Drop for Count {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let guard = Count(dropped.clone());
+    let h = register_rust_future(async move {
+        let _guard = guard;
+        entered.send(()).unwrap();
+        resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::future::pending::<i64>().await
+    });
+    let poll = std::thread::spawn(move || poll_future_handle(h, 0));
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(poll_future_handle(h, 0), POLL_PENDING);
+    cancel_future_handle(h);
+    assert_eq!(poll_future_handle(h, 0), POLL_CANCELLED);
+    assert_eq!(dropped.load(Ordering::SeqCst), 0);
+    release.send(()).unwrap();
+    assert_eq!(poll.join().unwrap(), POLL_CANCELLED);
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    drop_future_handle(h);
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn abi_frame_can_reenter_on_cancel_and_drop() {
+    struct Reenter(Arc<AtomicUsize>);
+    impl DynAbiFuture for Reenter {
+        fn poll_abi(&mut self, _: i64, _: &std::task::Waker) -> AbiPoll {
+            AbiPoll::Pending
+        }
+        fn cancel(&mut self) {
+            cancel_future_handle(self.0.load(Ordering::SeqCst) as i64);
+        }
+    }
+    impl Drop for Reenter {
+        fn drop(&mut self) {
+            drop_future_handle(self.0.load(Ordering::SeqCst) as i64);
+        }
+    }
+    let id = Arc::new(AtomicUsize::new(0));
+    let h = register_abi_future(Box::new(Reenter(id.clone())));
+    id.store(h as usize, Ordering::SeqCst);
+    cancel_future_handle(h);
+    assert_eq!(poll_future_handle(h, 0), POLL_CANCELLED);
+}
+
+#[test]
+fn abi_panicking_cancel_does_not_bypass_drop() {
+    struct Failing(Arc<AtomicUsize>);
+    impl DynAbiFuture for Failing {
+        fn poll_abi(&mut self, _: i64, _: &std::task::Waker) -> AbiPoll {
+            AbiPoll::Pending
+        }
+        fn cancel(&mut self) {
+            panic!("cancel hook");
+        }
+    }
+    impl Drop for Failing {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let n = Arc::new(AtomicUsize::new(0));
+    let h = register_abi_future(Box::new(Failing(n.clone())));
+    cancel_future_handle(h);
+    assert_eq!(poll_future_handle(h, 0), POLL_CANCELLED);
+    assert_eq!(n.load(Ordering::SeqCst), 1);
+    drop_future_handle(h);
+}
