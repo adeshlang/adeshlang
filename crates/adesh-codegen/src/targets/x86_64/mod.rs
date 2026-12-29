@@ -4263,6 +4263,26 @@ impl X86_64Backend {
                     merged = true;
                     continue;
                 }
+                // Three-operand IMUL reads the original source and sets the
+                // same overflow flags as copying then multiplying in place.
+                if let MachineInstruction::Move { dst, src } = inst
+                    && let Some(MachineInstruction::Mul {
+                        dst: product,
+                        src: MachineOperand::Immediate(by),
+                    }) = block.instructions.get(at + 1)
+                    && product == dst
+                    && let (Some(to @ 0..=15), Some(from @ 0..=15)) = (phys_reg(dst), phys_reg(src))
+                    && let Ok(by) = i32::try_from(*by)
+                {
+                    if !flags_live_after[at + 1] && from != 4 && matches!(by, 3 | 5 | 9) {
+                        let shift = (by - 1).trailing_zeros() as u8;
+                        ctx.enc.lea_r64_mem(to, from, 0, Some((from, shift)));
+                    } else {
+                        ctx.enc.imul_r64_r64_imm32(to, from, by);
+                    }
+                    merged = true;
+                    continue;
+                }
                 ctx.flags_live = live_after || inst.reads_flags();
                 ctx.encode_instruction(inst, &func_expanded.name, abi)?;
             }
@@ -5019,6 +5039,35 @@ impl CodegenBackend for X86_64Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_multiply_reads_the_original_register_without_a_copy() {
+        let mut func = MachineFunction::new("checked_product");
+        func.entry_block_mut().instructions = vec![
+            MachineInstruction::Move {
+                dst: reg(6),
+                src: reg(13),
+            },
+            MachineInstruction::Mul {
+                dst: reg(6),
+                src: MachineOperand::Immediate(7),
+            },
+            MachineInstruction::BranchCc {
+                cc: ConditionCode::Overflow,
+                target: "overflow".into(),
+            },
+            MachineInstruction::Return,
+        ];
+        func.create_block("overflow");
+        func.blocks[1].push(MachineInstruction::Return);
+        let target = TargetDescriptor::from_triple("x86_64-unknown-linux-gnu").unwrap();
+        let code = X86_64Backend::new(target).encode_function(&func).unwrap().0;
+        // imul rsi,r13,7 followed by jo
+        assert!(
+            contains_subsequence(&code, &[0x49, 0x6b, 0xf5, 7, 0x70]),
+            "{code:02x?}"
+        );
+    }
 
     #[test]
     fn adjacent_indexes_use_displacements_only_while_the_source_is_live() {
