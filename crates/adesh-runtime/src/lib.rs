@@ -2953,6 +2953,9 @@ pub unsafe extern "C" fn aot_unbox(handle: u64) -> u64 {
     // Callers use this for untyped values. The bits of a float, or a zero for
     // null, would be indistinguishable from an integer, and a container stays
     // the handle it is.
+    if immediate::is_text(handle) {
+        return handle;
+    }
     match with_value(handle, scalar_word) {
         Some(Some(word)) => word,
         Some(None) => handle,
@@ -2967,6 +2970,9 @@ pub unsafe extern "C" fn aot_unbox(handle: u64) -> u64 {
 pub extern "C" fn aot_unbox_caught(handle: u64) -> u64 {
     let is_other =
         |value: &RuntimeValue| matches!(value, RuntimeValue::Bool(_) | RuntimeValue::Char(_));
+    if immediate::is_text(handle) {
+        return handle;
+    }
     if immediate::is_immediate(handle) && with_arg(handle, is_other) {
         handle
     } else {
@@ -4262,6 +4268,23 @@ pub(crate) fn named_element(container: u64, key: &str) -> Option<RuntimeValue> {
         RuntimeValue::Object(fields) => {
             Some(fields.get(key).cloned().unwrap_or(RuntimeValue::Null))
         }
+        _ => None,
+    }
+}
+
+/// Run `f` on `container[key]` of an object, null if there is no such key. The
+/// rules of [`with_value`] apply.
+pub(crate) fn with_named_element<R>(
+    container: u64,
+    key: &str,
+    f: impl FnOnce(&RuntimeValue) -> R,
+) -> Option<R> {
+    if !is_plain(container) {
+        return None;
+    }
+    let shard = lock_shard(container);
+    match &shard.values.get(&container)?.value {
+        RuntimeValue::Object(fields) => Some(f(fields.get(key).unwrap_or(&RuntimeValue::Null))),
         _ => None,
     }
 }
@@ -6933,7 +6956,10 @@ fn call_text_method(target: u64, method: &str, raw_args: &[u64]) -> Option<u64> 
         [pattern_word] => immediate::text(*pattern_word, &mut pattern),
         _ => None,
     };
-    let search = |text: &str| sequence_methods::search(text, method, pattern?);
+    let search = |text: &str| match method {
+        "split" => Some(sequence_methods::split(text, pattern?)),
+        _ => sequence_methods::search(text, method, pattern?),
+    };
     let found = match short {
         Some(text) => search(text),
         None => match &lock_shard(target).values.get(&target)?.value {
@@ -6977,6 +7003,56 @@ fn call_text_method(target: u64, method: &str, raw_args: &[u64]) -> Option<u64> 
     })
 }
 
+/// `push` and `pop` of an array in the handle table. `None`, and nothing
+/// happened, for everything else.
+fn call_array_method(
+    target: u64,
+    method: &str,
+    raw_args: &[u64],
+    want_result: bool,
+) -> Option<u64> {
+    if !is_plain(target) {
+        return None;
+    }
+    match (method, raw_args) {
+        ("push" | "append", [item]) => {
+            let is_array = matches!(
+                lock_shard(target).values.get(&target)?.value,
+                RuntimeValue::Array(_)
+            );
+            if !is_array {
+                return None;
+            }
+            let mut item = Some(stored_value(*item));
+            let outcome = with_value_mut(target, |value| {
+                let RuntimeValue::Array(items) = value else {
+                    return None;
+                };
+                items.extend(item.take());
+                Some(if want_result {
+                    RuntimeValue::Array(items.clone())
+                } else {
+                    RuntimeValue::Null
+                })
+            });
+            // An item that was not stored is dropped here, after the lock.
+            drop(item);
+            outcome.flatten().map(aot_store_value)
+        }
+        ("pop", []) => {
+            let outcome = with_value_mut(target, |value| match value {
+                RuntimeValue::Array(items) => Some(items.pop()),
+                _ => None,
+            });
+            Some(match outcome.flatten()? {
+                Some(last) => aot_store_value(last),
+                None => fail_invalid_index("Cannot pop from empty array"),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Call a method of a runtime value. `want_result` is false when the caller
 /// drops the result: a changed receiver is then not returned a second time.
 fn call_named_method(
@@ -6988,7 +7064,9 @@ fn call_named_method(
     if weak_instance::is_operation(method_name) {
         return weak_instance::call(target_handle, method_name);
     }
-    if let Some(result) = call_text_method(target_handle, method_name, raw_args) {
+    if let Some(result) = call_array_method(target_handle, method_name, raw_args, want_result)
+        .or_else(|| call_text_method(target_handle, method_name, raw_args))
+    {
         return result;
     }
     let args: Vec<RuntimeValue> = raw_args.iter().map(|&h| stored_value(h)).collect();

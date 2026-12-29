@@ -208,6 +208,17 @@ unsafe fn with_place<R>(
         Go(InstanceRef, &'p [Step]),
     }
     let mut change = Some(change);
+    if path.is_empty() {
+        let done = with_root(root, |value| {
+            if matches!(value, RuntimeValue::Instance(_)) {
+                return None;
+            }
+            change.take().map(|change| change(value))
+        })?;
+        if let Some(result) = done {
+            return Some(Ok(result));
+        }
+    }
     let mut keys = Vec::new();
     let known;
     let mut path = path;
@@ -503,10 +514,26 @@ unsafe fn load_place(root: u64, mut path: &[Step], form: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_key_load(container: u64, key: u64, kind: u64, form: u64) -> u64 {
     ffi_guard(|| {
-        let known = match kind {
+        let mut bytes = [0; 8];
+        let name = match kind {
             // SAFETY: guaranteed by the caller.
-            kind::LITERAL => crate::named_element(container, unsafe { literal(key) }),
-            kind::BORROWED | kind::OWNED => crate::keyed_element(container, key),
+            kind::LITERAL => Some(unsafe { literal(key) }),
+            kind::BORROWED | kind::OWNED => immediate::text(key, &mut bytes),
+            _ => None,
+        };
+        let known = match (name, kind) {
+            (Some(name), _) => {
+                let found = crate::with_named_element(container, name, |element| {
+                    loaded_word(element, form).ok_or_else(|| element.clone())
+                });
+                match found {
+                    // A short text needs no release.
+                    Some(Ok(word)) => return word,
+                    Some(Err(element)) => Some(element),
+                    None => None,
+                }
+            }
+            (None, kind::BORROWED | kind::OWNED) => crate::keyed_element(container, key),
             _ => None,
         };
         if let Some(element) = known {
@@ -553,6 +580,40 @@ pub extern "C" fn aot_index_load(root: u64, index: i64, form: u64) -> u64 {
     };
     // SAFETY: the step has no text.
     unsafe { load_place(root, &[step], form) }
+}
+
+/// What [`loaded`] gives for a number, a boolean, a character, null or a short
+/// text, if that needs no table entry and raises no error.
+#[inline]
+fn loaded_word(element: &RuntimeValue, form: u64) -> Option<u64> {
+    if matches!(element, RuntimeValue::Enum(_)) {
+        return None;
+    }
+    match form {
+        form::WORD => match *element {
+            RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(f.to_bits()),
+            RuntimeValue::F32(f) => Some(u64::from(f.to_bits())),
+            _ => crate::scalar_word(element).or_else(|| immediate::encode(element)),
+        },
+        form::HANDLE => immediate::encode(element),
+        form::UNTYPED => match element {
+            RuntimeValue::Bool(_)
+            | RuntimeValue::Char(_)
+            | RuntimeValue::Float(_)
+            | RuntimeValue::F64(_)
+            | RuntimeValue::F32(_) => immediate::encode(element),
+            _ if crate::has_no_untyped_word(element) => immediate::encode(element),
+            _ => crate::scalar_word(element).or_else(|| immediate::encode(element)),
+        },
+        form::INT => crate::scalar_word(element).filter(|_| whole_number(element).is_some()),
+        _ => element.as_f64().map(|value| {
+            if form == form::F32_BITS {
+                u64::from((value as f32).to_bits())
+            } else {
+                value.to_bits()
+            }
+        }),
+    }
 }
 
 fn loaded(element: RuntimeValue, form: u64) -> u64 {
@@ -1619,6 +1680,44 @@ mod tests {
     use crate::native_abi::{aot_release_handle, aot_retain_handle};
     use crate::{aot_get_value, aot_len, aot_value_as_string};
     use std::ffi::CStr;
+
+    #[test]
+    fn loaded_word_is_what_loaded_gives() {
+        use RuntimeValue as V;
+        let values = [
+            V::Null,
+            V::Bool(true),
+            V::Char('é'),
+            V::Int(-3),
+            V::Int(1 << 62),
+            V::I64(7),
+            V::U64(u64::MAX),
+            V::U8(9),
+            V::I32(-2),
+            V::Float(1.5),
+            V::F64(2.5),
+            V::F64(0.1),
+            V::F32(0.5),
+            V::String("ab".into()),
+            V::String("a longer text".into()),
+            V::Array(Vec::new().into()),
+        ];
+        for value in values {
+            for form in [
+                form::WORD,
+                form::F64_BITS,
+                form::F32_BITS,
+                form::HANDLE,
+                form::UNTYPED,
+                form::INT,
+                form::BOOL,
+            ] {
+                if let Some(word) = loaded_word(&value, form) {
+                    assert_eq!(word, loaded(value.clone(), form), "{value:?} {form}");
+                }
+            }
+        }
+    }
 
     fn array(items: &[RuntimeValue]) -> RuntimeValue {
         RuntimeValue::Array(items.to_vec().into())
