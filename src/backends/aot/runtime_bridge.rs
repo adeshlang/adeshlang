@@ -4170,6 +4170,9 @@ pub extern "C" fn aot_store_narrow_field(object: u64, table: u64, word: u64, kin
         None => Ok(None),
     };
     match checked {
+        Ok(Some(integer)) if number == Some(kinds::U64) => {
+            aot_set_field_str(object, name, aot_store_value(RuntimeValue::U64(integer)))
+        }
         Ok(Some(integer)) => aot_set_field_i64(object, name, integer as i64),
         Ok(None) if kind <= kinds::OWNED => aot_set_field_str(object, name, word),
         Ok(None) => match value {

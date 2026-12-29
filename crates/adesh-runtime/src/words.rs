@@ -1285,7 +1285,18 @@ pub unsafe extern "C" fn aot_store_narrow_field(
                     crate::native_abi::aot_release_handle(word);
                 }
                 // SAFETY: `name` is the end of the literal `table`.
-                unsafe { aot_field_store(object, name, integer, kind::INT) }
+                unsafe {
+                    aot_field_store(
+                        object,
+                        name,
+                        integer,
+                        if number == kind::U64 {
+                            kind::U64
+                        } else {
+                            kind::INT
+                        },
+                    )
+                }
             }
             Err(message) => {
                 if kind == kind::OWNED {

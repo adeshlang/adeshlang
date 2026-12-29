@@ -2022,7 +2022,9 @@ impl UserInstance {
             // Tag format (lowest 3 bits): 000=null, 001=direct_ptr, 010=handle, 011=weak_ref
             // Null reference for any reference type
             (_, Value::Null) => {
-                if fi.size == 8 {
+                if fi.size == 8
+                    && !matches!(fi.type_name.as_str(), "i64" | "u64" | "f64" | "number")
+                {
                     buf[off..off + 8].copy_from_slice(&0u64.to_le_bytes()); // Tag: null
                     true
                 } else {

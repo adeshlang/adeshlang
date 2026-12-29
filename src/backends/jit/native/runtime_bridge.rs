@@ -455,6 +455,9 @@ fn narrow_value(
         return Some(value);
     };
     match crate::backends::aot::runtime_bridge::narrow_field_value(&value, number) {
+        Ok(Some(integer)) if number == adesh_runtime::words::kind::U64 => {
+            Some(RuntimeValue::U64(integer))
+        }
         Ok(Some(integer)) => Some(RuntimeValue::Int(integer as i64)),
         Ok(None) => Some(value),
         Err(message) => {

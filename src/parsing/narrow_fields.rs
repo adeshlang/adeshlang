@@ -1,4 +1,4 @@
-//! Class fields declared as narrow integers.
+//! Checked integer fields, including the full signed and unsigned word widths.
 //!
 //! The interpreter checks a number stored in such a field against the class of
 //! the instance at run time. Compiled engines use this table to do the same.
@@ -15,6 +15,8 @@ pub fn narrow_annotation(annotation: &str) -> Option<HirType> {
         "i8" => HirType::I8,
         "i16" => HirType::I16,
         "i32" => HirType::I32,
+        "i64" => HirType::I64,
+        "u64" => HirType::U64,
         "u8" => HirType::U8,
         "u16" => HirType::U16,
         "u32" => HirType::U32,
@@ -28,6 +30,8 @@ pub fn narrow_kind(ty: &HirType) -> Option<u64> {
         HirType::I8 => kind::I8,
         HirType::I16 => kind::I16,
         HirType::I32 => kind::I32,
+        HirType::I64 => kind::I64,
+        HirType::U64 => kind::U64,
         HirType::U8 => kind::U8,
         HirType::U16 => kind::U16,
         HirType::U32 => kind::U32,

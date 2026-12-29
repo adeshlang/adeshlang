@@ -7291,3 +7291,45 @@ fn strong_capture_survives_its_declaring_scope() {
         "true",
     );
 }
+
+#[test]
+fn inherited_narrow_field_checks_survive_moves() {
+    assert_prints(
+        r#"class Base { v: u8 = 1; }
+class D extends Base {}
+fn id(n) { return n; }
+fn main() {
+ let q = new D();
+ let r = q;
+ try { r.v=id(300); print("accepted",r.v); } catch(e) { print("range",r.v); }
+ try { r.v=id(1.25); print("accepted",r.v); } catch(e) { print("fraction",r.v); }
+ try { r.v=id(null); print("accepted",r.v); } catch(e) { print("null",r.v); }
+ try { r.v+=id(255); print("accepted",r.v); } catch(e) { print("compound",r.v); }
+}
+main();
+"#,
+        "range 1\nfraction 1\nnull 1\ncompound 1",
+    );
+}
+
+#[test]
+fn wide_integer_fields_reject_dynamic_type_changes() {
+    for ty in ["i64", "u64"] {
+        assert_prints(
+            &r#"class Base { v: i64 = 1; }
+class D extends Base {}
+fn id(n) { return n; }
+fn main() {
+ let q = new D();
+ let r = q;
+ try { r.v=id("bad"); print("accepted",r.v); } catch(e) { print("range",r.v); }
+ try { r.v=id(1.25); print("accepted",r.v); } catch(e) { print("fraction",r.v); }
+ try { r.v=id(null); print("accepted",r.v); } catch(e) { print("null",r.v); }
+}
+main();
+"#
+            .replace("i64", ty),
+            "range 1\nfraction 1\nnull 1",
+        );
+    }
+}

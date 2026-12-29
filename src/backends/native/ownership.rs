@@ -1429,6 +1429,8 @@ impl<'a> FunctionLoweringContext<'a> {
             return true;
         };
         let ty = match number {
+            kind::I64 => HirType::I64,
+            kind::U64 => HirType::U64,
             kind::I8 => HirType::I8,
             kind::I16 => HirType::I16,
             kind::I32 => HirType::I32,
