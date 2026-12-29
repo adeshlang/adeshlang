@@ -9463,7 +9463,7 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
   }};
   const {{ instance }} = await WebAssembly.instantiate(bytes, imports);
   memory = instance.exports.memory;
-  const runMain = () => instance.exports.main();
+  const runMain = instance.exports.main;
   if (typeof WebAssembly.promising === 'function' && imports.env.__jspiWrapped) {{
     await WebAssembly.promising(runMain)();
   }} else {{
