@@ -53,10 +53,22 @@ impl<K, V> IndexMap<K, V> {
         }
     }
 
+    fn bucket_count(entries: usize) -> usize {
+        entries
+            .checked_mul(2)
+            .and_then(usize::checked_next_power_of_two)
+            .expect("map capacity overflow")
+            .max(8)
+    }
+
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             entries: Vec::with_capacity(capacity),
-            buckets: Vec::new(),
+            buckets: if capacity == 0 {
+                Vec::new()
+            } else {
+                vec![EMPTY; Self::bucket_count(capacity)]
+            },
         }
     }
 
@@ -127,31 +139,25 @@ impl<K: Hash + Eq, V> IndexMap<K, V> {
         hasher.finish()
     }
 
-    fn bucket_count(entries: usize) -> usize {
-        let mut buckets = 8;
-        while buckets < entries.saturating_mul(2).max(8) {
-            buckets *= 2;
-        }
-        buckets
-    }
-
-    fn slot_of<Q>(&self, key: &Q) -> Option<usize>
+    /// Return the existing entry or the vacant probe slot. With an empty
+    /// table the first insertion always grows it, so slot zero is unused.
+    fn probe<Q>(&self, key: &Q) -> Result<usize, usize>
     where
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
         if self.buckets.is_empty() {
-            return None;
+            return Err(0);
         }
         let mask = self.buckets.len() - 1;
         let mut slot = (Self::hash_key(key) as usize) & mask;
         loop {
             let entry = self.buckets[slot];
             if entry == EMPTY {
-                return None;
+                return Err(slot);
             }
             if self.entries[entry as usize].0.borrow() == key {
-                return Some(slot);
+                return Ok(entry as usize);
             }
             slot = (slot + 1) & mask;
         }
@@ -178,7 +184,7 @@ impl<K: Hash + Eq, V> IndexMap<K, V> {
         K: Borrow<Q>,
         Q: Hash + Eq + ?Sized,
     {
-        self.slot_of(key).map(|slot| self.buckets[slot] as usize)
+        self.probe(key).ok()
     }
 
     pub fn get<Q>(&self, key: &Q) -> Option<&V>
@@ -217,24 +223,13 @@ impl<K: Hash + Eq, V> IndexMap<K, V> {
 
     /// Returns the value that the key had before. A new key is appended.
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        if let Some(index) = self.find(&key) {
-            return Some(std::mem::replace(&mut self.entries[index].1, value));
-        }
-        if self.buckets.is_empty() || (self.entries.len() + 1) * 2 > self.buckets.len() {
-            self.entries.push((key, value));
-            self.rehash();
-            return None;
-        }
-        let mut slot = (Self::hash_key(&key) as usize) & (self.buckets.len() - 1);
-        loop {
-            if self.buckets[slot] == EMPTY {
-                self.buckets[slot] = self.entries.len() as u32;
-                break;
+        match self.entry(key) {
+            Entry::Occupied(mut entry) => Some(entry.insert(value)),
+            Entry::Vacant(entry) => {
+                entry.insert(value);
+                None
             }
-            slot = (slot + 1) & (self.buckets.len() - 1);
         }
-        self.entries.push((key, value));
-        None
     }
 
     /// Removes `key` and closes the gap. Later keys keep their order.
@@ -257,19 +252,31 @@ impl<K: Hash + Eq, V> IndexMap<K, V> {
     where
         F: FnMut(&K, &mut V) -> bool,
     {
-        self.entries.retain_mut(|(key, value)| keep(key, value));
-        if self.entries.is_empty() {
-            self.buckets.clear();
-        } else {
-            self.rehash();
+        // Vec closes gaps even if the callback unwinds. Keep the lookup
+        // table in sync on that path too. A value-only edit needs no rehash.
+        struct Reindex<'a, K: Hash + Eq, V>(&'a mut IndexMap<K, V>, usize);
+        impl<K: Hash + Eq, V> Drop for Reindex<'_, K, V> {
+            fn drop(&mut self) {
+                if self.0.is_empty() {
+                    self.0.buckets.clear();
+                } else if self.0.len() != self.1 {
+                    self.0.rehash();
+                }
+            }
         }
+        let len = self.len();
+        let guard = Reindex(self, len);
+        guard.0.entries.retain_mut(|(key, value)| keep(key, value));
     }
 
     pub fn entry(&mut self, key: K) -> Entry<'_, K, V> {
-        if let Some(index) = self.find(&key) {
-            Entry::Occupied(OccupiedEntry { map: self, index })
-        } else {
-            Entry::Vacant(VacantEntry { map: self, key })
+        match self.probe(&key) {
+            Ok(index) => Entry::Occupied(OccupiedEntry { map: self, index }),
+            Err(slot) => Entry::Vacant(VacantEntry {
+                map: self,
+                key,
+                slot,
+            }),
         }
     }
 }
@@ -541,6 +548,7 @@ impl<K: Hash + Eq, V> IndexMap<K, V> {
 pub struct VacantEntry<'a, K, V> {
     map: &'a mut IndexMap<K, V>,
     key: K,
+    slot: usize,
 }
 
 impl<'a, K: Hash + Eq, V> VacantEntry<'a, K, V> {
@@ -549,9 +557,16 @@ impl<'a, K: Hash + Eq, V> VacantEntry<'a, K, V> {
     }
 
     pub fn insert(self, value: V) -> &'a mut V {
-        self.map.insert(self.key, value);
-        let last = self.map.entries.len() - 1;
-        &mut self.map.entries[last].1
+        let index = self.map.entries.len();
+        assert!(index < EMPTY as usize, "map capacity overflow");
+        self.map.entries.push((self.key, value));
+        if index >= self.map.buckets.len() / 2 {
+            self.map.rehash();
+        } else {
+            // The vacant entry exclusively borrows the map until insertion.
+            self.map.buckets[self.slot] = index as u32;
+        }
+        &mut self.map.entries[index].1
     }
 }
 
@@ -582,5 +597,54 @@ mod tests {
         right.insert("b", 2);
         right.insert("a", 1);
         assert_eq!(left, right);
+    }
+
+    #[test]
+    fn retain_keeps_lookups_valid_after_unwind() {
+        let mut map = IndexMap::new();
+        for i in 0..10 {
+            map.insert(i, i);
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            map.retain(|k, _| {
+                assert_ne!(*k, 5);
+                *k != 0
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(map.get(&0), None);
+        for i in 1..10 {
+            assert_eq!(map.get(&i), Some(&i));
+        }
+    }
+
+    #[test]
+    fn reserved_insertions_probe_once_even_with_collisions() {
+        use std::cell::Cell;
+        #[derive(Eq, PartialEq)]
+        struct Key<'a>(usize, &'a Cell<usize>);
+        impl Hash for Key<'_> {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                self.1.set(self.1.get() + 1);
+                state.write_u8(0);
+            }
+        }
+        let hashes = Cell::new(0);
+        let mut map = IndexMap::with_capacity(32);
+        for i in 0..32 {
+            if i % 2 == 0 {
+                map.insert(Key(i, &hashes), i);
+            } else {
+                map.entry(Key(i, &hashes)).or_insert(i);
+            }
+        }
+        assert_eq!(hashes.get(), 32);
+        assert_eq!(map.insert(Key(4, &hashes), 99), Some(4));
+        assert_eq!(map.remove(&Key(6, &hashes)), Some(6));
+        assert_eq!(map.get(&Key(31, &hashes)), Some(&31));
+        assert_eq!(
+            map.keys().map(|k| k.0).collect::<Vec<_>>(),
+            (0..32).filter(|i| *i != 6).collect::<Vec<_>>()
+        );
     }
 }
