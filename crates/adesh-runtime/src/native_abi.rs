@@ -1311,6 +1311,7 @@ pub extern "C" fn aot_instanceof(obj: u64, class: u64) -> i64 {
 pub unsafe extern "C" fn aot_instanceof_at(obj: u64, class: u64, cache: *mut u64) -> i64 {
     let found = aot_instanceof(obj, class);
     if found != 0
+        && crate::typed_array::is_single_threaded()
         && let Some(shape) = crate::instance_slots::shape_of(obj)
     {
         // SAFETY: guaranteed by the caller.

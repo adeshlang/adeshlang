@@ -140,8 +140,8 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
 4. Instances that refer to each other in a circle are never freed. Endless
    recursion can be caught, but in executables only on Linux x86-64: elsewhere
    it still ends the process.
-5. Fast arrays and slots end when a program starts a thread. A change here must
-   show that no data race is possible.
+5. Fast arrays and slots are off while other threads run, and for good once the
+   async runtime starts. A change here must show that no data race is possible.
 6. `split`, `throw` and `catch`, and untyped arrays and dictionaries are slow.
 7. AArch64 has no `%` and no bit operations with a constant, which conversions
    between floats and narrow integers need; RISC-V rejects conditional branches

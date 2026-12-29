@@ -124,8 +124,14 @@ in `--njit`; the interpreter refuses to read `*p`; and `--adesh-njit` prints a p
 
 B1. Objects that refer to each other in a circle are never freed. Write a design
 first: weak references exist, a cycle collector is a decision for the user.
-B2. Fast arrays and slots end when the program starts a thread. This is the largest
-gain left for real programs, and the riskiest: show that no data race is possible.
+B2. Fast arrays and slots come back once every started thread has been joined and
+after `Parallel.forEach` (`enter_threads` and `exit_threads` in
+`crates/adesh-runtime/src/typed_array.rs`, test
+`arrays_and_fields_work_after_threads_were_joined`, on executables and
+`--adesh-njit`; the interpreter has no `join` for a spawned thread). Left: they are off while other
+threads run, for good if a thread is never joined or the async runtime starts, and
+`Parallel.forEach` is a compile error in executables after `import Parallel`. A
+change here must show that no data race is possible.
 B3. `split`, `throw` and `catch`, untyped arrays and dictionaries are slow.
 B4. Floating point on AArch64 and RISC-V is encoded
 (`crates/adesh-codegen/src/targets/`, tests `*_floats_compute_what_the_machine_ir_says`
