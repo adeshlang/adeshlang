@@ -38,6 +38,7 @@ pub mod names;
 pub mod object;
 pub mod os;
 pub mod os_router;
+mod parallel;
 pub mod pe;
 pub mod quantum;
 pub mod relocation;
@@ -88,16 +89,9 @@ pub fn link(
 
     let input_paths: Vec<PathBuf> = inputs.iter().map(|p| p.as_ref().to_path_buf()).collect();
     let config = LinkConfig::new(output_path.as_ref().to_path_buf(), target);
-    let mut dynamic = config.clone();
-    dynamic.static_link = false;
-    dynamic.dynamic = true;
-
-    match Linker::link(&input_paths, config) {
-        Err(e)
-            if dynamic.target.os == Os::Linux && e.message.starts_with(linker::NEEDS_C_LIBRARY) =>
-        {
-            Linker::link(&input_paths, dynamic)
-        }
-        result => result,
+    if config.target.os == Os::Linux {
+        Linker::link_or_dynamic(&input_paths, config)
+    } else {
+        Linker::link(&input_paths, config)
     }
 }

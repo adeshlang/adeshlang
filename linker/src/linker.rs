@@ -50,11 +50,139 @@ fn hashed_library_candidates(search_dir: &Path, lib_name: &str) -> Vec<PathBuf> 
 /// Start of the error for a static link whose inputs use the C library.
 pub(crate) const NEEDS_C_LIBRARY: &str = "undefined symbol(s) in static link";
 
+/// An input file after it was read.
+enum Input {
+    Object(Box<crate::object::ObjectFile>),
+    Archive(Archive),
+}
+
+fn read_input(path: &Path) -> LinkResult<Vec<u8>> {
+    std::fs::read(path).map_err(|e| {
+        LinkError::new(
+            ErrorCode::IoError,
+            format!("cannot read file `{}`: {}", path.display(), e),
+        )
+    })
+}
+
+fn parse_input(
+    path: &Path,
+    bytes: &[u8],
+    target: &crate::target::Target,
+    file_index: usize,
+) -> LinkResult<Input> {
+    if bytes.starts_with(b"!<arch>\n") {
+        return Archive::parse_with_target(bytes, path, target).map(Input::Archive);
+    }
+    if bytes.starts_with(adesh_object::bundle::BUNDLE_MAGIC) {
+        let bundle = adesh_object::bundle::AdobBundle::read(bytes).map_err(|e| {
+            LinkError::new(
+                ErrorCode::InvalidObject,
+                format!("invalid ADOB bundle `{}`: {}", path.display(), e),
+            )
+        })?;
+        let matching = bundle
+            .entries
+            .iter()
+            .find(|e| {
+                let arch_ok = matches!(
+                    (&e.target.architecture, target.arch),
+                    (
+                        adesh_object::Architecture::X86_64,
+                        crate::target::Arch::X86_64
+                    ) | (
+                        adesh_object::Architecture::AArch64,
+                        crate::target::Arch::AArch64
+                    ) | (
+                        adesh_object::Architecture::RiscV64,
+                        crate::target::Arch::Riscv64
+                    ) | (adesh_object::Architecture::X86, crate::target::Arch::X86)
+                        | (adesh_object::Architecture::Arm, crate::target::Arch::Arm)
+                        | (
+                            adesh_object::Architecture::RiscV32,
+                            crate::target::Arch::Riscv32
+                        )
+                        | (
+                            adesh_object::Architecture::Wasm32,
+                            crate::target::Arch::Wasm32
+                        )
+                        | (
+                            adesh_object::Architecture::Wasm64,
+                            crate::target::Arch::Wasm64
+                        )
+                );
+                let os_ok = matches!(
+                    (&e.target.operating_system, target.os),
+                    (
+                        adesh_object::OperatingSystem::Linux,
+                        crate::target::Os::Linux
+                    ) | (
+                        adesh_object::OperatingSystem::Windows,
+                        crate::target::Os::Windows
+                    ) | (
+                        adesh_object::OperatingSystem::MacOS,
+                        crate::target::Os::MacOS
+                    ) | (adesh_object::OperatingSystem::None, crate::target::Os::None)
+                );
+                arch_ok && os_ok
+            })
+            .ok_or_else(|| {
+                LinkError::new(
+                    ErrorCode::ArchitectureMismatch,
+                    format!(
+                        "ADOB bundle `{}` does not contain an entry for target `{}/{}`",
+                        path.display(),
+                        target.arch.as_str(),
+                        target.os.as_str()
+                    ),
+                )
+            })?;
+        let obj_bytes = adesh_object::AdobWriter::write(&matching.object).map_err(|e| {
+            LinkError::new(
+                ErrorCode::InvalidObject,
+                format!("failed to encode bundle entry `{}`: {}", path.display(), e),
+            )
+        })?;
+        let obj = ObjectReader::read_from_memory(&obj_bytes, path, target, file_index)?;
+        return Ok(Input::Object(Box::new(obj)));
+    }
+    ObjectReader::read_from_memory(bytes, path, target, file_index)
+        .map(|obj| Input::Object(Box::new(obj)))
+}
+
 pub struct Linker;
 
 impl Linker {
     /// Execute the complete linking pipeline for the provided input files and configuration.
     pub fn link(input_paths: &[PathBuf], config: LinkConfig) -> LinkResult<()> {
+        Self::link_preloaded(input_paths, Vec::new(), config)
+    }
+
+    /// Like [`Linker::link`], with the contents of some inputs already read.
+    pub fn link_preloaded(
+        input_paths: &[PathBuf],
+        preloaded: Vec<(PathBuf, Vec<u8>)>,
+        config: LinkConfig,
+    ) -> LinkResult<()> {
+        crate::parallel::with_threads(config.threads, || {
+            Self::run(input_paths, preloaded, config, false)
+        })
+    }
+
+    /// Like [`Linker::link`], but link dynamically if the inputs need the C
+    /// library.
+    pub(crate) fn link_or_dynamic(input_paths: &[PathBuf], config: LinkConfig) -> LinkResult<()> {
+        crate::parallel::with_threads(config.threads, || {
+            Self::run(input_paths, Vec::new(), config, true)
+        })
+    }
+
+    fn run(
+        input_paths: &[PathBuf],
+        mut preloaded: Vec<(PathBuf, Vec<u8>)>,
+        config: LinkConfig,
+        dynamic_if_needed: bool,
+    ) -> LinkResult<()> {
         let start_time = Instant::now();
 
         if input_paths.is_empty() {
@@ -80,102 +208,51 @@ impl Linker {
 
         let mut ctx = LinkContext::new(config);
 
-        // 1. Ingest input files (objects and archives)
-        let mut file_index = 0;
+        // 1. Ingest input files (objects and archives). Each is read once.
+        let mut inputs = Vec::with_capacity(input_paths.len());
+        let mut unreadable = None;
         for path in input_paths {
-            let bytes = std::fs::read(path).map_err(|e| {
-                LinkError::new(
-                    ErrorCode::IoError,
-                    format!("cannot read file `{}`: {}", path.display(), e),
-                )
-            })?;
-
-            if bytes.starts_with(b"!<arch>\n") {
-                let archive = Archive::parse_with_target(&bytes, path, &ctx.config.target)?;
-                ctx.archives.push(archive);
-            } else if bytes.starts_with(adesh_object::bundle::BUNDLE_MAGIC) {
-                let bundle = adesh_object::bundle::AdobBundle::read(&bytes).map_err(|e| {
-                    LinkError::new(
-                        ErrorCode::InvalidObject,
-                        format!("invalid ADOB bundle `{}`: {}", path.display(), e),
-                    )
-                })?;
-                let matching = bundle
-                    .entries
-                    .iter()
-                    .find(|e| {
-                        let arch_ok = matches!(
-                            (&e.target.architecture, ctx.config.target.arch),
-                            (
-                                adesh_object::Architecture::X86_64,
-                                crate::target::Arch::X86_64
-                            ) | (
-                                adesh_object::Architecture::AArch64,
-                                crate::target::Arch::AArch64
-                            ) | (
-                                adesh_object::Architecture::RiscV64,
-                                crate::target::Arch::Riscv64
-                            ) | (adesh_object::Architecture::X86, crate::target::Arch::X86)
-                                | (adesh_object::Architecture::Arm, crate::target::Arch::Arm)
-                                | (
-                                    adesh_object::Architecture::RiscV32,
-                                    crate::target::Arch::Riscv32
-                                )
-                                | (
-                                    adesh_object::Architecture::Wasm32,
-                                    crate::target::Arch::Wasm32
-                                )
-                                | (
-                                    adesh_object::Architecture::Wasm64,
-                                    crate::target::Arch::Wasm64
-                                )
-                        );
-                        let os_ok = matches!(
-                            (&e.target.operating_system, ctx.config.target.os),
-                            (
-                                adesh_object::OperatingSystem::Linux,
-                                crate::target::Os::Linux
-                            ) | (
-                                adesh_object::OperatingSystem::Windows,
-                                crate::target::Os::Windows
-                            ) | (
-                                adesh_object::OperatingSystem::MacOS,
-                                crate::target::Os::MacOS
-                            ) | (adesh_object::OperatingSystem::None, crate::target::Os::None)
-                        );
-                        arch_ok && os_ok
-                    })
-                    .ok_or_else(|| {
-                        LinkError::new(
-                            ErrorCode::ArchitectureMismatch,
-                            format!(
-                                "ADOB bundle `{}` does not contain an entry for target `{}/{}`",
-                                path.display(),
-                                ctx.config.target.arch.as_str(),
-                                ctx.config.target.os.as_str()
-                            ),
-                        )
-                    })?;
-                let obj_bytes = adesh_object::AdobWriter::write(&matching.object).map_err(|e| {
-                    LinkError::new(
-                        ErrorCode::InvalidObject,
-                        format!("failed to encode bundle entry `{}`: {}", path.display(), e),
-                    )
-                })?;
-                let obj = ObjectReader::read_from_memory(
-                    &obj_bytes,
-                    path,
-                    &ctx.config.target,
-                    file_index,
-                )?;
-                ctx.objects.push(obj);
-                file_index += 1;
-            } else {
-                let obj =
-                    ObjectReader::read_from_memory(&bytes, path, &ctx.config.target, file_index)?;
-                ctx.objects.push(obj);
-                file_index += 1;
+            let bytes = match preloaded.iter().position(|(p, _)| p == path) {
+                Some(index) => Ok(preloaded.swap_remove(index).1),
+                None => read_input(path),
+            };
+            match bytes {
+                Ok(bytes) => inputs.push((path.as_path(), bytes)),
+                Err(error) => {
+                    unreadable = Some(error);
+                    break;
+                }
             }
+        }
+        let mut cache = if unreadable.is_none() {
+            crate::incremental::OutputCache::new(&ctx.config, &inputs, dynamic_if_needed)
+        } else {
+            None
+        };
+        let target = &ctx.config.target;
+        let mut file_index = 0;
+        let numbered: Vec<_> = inputs
+            .iter()
+            .map(|(path, bytes)| {
+                let index = file_index;
+                if !bytes.starts_with(b"!<arch>\n") {
+                    file_index += 1;
+                }
+                (*path, bytes.as_slice(), index)
+            })
+            .collect();
+        let parsed = crate::parallel::map(&numbered, |&(path, bytes, index)| {
+            parse_input(path, bytes, target, index)
+        });
+        drop(inputs);
+        for input in parsed {
+            match input? {
+                Input::Archive(archive) => ctx.archives.push(archive),
+                Input::Object(obj) => ctx.objects.push(*obj),
+            }
+        }
+        if let Some(error) = unreadable {
+            return Err(error);
         }
 
         // Ingest library flags (-L / -l) and default search paths
@@ -273,11 +350,18 @@ impl Linker {
             });
 
             let mut found = false;
+            let mut tried = crate::names::HashSet::default();
             for p in all_candidates {
+                if !tried.insert(p.clone()) {
+                    continue;
+                }
                 if let Ok(bytes) = std::fs::read(&p)
                     && bytes.starts_with(b"!<arch>\n")
                     && let Ok(archive) = Archive::parse_with_target(&bytes, &p, &ctx.config.target)
                 {
+                    if let Some(cache) = &mut cache {
+                        cache.add_library(&p, &bytes);
+                    }
                     ctx.archives.push(archive);
                     found = true;
                     break;
@@ -289,6 +373,12 @@ impl Linker {
                     lib_name
                 ));
             }
+        }
+
+        if let Some(cache) = &mut cache
+            && cache.restore(&ctx.config)?
+        {
+            return Ok(());
         }
 
         // 2. ABI and Architecture Compatibility Validation
@@ -449,7 +539,7 @@ impl Linker {
         // a link that actually emits dynamic-linking metadata. In a static
         // link, a routed libc symbol has no stub target and must fail loudly
         // rather than silently becoming a broken `jmp [0]` gadget.
-        let elf_dynamic_mode =
+        let mut elf_dynamic_mode =
             is_elf && (ctx.config.shared || ctx.config.pie || ctx.config.dynamic);
         // Data-object imports (e.g. `stdout`) can never be served by a
         // function stub; address-of-imported-data is unsupported.
@@ -644,13 +734,12 @@ impl Linker {
             let mut data_stub_bytes: Vec<u8> = Vec::new();
             let mut data_stub_syms: Vec<(String, u64)> = Vec::new();
 
-            for name in &missing_symbols {
-                if name == "mainCRTStartup" || name == "__adesh_windows_start" || name == "_start" {
-                    continue;
-                }
-
-                // If symbol is an __imp_ pointer or _fltused, handle appropriately
-                if name.starts_with("__imp_")
+            let is_linker_owned = |name: &str| {
+                name == "mainCRTStartup"
+                    || name == "__adesh_windows_start"
+                    || name == "_start"
+                    // __imp_ pointers and _fltused are handled elsewhere
+                    || name.starts_with("__imp_")
                     || name.starts_with("_imp_")
                     || name == "_fltused"
                     // PE TLS data symbols are linker-owned. They are not
@@ -666,7 +755,28 @@ impl Linker {
                     || (is_elf && name == "_GLOBAL_OFFSET_TABLE_")
                     // MSVC C++ RTTI type_info vftable: data symbol in .rdata, never an import thunk
                     || name == "??_7type_info@@6B@"
-                {
+            };
+
+            if dynamic_if_needed && is_elf && !elf_dynamic_mode {
+                let mut needs_c_library = false;
+                let mut needs_data = false;
+                for name in missing_symbols.iter().filter(|n| !is_linker_owned(n)) {
+                    if let crate::os_router::SymbolRoute::DllImport { is_data, .. } =
+                        crate::os_router::OsApiRouter::classify(name, &ctx.config.target)
+                    {
+                        needs_data |= is_data;
+                        needs_c_library |= !is_data;
+                    }
+                }
+                if needs_c_library && !needs_data {
+                    ctx.config.static_link = false;
+                    ctx.config.dynamic = true;
+                    elf_dynamic_mode = true;
+                }
+            }
+
+            for name in &missing_symbols {
+                if is_linker_owned(name) {
                     continue;
                 }
 
@@ -1140,7 +1250,7 @@ impl Linker {
         let folded_sections = if is_wasm || is_dos {
             0
         } else {
-            IcfEngine::fold_sections(&mut ctx.objects, ctx.config.icf, ctx.config.print_icf)
+            IcfEngine::fold_for(&mut ctx.objects, &ctx.config)
         };
 
         // 7. Memory Layout, Virtual Address Assignment & Relocations.
@@ -1601,6 +1711,17 @@ impl Linker {
                     ),
                 ));
             }
+        }
+
+        if let Some(cache) = &cache {
+            let warnings: Vec<String> = ctx
+                .resolver
+                .warnings
+                .iter()
+                .chain(&ctx.layout.warnings)
+                .cloned()
+                .collect();
+            cache.save(&ctx.config, &warnings);
         }
 
         let elapsed_micros = start_time.elapsed().as_micros() as u64;

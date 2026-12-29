@@ -218,7 +218,8 @@ impl LayoutEngine {
                     let Some((cat, sec_off)) = sec_placement.get(&(f_idx, s_idx)) else {
                         continue;
                     };
-                    if *cat != SectionCat::Text {
+                    // A folded function shares the entry of its twin.
+                    if *cat != SectionCat::Text || obj.sections[s_idx].is_folded {
                         continue;
                     }
                     let info = fde_info_map.get(&(f_idx, sym.name.clone())).cloned();
@@ -357,13 +358,20 @@ impl LayoutEngine {
         // Map: symbol name -> (file_index, section_index) of its definition.
         // Used to alias ICF-folded sections to their canonical twin's placement.
         let mut sym_def_loc: HashMap<&str, (usize, usize)> = HashMap::default();
-        let is_folded = objects
+        let canonical: HashSet<&str> = objects
             .iter()
-            .any(|obj| obj.sections.iter().any(|sec| sec.is_folded));
-        for (f_idx, obj) in objects.iter().enumerate().filter(|_| is_folded) {
+            .flat_map(|obj| &obj.sections)
+            .filter(|sec| sec.is_folded)
+            .filter_map(|sec| sec.folded_into.as_deref())
+            .collect();
+        for (f_idx, obj) in objects.iter().enumerate() {
+            if sym_def_loc.len() == canonical.len() {
+                break;
+            }
             for sym in &obj.symbols {
                 if sym.is_defined
                     && let Some(s_idx) = sym.section_index
+                    && canonical.contains(sym.name.as_str())
                 {
                     sym_def_loc
                         .entry(sym.name.as_str())

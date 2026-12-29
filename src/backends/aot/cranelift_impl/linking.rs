@@ -1731,10 +1731,7 @@ pub fn link_with_adesh_linker(
     };
     config.strip_debug = !options.debug_info;
     config.shared = options.output_format == OutputFormat::SharedLib;
-    config.incremental = options.incremental;
-    if let Some(ref cache) = options.cache_dir {
-        config.cache_dir = Some(cache.clone());
-    }
+    // `AotCompilationCache` already keeps the linked output.
     for dir in &options.lib_dirs {
         config
             .library_search_paths

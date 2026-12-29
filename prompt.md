@@ -137,9 +137,11 @@ program was run on either. A float outside the range of an integer type saturate
 the interpreter and on these two targets, wraps or gives the smallest `i64` on x86-64
 in the Adesh JIT and executables, and ends `--njit` with an illegal instruction.
 B5. Range checks for numbers in class fields of a narrow type.
-B6. Linker: read each input once, link in parallel with the same output for any
-number of threads, fold sections by comparing relocations, and use or delete
-`IncrementalState`.
+B6. Linker: each input is read once, inputs and archive members are parsed in
+parallel with the same output for any number of threads (`linker/src/parallel.rs`,
+`linker/tests/link_inputs_test.rs`), folding compares relocations and unwind
+information (`linker/src/icf.rs`), and `IncrementalState` keys a cache of linked
+output for `adeshlink --incremental`. Left: layout and relocation use one thread.
 B7. Release builds on Windows and macOS were never tested. Someone has to run them
 there; exceptions are the risk, see 1.4 of the guide.
 
