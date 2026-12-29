@@ -7367,3 +7367,42 @@ fn invalid_allocation_counts_throw_before_the_pointer_escapes() {
         "rejected\nrejected\nrejected\nallocated\nrejected\nrejected\nbytes",
     );
 }
+
+#[test]
+fn weak_binding_restores_outer_instance_after_shadowing() {
+    assert_prints(
+        r#"class Item { fn drop() {print("drop");} }
+fn main() {
+ let x = new Item();
+ { share x = 2; weak inner = x; print(inner.is_alive()); }
+ weak outer = x;
+ print(outer.is_alive());
+}
+main();
+"#,
+        "true\ntrue\ndrop",
+    );
+}
+
+#[test]
+fn weak_closure_observes_exactly_one_instance_drop() {
+    assert_prints(
+        r#"class Item {
+ fn drop() {print("drop");}
+}
+fn make() {
+ let x = new Item();
+ weak w = x;
+ let f = fn() {return w.is_alive();};
+ print(f());
+ return f;
+}
+fn main() {
+ let check = make();
+ print(check());
+}
+main();
+"#,
+        "true\ndrop\nfalse",
+    );
+}

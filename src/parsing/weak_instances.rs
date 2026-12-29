@@ -24,6 +24,9 @@ struct Found {
 
 trait Visit {
     fn body(&mut self, body: &mut [HirStmt]);
+    fn block(&mut self, body: &mut [HirStmt]) {
+        self.body(body);
+    }
     fn binding(&mut self, _name: &str, _init: Option<&HirExpr>) {}
     fn statement(&mut self, _stmt: &mut HirStmt) {}
     fn expression(&mut self, expr: &mut HirExpr);
@@ -72,6 +75,16 @@ impl Visit for Rewrite<'_> {
         // A local in a sibling function says nothing about this receiver.
         // Captures and parameters of unknown origin use runtime dispatch.
         let outer = std::mem::take(&mut self.arc_names);
+        for stmt in body {
+            walk_stmt(stmt, self);
+        }
+        self.arc_names = outer;
+    }
+
+    fn block(&mut self, body: &mut [HirStmt]) {
+        // Blocks inherit their enclosing bindings, but their declarations
+        // must not change dispatch in the enclosing scope.
+        let outer = self.arc_names.clone();
         for stmt in body {
             walk_stmt(stmt, self);
         }
@@ -263,6 +276,7 @@ fn walk_body(body: &mut Arc<Vec<HirStmt>>, visit: &mut dyn Visit) {
 
 fn walk_stmt(stmt: &mut HirStmt, visit: &mut dyn Visit) {
     match stmt {
+        HirStmt::Block(body) => return visit.block(body),
         HirStmt::FunctionDef {
             params,
             body,
