@@ -68,7 +68,7 @@ instructions, a `throw` with its `catch` about 1,700.
 | Linux x86-64 | Tested on all engines, with random programs, and in CI |
 | Windows x64 | CI |
 | macOS, Apple Silicon and Intel | CI |
-| Linux AArch64, RISC-V 64, i686 | Random Machine IR under QEMU, and CI; most floating-point source programs are still rejected on AArch64 and RISC-V |
+| Linux AArch64, RISC-V 64, i686 | Random Machine IR and float operations under QEMU, and CI; floating-point source programs compile for AArch64 and RISC-V but were not run there |
 | i8086, AVR, DSP56000 | Encoding tests and CI |
 | Release profile | Linux x86-64 only, see 1.4 |
 
@@ -143,7 +143,9 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
 5. Fast arrays and slots end when a program starts a thread. A change here must
    show that no data race is possible.
 6. `split`, `throw` and `catch`, and untyped arrays and dictionaries are slow.
-7. Floating point on AArch64 and RISC-V.
+7. AArch64 has no `%` and no bit operations with a constant, which conversions
+   between floats and narrow integers need; RISC-V rejects conditional branches
+   farther than 4 KiB. Run floating-point source programs on both.
 8. Compiled code does not check the range of numbers stored in class fields
    with a narrow type.
 9. Linker: read each input once, work in parallel, fold sections by comparing

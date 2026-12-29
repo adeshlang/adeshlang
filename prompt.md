@@ -127,7 +127,15 @@ first: weak references exist, a cycle collector is a decision for the user.
 B2. Fast arrays and slots end when the program starts a thread. This is the largest
 gain left for real programs, and the riskiest: show that no data race is possible.
 B3. `split`, `throw` and `catch`, untyped arrays and dictionaries are slow.
-B4. Floating point on AArch64 and RISC-V, where most such programs are rejected.
+B4. Floating point on AArch64 and RISC-V is encoded
+(`crates/adesh-codegen/src/targets/`, tests `*_floats_compute_what_the_machine_ir_says`
+and `floats_compile_for_aarch64_and_riscv`). Left: AArch64 has no `Mod` and no `And`,
+`Or` or `Xor` with a constant, which conversions to and from narrow integers need;
+RISC-V rejects conditional branches farther than 4 KiB and flags from another block;
+both reject a stack parameter kept in a stack slot; and no floating-point source
+program was run on either. A float outside the range of an integer type saturates in
+the interpreter and on these two targets, wraps or gives the smallest `i64` on x86-64
+in the Adesh JIT and executables, and ends `--njit` with an illegal instruction.
 B5. Range checks for numbers in class fields of a narrow type.
 B6. Linker: read each input once, link in parallel with the same output for any
 number of threads, fold sections by comparing relocations, and use or delete
