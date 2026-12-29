@@ -432,11 +432,6 @@ impl ScheduledTask {
         if let Ok(mut fut) = self.future.lock() {
             *fut = None;
         }
-        if let Ok(mut cb) = self.on_cancel.lock()
-            && let Some(f) = cb.take()
-        {
-            f();
-        }
         self.scheduler
             .metrics
             .cancelled_tasks
@@ -448,6 +443,11 @@ impl ScheduledTask {
         self.scheduler
             .metrics
             .trace(self.id.0, 0, TraceEventKind::TaskCancelled);
+        // Join completion can synchronously wake an observer of these counters.
+        let callback = self.on_cancel.lock().ok().and_then(|mut cb| cb.take());
+        if let Some(f) = callback {
+            f();
+        }
     }
 
     fn poll_on_worker(self: &Arc<Self>, worker_id: usize) {
@@ -622,11 +622,6 @@ impl ScheduledTask {
                 if let Ok(mut guard) = self.future.lock() {
                     *guard = None;
                 }
-                if let Ok(mut cb) = self.on_panic.lock()
-                    && let Some(f) = cb.take()
-                {
-                    f(msg);
-                }
                 self.scheduler
                     .metrics
                     .failed_tasks
@@ -638,6 +633,11 @@ impl ScheduledTask {
                 self.scheduler
                     .metrics
                     .trace(self.id.0, worker_id, TraceEventKind::TaskPanicked);
+                // Join completion can synchronously wake an observer of these counters.
+                let callback = self.on_panic.lock().ok().and_then(|mut cb| cb.take());
+                if let Some(f) = callback {
+                    f(msg);
+                }
             }
         }
     }

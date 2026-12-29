@@ -986,3 +986,45 @@ fn test_async_barrier_cancellation_and_scope_spawn_with_result_shutdown() {
         "pending task JoinHandle must resolve on shutdown: {join_res:?}"
     );
 }
+
+#[test]
+fn join_wake_observes_failure_and_cancellation_accounting() {
+    struct Observe {
+        metrics: Arc<RuntimeMetrics>,
+        observed: AtomicBool,
+    }
+    impl std::task::Wake for Observe {
+        fn wake(self: Arc<Self>) {
+            let snapshot = self.metrics.snapshot();
+            self.observed.store(
+                snapshot.active_tasks == 0 && snapshot.failed_tasks + snapshot.cancelled_tasks == 1,
+                Ordering::Release,
+            );
+        }
+    }
+
+    for cancel in [false, true] {
+        let rt = AsyncRuntime::new(RuntimeConfig::current_thread());
+        let mut task = rt.spawn(async {
+            panic!("intentional panic before join");
+        });
+        let observer = Arc::new(Observe {
+            metrics: rt.metrics().clone(),
+            observed: AtomicBool::new(false),
+        });
+        let waker = std::task::Waker::from(observer.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut task).poll(&mut cx).is_pending());
+        if cancel {
+            task.abort();
+        }
+        rt.run_until_stalled();
+        assert!(observer.observed.load(Ordering::Acquire), "cancel={cancel}");
+        let err = task.join_blocking().unwrap_err();
+        assert!(matches!(
+            (cancel, err),
+            (true, JoinError::Cancelled(_)) | (false, JoinError::Panicked { .. })
+        ));
+        rt.shutdown();
+    }
+}
