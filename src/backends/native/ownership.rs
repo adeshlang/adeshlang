@@ -1771,6 +1771,15 @@ impl<'a> FunctionLoweringContext<'a> {
         operation: &str,
     ) -> VirtualRegister {
         let ty = self.infer_expr_type(call);
+        // A function returning an ARC weak handle transfers its weak count.
+        // Boxing it as an integer loses the tag, and a second downgrade
+        // would reject an observer whose last strong owner has gone.
+        if operation == adesh_runtime::weak_instance::NEW_OR_ARC
+            && matches!(target, HirExpr::Call(..))
+            && matches!(self.infer_expr_type(target), Some(HirType::Weak(_)))
+        {
+            return self.lower_expression(target);
+        }
         let mixed = match target {
             HirExpr::MethodCall(_, method, _) => {
                 adesh_runtime::weak_instance::mixed_ownership(method)

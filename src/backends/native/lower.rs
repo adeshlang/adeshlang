@@ -21746,6 +21746,19 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
     let mut locals = HashMap::new();
     walk(body, &mut locals, &mut rets);
     let first = rets.first()?.clone()?;
+    // Only infer a weak transfer for an unambiguous local. The general
+    // signature walk does not track assignments or branch-local shadowing.
+    if matches!(first, HirType::Weak(_))
+        && let Some((HirStmt::Return(Some(HirExpr::LoadVar(result))), prefix)) = body.split_last()
+        && prefix
+            .iter()
+            .all(|stmt| matches!(stmt, HirStmt::Let { .. }))
+        && matches!(prefix.last(), Some(HirStmt::Let {
+            name, init: Some(HirExpr::Downgrade(_)), ..
+        }) if name == result)
+    {
+        return Some(first);
+    }
     if !matches!(
         first,
         HirType::Int | HirType::Bool | HirType::String | HirType::Instance(_) | HirType::Class(_)
