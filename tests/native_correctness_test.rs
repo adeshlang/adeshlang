@@ -7149,3 +7149,16 @@ true
 Cannot pop from empty array"#,
     );
 }
+
+#[test]
+fn ordered_fields_survive_untyped_array_round_trip() {
+    assert_prints(
+        r#"
+        let items = [];
+        items.push({z: 7, a: 2});
+        let item = items.pop();
+        print(item.z, item.a);
+        "#,
+        "7 2",
+    );
+}
