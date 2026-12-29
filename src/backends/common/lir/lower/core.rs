@@ -584,6 +584,7 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     let drop_plans = plan_function_drops(hir);
     lir.kept_values = crate::parsing::kept_values::KeptValues::of(hir);
     lir.narrow_fields = crate::parsing::narrow_fields::NarrowFields::of(hir);
+    lir.narrow_fields.include_structs(hir);
 
     // Collect decorated functions - they need special handling
     let mut decorated_functions: Vec<&HirFunction> = Vec::new();

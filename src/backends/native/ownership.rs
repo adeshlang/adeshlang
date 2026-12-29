@@ -1442,13 +1442,9 @@ impl<'a> FunctionLoweringContext<'a> {
         if self.is_int_word(value) {
             return !self.int_store_needs_check(value, &ty);
         }
-        match value {
-            HirExpr::Literal(HirLiteral::Null | HirLiteral::String(_) | HirLiteral::Bool(_)) => {
-                true
-            }
-            HirExpr::NewInstance(class, _) => self.scope.class_fields.contains_key(class),
-            _ => false,
-        }
+        // A nonnumeric expression must still be rejected if the receiver
+        // turns out to declare this field as a narrow integer.
+        false
     }
 
     /// [`Self::narrow_field_table`] for the default value of `field` of a new

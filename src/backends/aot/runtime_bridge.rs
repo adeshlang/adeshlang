@@ -4120,10 +4120,10 @@ pub(crate) fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Opti
         RuntimeValue::F32(n) => Value::F32(*n),
         RuntimeValue::U128(n) => Value::U128(*n),
         RuntimeValue::BigInt(n) => return bigint_word(n, kind).map(Some),
-        RuntimeValue::Bool(_) => return Ok(None),
+        RuntimeValue::Bool(_) => return Err(adesh_runtime::words::narrow_type_error(kind)),
         other => match crate::backends::common::builtins::comparison::whole_number(other) {
             Some(n) => Value::I128(n),
-            None => return Ok(None),
+            None => return Err(adesh_runtime::words::narrow_type_error(kind)),
         },
     };
     adesh_runtime::words::narrow_field_value(&number, kind)

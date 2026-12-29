@@ -438,6 +438,9 @@ fn narrow_value(
     let number = JIT_NARROW_FIELDS.with(|known| {
         let known = known.borrow();
         let owners = known.owners(field)?;
+        if let Some(RuntimeValue::String(name)) = object.get("__struct") {
+            return owners.get(&format!("struct:{name}")).copied();
+        }
         let class = match object.get("__class").or_else(|| object.get("__class__"))? {
             RuntimeValue::String(class) => class,
             RuntimeValue::Object(class) => match class.get("name")? {
@@ -1612,26 +1615,7 @@ pub unsafe extern "C" fn jit_object_set_str(
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
     let field_value = get_string_val(value as usize as u64).unwrap_or_default();
 
-    if crate::execution::arc_bridge::arc_set_object_field(
-        obj_handle,
-        &field_name,
-        &RuntimeValue::String(field_value.clone()),
-    ) {
-        return obj_handle;
-    }
-
-    // Mutate in place so callers that keep the original handle (e.g. `new`
-    // after `Class___ctor__`) still see field updates — matching AOT/Adesh.
-    let ok = with_value_mut(obj_handle, |slot| {
-        if let RuntimeValue::Object(obj) = slot {
-            obj.insert(field_name, RuntimeValue::String(field_value));
-            true
-        } else {
-            false
-        }
-    })
-    .unwrap_or(false);
-    if ok { obj_handle } else { 0 }
+    set_nonnumeric_field(obj_handle, field_name, RuntimeValue::String(field_value))
 }
 
 /// Set a field on an object (int value)
@@ -1704,24 +1688,26 @@ pub unsafe extern "C" fn jit_object_set_bool(
 ) -> u64 {
     let field_name = get_string_val(field as usize as u64).unwrap_or_default();
 
-    if crate::execution::arc_bridge::arc_set_object_field(
-        obj_handle,
-        &field_name,
-        &RuntimeValue::Bool(value != 0),
-    ) {
-        return obj_handle;
-    }
+    set_nonnumeric_field(obj_handle, field_name, RuntimeValue::Bool(value != 0))
+}
 
-    let ok = with_value_mut(obj_handle, |slot| {
-        if let RuntimeValue::Object(obj) = slot {
-            obj.insert(field_name, RuntimeValue::Bool(value != 0));
-            true
-        } else {
-            false
+fn set_nonnumeric_field(handle: u64, name: String, value: RuntimeValue) -> u64 {
+    let Some(value) = shared_field_value(handle, &name, value) else {
+        return handle;
+    };
+    if crate::execution::arc_bridge::arc_set_object_field(handle, &name, &value) {
+        return handle;
+    }
+    with_value_mut(handle, |slot| {
+        let RuntimeValue::Object(fields) = slot else {
+            return 0;
+        };
+        if let Some(value) = narrow_value(fields, &name, value) {
+            fields.insert(name, value);
         }
+        handle
     })
-    .unwrap_or(false);
-    if ok { obj_handle } else { 0 }
+    .unwrap_or(0)
 }
 
 /// Set a field on an object (nested handle value)
@@ -1746,15 +1732,18 @@ pub unsafe extern "C" fn jit_object_set_handle(
         if let RuntimeValue::Object(obj) = slot {
             if let Some(value) = field_value(obj, &field_name, nested_value) {
                 obj.insert(field_name.clone(), value);
+                return Some(true);
             }
-            true
+            Some(false)
         } else {
-            false
+            None
         }
     })
-    .unwrap_or(false);
-    if ok {
+    .flatten();
+    if ok == Some(true) {
         note_jit_field(obj_handle, &field_name, value_handle);
+        obj_handle
+    } else if ok.is_some() {
         obj_handle
     } else {
         0
@@ -3079,15 +3068,18 @@ pub extern "C" fn jit_set_field(obj_handle: u64, field_handle: u64, val_handle: 
         if let RuntimeValue::Object(obj) = v {
             if let Some(val) = field_value(obj, &field, val.clone()) {
                 obj.insert(field.clone(), val);
+                return Some(true);
             }
-            true
+            Some(false)
         } else {
-            false
+            None
         }
     })
-    .unwrap_or(false);
-    if updated {
+    .flatten();
+    if updated == Some(true) {
         note_jit_field(obj_handle, &field, val_handle);
+        obj_handle
+    } else if updated.is_some() {
         obj_handle
     } else {
         0

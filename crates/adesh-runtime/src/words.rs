@@ -1160,8 +1160,14 @@ pub unsafe extern "C" fn aot_declare_field(object: u64, name: u64, kind: u64) ->
     })
 }
 
+/// Diagnostic shared by the runtime and JIT bridges.
+pub fn narrow_type_error(kind: u64) -> String {
+    let (name, _, _) = integer_range(kind);
+    format!("expected {name}, found another type")
+}
+
 /// What a class field declared as the narrow integer `kind` holds for `value`.
-/// `Ok(None)` if `value` is no number, which such a field keeps as it is.
+/// Reject type mismatches before replacing the old field value.
 pub fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Option<u64>, String> {
     match value {
         RuntimeValue::U128(n) => {
@@ -1184,7 +1190,7 @@ pub fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Option<u64>
         | RuntimeValue::Float(_)
         | RuntimeValue::F64(_)
         | RuntimeValue::F32(_) => to_declared(value, kind).map(Some),
-        _ => Ok(None),
+        _ => Err(narrow_type_error(kind)),
     }
 }
 
@@ -1263,10 +1269,11 @@ pub unsafe extern "C" fn aot_store_narrow_field(
         };
         let checked = match kind {
             kind::BORROWED | kind::OWNED if is_handle_tagged(word) => {
-                crate::peek_value(word, |held| narrow_field_value(held, number)).unwrap_or(Ok(None))
+                crate::peek_value(word, |held| narrow_field_value(held, number))
+                    .unwrap_or_else(|| Err(narrow_type_error(number)))
             }
             kind::BORROWED | kind::OWNED => narrow_field_value(&stored_value(word), number),
-            kind::LITERAL | kind::BOOL | kind::CHAR => Ok(None),
+            kind::LITERAL | kind::BOOL | kind::CHAR => Err(narrow_type_error(number)),
             // SAFETY: a word of a number.
             _ => narrow_field_value(&unsafe { take(word, kind) }, number),
         };

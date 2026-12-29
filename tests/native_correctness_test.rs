@@ -7206,3 +7206,35 @@ fn returned_weak_survives_intervening_call() {
         "true\nfalse",
     );
 }
+
+#[test]
+fn narrow_class_rejects_dynamic_strings_without_mutating() {
+    assert_prints(
+        r#"class B { v: u8 = 1; }
+        fn id(n) { return n; }
+        fn main() {
+            let q = new B();
+            try { q.v = id("bad"); print("accepted"); }
+            catch(e) { print("rejected", q.v); }
+            try { q.v = id(true); print("accepted"); }
+            catch(e) { print("rejected", q.v); }
+        }
+        main();"#,
+        "rejected 1\nrejected 1",
+    );
+}
+
+#[test]
+fn narrow_struct_rejects_dynamic_overflow_without_mutating() {
+    assert_prints(
+        r#"struct Q { a: i64; u: u8; };
+        fn id(n) { return n; }
+        fn main() {
+            let q = Q { a: 7, u: 1 };
+            try { q.u = id(300); print("accepted"); }
+            catch(e) { print("rejected", q.u); }
+        }
+        main();"#,
+        "rejected 1",
+    );
+}

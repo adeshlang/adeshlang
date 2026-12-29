@@ -91,6 +91,22 @@ impl NarrowFields {
         Self { fields }
     }
 
+    /// The LIR bridge also dispatches struct stores through field_value.
+    /// Keep struct tags separate from class names.
+    pub fn include_structs(&mut self, module: &HirModule) {
+        for item in &module.structs {
+            let name = crate::parsing::hir_lower::clean_type_name(&item.name);
+            for (field, ty) in &item.fields {
+                if let Some(kind) = narrow_kind(ty) {
+                    self.fields
+                        .entry(field.clone())
+                        .or_default()
+                        .insert(format!("struct:{name}"), kind);
+                }
+            }
+        }
+    }
+
     /// The classes that declare `field` as a narrow integer.
     pub fn owners(&self, field: &str) -> Option<&BTreeMap<String, u64>> {
         self.fields.get(field)
