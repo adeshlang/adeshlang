@@ -416,7 +416,7 @@ impl WeakRef {
 struct WeakInstance {
     id: u64,
     class_name: String,
-    fields: std::sync::Weak<RwLock<HashMap<String, Value>>>,
+    fields: std::sync::Weak<RwLock<crate::utils::collections::ObjectMap<Value>>>,
     class: std::sync::Weak<UserClass>,
     prop_cache: std::sync::Weak<RwLock<HashMap<String, Value>>>,
     layout: Option<std::sync::Weak<crate::types::field_layout::FieldLayout>>,

@@ -431,7 +431,7 @@ fn shared_field_value(handle: u64, field: &str, value: RuntimeValue) -> Option<R
 /// `value` as `object` holds it in `field` if that is declared as a narrow
 /// integer. `None` if it does not fit; the error is then pending.
 fn narrow_value(
-    object: &FastMap<String, RuntimeValue>,
+    object: &crate::utils::collections::ObjectMap<RuntimeValue>,
     field: &str,
     value: RuntimeValue,
 ) -> Option<RuntimeValue> {

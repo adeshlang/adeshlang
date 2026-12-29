@@ -4,7 +4,7 @@
 use super::RuntimeValue;
 use super::instance_ref::{InstanceRef, InstanceTable};
 use crate::execution::arc_bridge;
-use crate::utils::collections::FastMap;
+use crate::utils::collections::ObjectMap;
 use adesh_runtime::weak_instance::{
     IS_ALIVE, KEY, NEW, NOT_AN_INSTANCE, STRONG_COUNT, UPGRADE, decode, encode, method_of,
     not_a_reference, unsupported,
@@ -22,7 +22,7 @@ pub fn observed(value: &RuntimeValue) -> Option<u64> {
 }
 
 fn reference(handle: u64) -> RuntimeValue {
-    let mut fields = FastMap::default();
+    let mut fields = ObjectMap::default();
     fields.insert(KEY.to_string(), RuntimeValue::String(encode(handle)));
     RuntimeValue::Object(fields)
 }

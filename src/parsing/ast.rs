@@ -1090,7 +1090,7 @@ pub enum Value {
 }
 
 /// Whether `map` holds a weak reference to an instance made by compiled code.
-pub(crate) fn is_weak_instance_object(map: &HashMap<String, Value>) -> bool {
+pub(crate) fn is_weak_instance_object(map: &crate::utils::collections::ObjectMap<Value>) -> bool {
     map.len() == 1 && map.contains_key(adesh_runtime::weak_instance::KEY)
 }
 
