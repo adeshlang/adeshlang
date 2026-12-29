@@ -4,7 +4,6 @@
 //! parsing, canonical formatting, and conversion.
 
 use crate::parsing::ast::Value;
-use crate::utils::collections::FastMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -177,7 +176,7 @@ impl IPAddress {
     }
 
     pub fn to_value(&self) -> Value {
-        let mut map = FastMap::default();
+        let mut map = crate::utils::collections::ObjectMap::default();
         map.insert(
             "version".to_string(),
             Value::Str(if self.is_v4() {

@@ -6,7 +6,6 @@
 
 use super::helpers::*;
 use crate::parsing::ast::Value;
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -42,7 +41,7 @@ impl WaitCell {
 fn i64_atom(init: i64) -> Value {
     let a = Arc::new(AtomicI64::new(init));
     let wait = Arc::new(WaitCell::new());
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let x = a.clone();
     insert_fn(&mut m, "load", move |_env, args| {
         let o = memory_order_from(args.first())?;
@@ -144,7 +143,7 @@ fn i64_atom(init: i64) -> Value {
 
 fn bool_atom(init: bool) -> Value {
     let a = Arc::new(AtomicBool::new(init));
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let x = a.clone();
     insert_fn(&mut m, "load", move |_env, args| {
         Ok(Value::Bool(x.load(memory_order_from(args.first())?)))
@@ -177,7 +176,7 @@ fn bool_atom(init: bool) -> Value {
 
 fn u64_atom(init: u64) -> Value {
     let a = Arc::new(AtomicU64::new(init));
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let x = a.clone();
     insert_fn(&mut m, "load", move |_env, args| {
         Ok(Value::Number(
@@ -214,7 +213,7 @@ fn u64_atom(init: u64) -> Value {
 
 fn ptr_atom() -> Value {
     let a = Arc::new(AtomicPtr::<()>::new(std::ptr::null_mut()));
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let x = a.clone();
     insert_fn(&mut m, "load", move |_env, args| {
         let p = x.load(memory_order_from(args.first())?) as u64;
@@ -230,7 +229,7 @@ fn ptr_atom() -> Value {
 }
 
 fn ctor(kind: &'static str) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", move |_env, args| {
         Ok(match kind {
             "AtomicBool" => bool_atom(args.first().and_then(as_bool).unwrap_or(false)),
@@ -245,7 +244,7 @@ fn ctor(kind: &'static str) -> Value {
 }
 
 pub fn atomic_namespace() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     for k in [
         "AtomicBool",
         "AtomicI8",

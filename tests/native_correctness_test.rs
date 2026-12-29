@@ -1705,8 +1705,8 @@ b.t.push(3);
 print(b);
 print(Big { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }.g);
 "#,
-        "190 31.5\ntrue false\n4 s7\n{__struct: \"L\", a: {__struct: \"P\", n: 4, x: 1.5}, s: \"s7\"}\n\
-         8 3 3\n1\ncaught\n4\n{__struct: \"B\", flag: true, small: 200, t: [1, 2, 3]}\n7",
+        "190 31.5\ntrue false\n4 s7\n{a: {x: 1.5, n: 4, __struct: \"P\"}, s: \"s7\", __struct: \"L\"}\n\
+         8 3 3\n1\ncaught\n4\n{small: 200, flag: true, t: [1, 2, 3], __struct: \"B\"}\n7",
     );
 }
 
@@ -1718,8 +1718,8 @@ fn an_integer_in_a_float_field_of_a_struct_literal_is_a_float() {
          let p = P { x: 3, n: 2 }; print(p.x / 2, p);\n\
          let q = make(); print(q.x / 2, q);\n\
          q.x = 7; print(q.x / 2, q);",
-        "1.5 {__struct: \"P\", n: 2, x: 3.0}\n2.5 {__struct: \"P\", n: 1, x: 5.0}\n\
-         3.5 {__struct: \"P\", n: 1, x: 7.0}",
+        "1.5 {x: 3.0, n: 2, __struct: \"P\"}\n2.5 {x: 5.0, n: 1, __struct: \"P\"}\n\
+         3.5 {x: 7.0, n: 1, __struct: \"P\"}",
     );
 }
 
@@ -3950,7 +3950,7 @@ fn characters_are_texts_on_every_engine() {
     assert_prints(
         r#"struct T { c: char, n: int } let t = T { c: 'x', n: 1 }; print(t.c, t); let z = t.c; print(z); let h = fn(c: char): bool { return c > 'm'; }; print(h('z'), h('a')); for c in "hi" { let d: char = 'h'; print(c == d); }
 "#,
-        "x {__struct: \"T\", c: 'x', n: 1}\nx\ntrue false\ntrue\nfalse",
+        "x {c: 'x', n: 1, __struct: \"T\"}\nx\ntrue false\ntrue\nfalse",
     );
     assert_prints(
         r#"print('a' + "b", "a" + 'b', 'a' == 'a', 'a' == "a", "a" == 'a', 'a' != 'b'); let c = 'x'; print(c, c + "y", typeof(c)); let l = [c, 'y']; print(l, l.indexOf('y'), l.includes('x')); let d = {"k": 'z'}; print(d, d["k"] == 'z');
@@ -6230,7 +6230,7 @@ fn main() {
 main();
 "#,
         "{a: 9, b: \"x\", c: \"text that is long\", k1: 4} 9 null 4 9\n590\n\
-         {m: 1, n: 2} 4 14\n5 5\n{a: {b: 7, c: [1, 2]}} 2\n\
+         {n: 2, m: 1} 4 14\n5 5\n{a: {b: 7, c: [1, 2]}} 2\n\
          [6, 2, 4] [0.5, \"s\", null, true]\ncaught no",
     );
 }
@@ -7061,4 +7061,45 @@ main();
         "start",
         "out of range for u8",
     );
+}
+
+#[test]
+fn dictionaries_keep_insertion_order() {
+    assert_prints(
+        r#"
+        let o = {b: 1, a: 2, c: 3};
+        println(o);
+        println(o.keys());
+        println(o.values());
+        o.a = 9;
+        println(o);
+        o.d = 4;
+        println(o.keys());
+        println({a: 1, b: 2} == {b: 2, a: 1});
+        "#,
+        "{b: 1, a: 2, c: 3}\n[\"b\", \"a\", \"c\"]\n[1, 2, 3]\n{b: 1, a: 9, c: 3}\n[\"b\", \"a\", \"c\", \"d\"]\ntrue",
+    );
+}
+
+#[test]
+fn json_keeps_object_key_order() {
+    let source = r#"
+        let o = {b: 1, a: 2};
+        println(JSON.stringify(o));
+        let parsed = JSON.parse("{\"z\":1,\"y\":2,\"x\":3}");
+        println(parsed.keys());
+    "#;
+    let expected = "{\"b\":1,\"a\":2}\n[\"z\", \"y\", \"x\"]";
+    for args in [
+        ["run", "--backend=interpreter", "--quiet"],
+        ["run", "--njit", "--quiet"],
+        ["run", "--adesh-njit", "--quiet"],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("program.adesh");
+        std::fs::write(&program, source).unwrap();
+        let output = adesh().args(args).arg(&program).output().unwrap();
+        assert_eq!(text(&output.stdout), expected, "{}", args[1]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+    }
 }

@@ -193,7 +193,7 @@ pub enum RuntimeValue {
     Array(Vec<RuntimeValue>),
     Set(Vec<RuntimeValue>),
     Tuple(Vec<RuntimeValue>),
-    Object(FastMap<String, RuntimeValue>),
+    Object(crate::utils::collections::ObjectMap<RuntimeValue>),
     /// Promise with an ID referencing the global promise table
     Promise(PromiseId),
     /// Function reference for callbacks/handlers
@@ -231,8 +231,8 @@ pub enum RuntimeValue {
 
 /// The class object that `class` extends, which `--njit` keeps as a field.
 pub(crate) fn parent_class(
-    class: &FastMap<String, RuntimeValue>,
-) -> Option<&FastMap<String, RuntimeValue>> {
+    class: &crate::utils::collections::ObjectMap<RuntimeValue>,
+) -> Option<&crate::utils::collections::ObjectMap<RuntimeValue>> {
     match class.get("__parent__") {
         Some(RuntimeValue::Object(parent)) => Some(parent),
         _ => None,
@@ -241,7 +241,9 @@ pub(crate) fn parent_class(
 
 /// The text of a class instance: an error is written as its message. `None` if
 /// `fields` are those of another object.
-pub(crate) fn instance_text(fields: &FastMap<String, RuntimeValue>) -> Option<String> {
+pub(crate) fn instance_text(
+    fields: &crate::utils::collections::ObjectMap<RuntimeValue>,
+) -> Option<String> {
     let (name, is_error) = class_of(fields)?;
     match fields.get("message") {
         Some(RuntimeValue::String(message)) if is_error => Some(message.clone()),
@@ -251,11 +253,14 @@ pub(crate) fn instance_text(fields: &FastMap<String, RuntimeValue>) -> Option<St
 
 /// The class of an instance, and whether it is an error. `None` if `fields` are
 /// those of another object.
-pub(crate) fn class_of(fields: &FastMap<String, RuntimeValue>) -> Option<(String, bool)> {
-    let name_of = |class: &FastMap<String, RuntimeValue>| match class.get("name") {
-        Some(RuntimeValue::String(name)) => Some(name.clone()),
-        _ => None,
-    };
+pub(crate) fn class_of(
+    fields: &crate::utils::collections::ObjectMap<RuntimeValue>,
+) -> Option<(String, bool)> {
+    let name_of =
+        |class: &crate::utils::collections::ObjectMap<RuntimeValue>| match class.get("name") {
+            Some(RuntimeValue::String(name)) => Some(name.clone()),
+            _ => None,
+        };
     Some(match (fields.get("__class"), fields.get("__class__")) {
         (_, Some(RuntimeValue::Object(class))) => {
             let mut classes = std::iter::successors(Some(class), |c| parent_class(c)).take(256);
@@ -536,7 +541,7 @@ impl RuntimeValue {
                 if let Some(text) = instance_text(obj) {
                     return text;
                 }
-                let fields = adesh_runtime::fields::in_print_order(obj);
+                let fields = adesh_runtime::fields::in_print_order(obj.iter());
                 let mut entries: Vec<String> = Vec::new();
                 for (k, v) in fields {
                     let value_str = match v {
@@ -691,6 +696,7 @@ impl BuiltinRegistry {
         self.register("dict_set", runtime_dict_set);
         self.register("get_field", runtime_get_field);
         self.register("set_field", runtime_set_field);
+        self.register("finish_struct", objects::runtime_finish_struct);
 
         // Array bound methods
         self.register("append", runtime_push);
@@ -1305,7 +1311,7 @@ mod tests {
 
     #[test]
     fn object_stringify_renders_key_values() {
-        let mut obj = FastMap::default();
+        let mut obj = crate::utils::collections::ObjectMap::default();
         obj.insert("a".to_string(), RuntimeValue::Int(1));
         obj.insert("b".to_string(), RuntimeValue::String("x".to_string()));
         let s = RuntimeValue::Object(obj).as_string();
@@ -1317,7 +1323,7 @@ mod tests {
 
     #[test]
     fn parse_options_detects_last_object() {
-        let mut opts = FastMap::default();
+        let mut opts = crate::utils::collections::ObjectMap::default();
         opts.insert("sep".to_string(), RuntimeValue::String(", ".to_string()));
         opts.insert("end".to_string(), RuntimeValue::String("".to_string()));
         let _args = [

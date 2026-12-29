@@ -3,7 +3,6 @@
 //! Categorized networking errors with retryability flags and native OS details.
 
 use crate::parsing::ast::Value;
-use crate::utils::collections::FastMap;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +91,7 @@ pub fn make_net_error(
     op: Option<&str>,
     target: Option<&str>,
 ) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("kind".to_string(), Value::Str(kind.as_str().to_string()));
     map.insert("message".to_string(), Value::Str(message.into()));
     map.insert("retryable".to_string(), Value::Bool(kind.is_retryable()));

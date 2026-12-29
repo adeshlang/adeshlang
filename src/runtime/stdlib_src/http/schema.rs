@@ -2,7 +2,6 @@
 
 use crate::parsing::ast::Value;
 use crate::runtime::stdlib_src::http::domain_types::DomainTypeKind;
-use crate::utils::collections::FastMap;
 use std::sync::Arc;
 
 /// Validation evaluation mode for unknown properties
@@ -122,7 +121,7 @@ pub struct FieldError {
 
 impl FieldError {
     pub fn to_value(&self) -> Value {
-        let mut map = FastMap::default();
+        let mut map = crate::utils::collections::ObjectMap::default();
         let path_arr: Vec<Value> = self.path.iter().map(|s| Value::Str(s.clone())).collect();
         map.insert("path".to_string(), Value::Array(path_arr));
         map.insert("code".to_string(), Value::Str(self.code.clone()));
@@ -149,7 +148,7 @@ impl ValidationError {
     }
 
     pub fn to_value(&self) -> Value {
-        let mut map = FastMap::default();
+        let mut map = crate::utils::collections::ObjectMap::default();
         map.insert(
             "name".to_string(),
             Value::Str("ValidationError".to_string()),
@@ -162,7 +161,7 @@ impl ValidationError {
 
     /// Renders RFC 9457 Problem Details object format (HTTP 422 Unprocessable Entity / 400 Bad Request)
     pub fn to_problem_details(&self, status_code: u16, instance_uri: &str) -> Value {
-        let mut map = FastMap::default();
+        let mut map = crate::utils::collections::ObjectMap::default();
         map.insert(
             "type".to_string(),
             Value::Str("https://adesh.dev/errors/validation-failed".to_string()),
@@ -257,7 +256,7 @@ impl Schema {
             }
         }
 
-        let mut validated_map = FastMap::default();
+        let mut validated_map = crate::utils::collections::ObjectMap::default();
 
         for spec in &self.fields {
             path_stack.push(spec.name.clone());
@@ -340,7 +339,7 @@ impl Schema {
             _ => return Err("Response data is not an object".to_string()),
         };
 
-        let mut output_map = FastMap::default();
+        let mut output_map = crate::utils::collections::ObjectMap::default();
 
         for spec in &self.fields {
             // Sensitive fields (@secret or @writeOnly) must never be serialized

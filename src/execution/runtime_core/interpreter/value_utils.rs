@@ -8,7 +8,6 @@
 
 use crate::execution::runtime_core::ops::equals;
 use crate::parsing::ast::Value;
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
 /// Check if two values are equal (public API).
@@ -34,7 +33,7 @@ pub fn json_to_value(v: &serde_json::Value) -> Value {
         JV::String(s) => Value::Str(s.clone()),
         JV::Array(a) => Value::Array(a.iter().map(json_to_value).collect()),
         JV::Object(m) => {
-            let mut hm = HashMap::default();
+            let mut hm = crate::utils::collections::ObjectMap::default();
             for (k, vv) in m.iter() {
                 hm.insert(k.clone(), json_to_value(vv));
             }

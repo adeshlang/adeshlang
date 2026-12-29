@@ -317,7 +317,7 @@ impl Exec {
                 Ok(ExecFlow::Next)
             }
             StmtKind::TypeAlias(ta, _is_export) => {
-                let mut map = HashMap::default();
+                let mut map = crate::utils::collections::ObjectMap::default();
                 map.insert("__type_alias__".into(), Value::Bool(true));
                 // Tag the alias definition with its own name so `typeof(AliasName)`
                 // reports the type name instead of the generic "object".
@@ -330,7 +330,7 @@ impl Exec {
                         .collect();
                     map.insert("__type_params__".into(), Value::Array(tparams));
                 }
-                let mut defaults_map = HashMap::default();
+                let mut defaults_map = crate::utils::collections::ObjectMap::default();
                 for (fname, _is_opt, ftype) in &ta.fields {
                     map.insert(fname.clone(), Value::Str(ftype.clone()));
                 }
@@ -404,7 +404,9 @@ impl Exec {
                         || lowered.starts_with("dict<")
                         || lowered.starts_with("map<")
                     {
-                        Value::Object(std::sync::Arc::new(HashMap::default()))
+                        Value::Object(std::sync::Arc::new(
+                            crate::utils::collections::ObjectMap::default(),
+                        ))
                     } else if lowered == "array"
                         || lowered == "list"
                         || lowered == "[]"
@@ -457,7 +459,9 @@ impl Exec {
                         || lowered.starts_with("map<"))
                         && matches!(&val, Value::Array(a) if a.is_empty())
                     {
-                        val = Value::Object(std::sync::Arc::new(HashMap::default()));
+                        val = Value::Object(std::sync::Arc::new(
+                            crate::utils::collections::ObjectMap::default(),
+                        ));
                     }
                 }
 
@@ -727,7 +731,8 @@ impl Exec {
                 for (name, expr, pdecos) in &c.static_properties {
                     let mut value = self.eval_expr(expr)?;
                     if !pdecos.is_empty() {
-                        let mut meta: HashMap<String, Value> = HashMap::default();
+                        let mut meta: crate::utils::collections::ObjectMap<Value> =
+                            crate::utils::collections::ObjectMap::default();
                         meta.insert("name".into(), Value::Str(name.clone()));
                         meta.insert("type".into(), Value::Str("property".into()));
                         meta.insert("className".into(), Value::Str(c.name.clone()));

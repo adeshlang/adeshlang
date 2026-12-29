@@ -3022,7 +3022,7 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
             Some(Value::Tuple(tup))
         }
         ExprKind::Object(entries) => {
-            let mut map = FastMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, v) in entries {
                 if k.is_empty() || k == "..." || matches!(v.kind, ExprKind::Spread(_)) {
                     let target_expr = if let ExprKind::Spread(inner) = &v.kind {

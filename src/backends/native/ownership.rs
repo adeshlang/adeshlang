@@ -904,6 +904,9 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         self.store_run(object, 0, &run);
         self.fresh_slot = None;
+        // A heap struct starts with `__struct`. The fields were stored after
+        // it, so move the tag to the end, where the interpreter puts it.
+        self.emit_call_with_args("aot_finish_struct", &[object]);
         // The caller becomes the owner.
         self.forget_guards(guards);
         self.declare_fields(name, &unchecked, object);

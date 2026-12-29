@@ -871,7 +871,11 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
     } else {
         CLASS_TAG_KEY
     };
-    fields.insert(tag, RuntimeValue::String(class.to_string()));
+    // A class tag is hidden. A struct tag is printed, after the fields, the
+    // same way the interpreter builds the value.
+    if !is_struct {
+        fields.insert(tag, RuntimeValue::String(class.to_string()));
+    }
     let mut record =
         (!is_struct).then(|| ObjectRecord::new(class, complete.construction, complete.parent));
     for (at, field) in taken.fields.into_iter().enumerate() {
@@ -881,6 +885,9 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
             record.note_field(&Name::Static(name));
         }
         fields.insert(name, value);
+    }
+    if is_struct {
+        fields.insert(tag, RuntimeValue::String(class.to_string()));
     }
     if let Some(record) = &mut record
         && is_dying

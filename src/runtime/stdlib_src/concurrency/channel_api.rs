@@ -12,7 +12,6 @@
 
 use super::helpers::*;
 use crate::parsing::ast::Value;
-use rustc_hash::FxHashMap as HashMap;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -124,7 +123,7 @@ fn make_chan(cap: Option<usize>) -> (Value, Value) {
 
 fn make_sender(inner: Arc<ChanInner>) -> Value {
     let owner = ChannelEndpointGuard::new(inner.clone(), EndpointRole::Sender);
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let i = inner.clone();
     insert_fn(&mut m, "send", move |_env, args| {
         send_inner(&i, args.first().cloned().unwrap_or(Value::Null), None)
@@ -167,7 +166,7 @@ fn make_sender(inner: Arc<ChanInner>) -> Value {
 
 fn make_receiver(inner: Arc<ChanInner>) -> Value {
     let owner = ChannelEndpointGuard::new(inner.clone(), EndpointRole::Receiver);
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let i = inner.clone();
     insert_fn(&mut m, "recv", move |_env, _args| recv_inner(&i, None));
     let i = inner.clone();
@@ -270,7 +269,7 @@ fn recv_inner(inner: &ChanInner, timeout: Option<Duration>) -> Result<Value, Str
 }
 
 pub fn channel_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "create", |_env, args| {
         let cap = args.first().and_then(num_of).map(|n| n as usize);
         let (tx, rx) = make_chan(cap);
@@ -329,7 +328,7 @@ fn select_impl(args: &[Value]) -> Result<Value, String> {
                     let got = (nf.0)(&mut env, vec![])?;
                     if let Value::Object(res) = &got {
                         if let Some(Value::Bool(true)) = res.get("ok") {
-                            let mut out = HashMap::default();
+                            let mut out = crate::utils::collections::ObjectMap::default();
                             out.insert("index".into(), Value::Number(idx as f64));
                             if let Some(v) = res.get("value") {
                                 out.insert("value".into(), v.clone());
@@ -341,7 +340,7 @@ fn select_impl(args: &[Value]) -> Result<Value, String> {
             }
         }
         if has_default {
-            let mut out = HashMap::default();
+            let mut out = crate::utils::collections::ObjectMap::default();
             out.insert("index".into(), Value::Number(-1.0));
             out.insert("default".into(), Value::Bool(true));
             return Ok(Value::Object(Arc::new(out)));

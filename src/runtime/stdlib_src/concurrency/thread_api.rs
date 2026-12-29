@@ -64,7 +64,7 @@ impl JoinOnDrop {
 }
 
 fn make_handle_object(inner: Arc<JoinOnDrop>) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let a = inner.clone();
     insert_fn(&mut m, "join", move |_env, _args| join_inner(&a, None));
     let a = inner.clone();
@@ -283,7 +283,7 @@ pub fn builtin_spawn_named(env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result
 }
 
 pub fn builtin_current(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert(
         "id".into(),
         Value::Number(ThreadId::current().as_u64() as f64),
@@ -389,7 +389,7 @@ pub fn builtin_list(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Valu
     let vals: Vec<Value> = list
         .into_iter()
         .map(|(id, name)| {
-            let mut m = HashMap::default();
+            let mut m = crate::utils::collections::ObjectMap::default();
             m.insert("id".into(), Value::Number(id as f64));
             m.insert("name".into(), name.map(Value::Str).unwrap_or(Value::Null));
             Value::Object(Arc::new(m))
@@ -399,7 +399,7 @@ pub fn builtin_list(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Valu
 }
 
 pub fn builder_object() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, _args| Ok(make_builder(None, None)));
     with_kind(m, "ThreadBuilderType")
 }
@@ -407,7 +407,7 @@ pub fn builder_object() -> Value {
 fn make_builder(name: Option<String>, stack: Option<usize>) -> Value {
     let name_s = name.clone();
     let stack_s = stack;
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "name", move |_env, args| {
         let n = as_str(args.first().ok_or("builder.name(string)")?)
             .ok_or("name must be string")?
@@ -460,7 +460,7 @@ pub fn builtin_scope(env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value
 }
 
 fn make_scope(children: Arc<Mutex<Vec<Value>>>) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let ch = children.clone();
     insert_fn(&mut m, "spawn", move |_env, args| {
         let func = require_fn(&args, 0, "scope.spawn")?;
@@ -500,7 +500,7 @@ thread_local! {
 }
 
 pub fn tls_object() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, args| {
         let init = args.first().cloned().unwrap_or(Value::Null);
         Ok(make_tls(NEXT_TLS.fetch_add(1, Ordering::Relaxed), init))
@@ -510,7 +510,7 @@ pub fn tls_object() -> Value {
 
 fn make_tls(id: u64, init: Value) -> Value {
     let init = CrossThread(init);
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let init_c = init.clone();
     insert_fn(&mut m, "get", move |_env, _args| {
         TLS_SLOTS.with(|slots| {
@@ -544,7 +544,7 @@ fn make_tls(id: u64, init: Value) -> Value {
 // ---- Cancellation ----
 
 pub fn cancellation_source_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, _args| {
         Ok(make_source(Arc::new(native::CancellationInner::new())))
     });
@@ -552,7 +552,7 @@ pub fn cancellation_source_type() -> Value {
 }
 
 fn make_source(inner: Arc<native::CancellationInner>) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let i = inner.clone();
     insert_fn(&mut m, "cancel", move |_env, _args| {
         i.cancel();
@@ -570,7 +570,7 @@ fn make_source(inner: Arc<native::CancellationInner>) -> Value {
 }
 
 fn make_token(inner: Arc<native::CancellationInner>) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let i = inner.clone();
     insert_fn(&mut m, "is_cancelled", move |_env, _args| {
         Ok(Value::Bool(i.is_cancelled()))
@@ -581,7 +581,7 @@ fn make_token(inner: Arc<native::CancellationInner>) -> Value {
 pub fn builtin_watchdog(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     let dur = parse_duration(args.first().ok_or("thread.watchdog(duration_ms)")?)?;
     native::install_process_watchdog(dur);
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "disarm", |_env, _args| {
         native::disarm_watchdog();
         Ok(Value::Null)

@@ -30,7 +30,7 @@ fn make_command_result_object(
     // through `ast_val_to_runtime_val`, which cannot preserve callables. Zero-arg
     // `result.success()` / `stdoutText()` are handled as field reads in JIT/AOT
     // method dispatch.
-    let mut fields = HashMap::default();
+    let mut fields = crate::utils::collections::ObjectMap::default();
     fields.insert("success".to_string(), Value::Bool(success));
     fields.insert("isSuccess".to_string(), Value::Bool(success));
     fields.insert("exitCode".to_string(), Value::I64(exit_code as i64));
@@ -74,7 +74,7 @@ fn builtin_process_run(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Va
 
 /// Shared NativeFn module for `import Process` / Cranelift stdlib lookup.
 pub fn build_process_module_object() -> Value {
-    let mut methods = HashMap::default();
+    let mut methods = crate::utils::collections::ObjectMap::default();
     methods.insert(
         "processId".to_string(),
         Value::Function(NativeFn(Arc::new(builtin_process_id))),
@@ -400,7 +400,7 @@ fn extract_string_array(v: &Value) -> Vec<String> {
 }
 
 fn make_dict(pairs: Vec<(&str, Value)>) -> Value {
-    let mut map = HashMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     for (k, v) in pairs {
         map.insert(k.to_string(), v);
     }
@@ -431,7 +431,7 @@ pub fn builtin_process_spawn(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Res
     let env_map = if args.len() > 3 {
         match &args[3] {
             Value::Object(obj) => {
-                let mut map = HashMap::default();
+                let mut map = crate::utils::collections::ObjectMap::default();
                 for (k, v) in obj.iter() {
                     if let Some(val_str) = extract_string(v) {
                         map.insert(k.clone(), val_str);
@@ -1273,7 +1273,7 @@ pub fn builtin_process_run_graph(
         }
     }
 
-    let mut map = HashMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     for (k, v) in graph_results {
         map.insert(k, v);
     }

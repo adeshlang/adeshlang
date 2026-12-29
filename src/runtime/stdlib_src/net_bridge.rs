@@ -7,7 +7,6 @@
 //! tagged callback table invoked through `adesh_runtime::interp_callbacks`.
 
 use crate::parsing::ast::{BuiltinEnv, NativeFn, NoopEnv, Value};
-use crate::utils::collections::FastMap;
 use once_cell::sync::Lazy;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -175,7 +174,8 @@ fn convert_object_map(map: &adesh_runtime::fields::FieldMap) -> Value {
     // Keep `__net_callable` objects as Objects (matching Cranelift/NJIT).
     // Flattening them to bare NativeFn breaks `Net.IPAddress.parse(...)` /
     // `HTTP.Router.get(...)` style static method access on constructors.
-    let mut out: FastMap<String, Value> = FastMap::default();
+    let mut out: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     for (k, val) in map {
         out.insert(k.to_string(), adesh_rv_to_value(val));
     }

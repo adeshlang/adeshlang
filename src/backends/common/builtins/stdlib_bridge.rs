@@ -5,7 +5,6 @@
 
 use crate::backends::common::builtins::RuntimeValue;
 use crate::parsing::ast::{NoopEnv, Value};
-use crate::utils::collections::FastMap;
 
 /// Bitwise operands must not use the general bridge's lossy float coercions.
 pub fn bitwise_operand(value: &RuntimeValue) -> Value {
@@ -54,7 +53,7 @@ pub fn runtime_val_to_ast_val(rv: &RuntimeValue) -> Value {
             arr.iter().map(runtime_val_to_ast_val).collect(),
         ),
         RuntimeValue::Object(map) => {
-            let mut res = std::collections::HashMap::default();
+            let mut res = crate::utils::collections::ObjectMap::default();
             for (k, v) in map.iter() {
                 res.insert(k.clone(), runtime_val_to_ast_val(v));
             }
@@ -88,7 +87,7 @@ pub fn ast_val_to_runtime_val(v: &Value) -> RuntimeValue {
         Value::Str(s) => RuntimeValue::String(s.clone()),
         Value::Array(arr) => RuntimeValue::Array(arr.iter().map(ast_val_to_runtime_val).collect()),
         Value::Object(map) => {
-            let mut res = FastMap::default();
+            let mut res = crate::utils::collections::ObjectMap::default();
             for (k, val) in map.iter() {
                 res.insert(k.clone(), ast_val_to_runtime_val(val));
             }

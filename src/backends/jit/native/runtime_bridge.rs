@@ -319,7 +319,8 @@ fn build_stdlib_namespace_value(name: &str) -> Option<crate::parsing::ast::Value
             return Some(v);
         }
         let prefix = format!("{name}.");
-        let mut methods: FastMap<String, crate::parsing::ast::Value> = FastMap::default();
+        let mut methods: crate::utils::collections::ObjectMap<crate::parsing::ast::Value> =
+            crate::utils::collections::ObjectMap::default();
         for full in registry.all_names() {
             if let Some(method) = full.strip_prefix(&prefix)
                 && let Some(func) = registry.get(full)
@@ -463,7 +464,7 @@ fn narrow_value(
 /// `value` as `object` holds it in `field`: a field that is declared as a float
 /// holds no integer. `None` if it does not fit a narrow integer field.
 fn field_value(
-    object: &FastMap<String, RuntimeValue>,
+    object: &crate::utils::collections::ObjectMap<RuntimeValue>,
     field: &str,
     value: RuntimeValue,
 ) -> Option<RuntimeValue> {
@@ -1419,7 +1420,9 @@ pub extern "C" fn jit_make_set_from_array(arr_handle: u64) -> u64 {
 /// Create an empty object and return its handle
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_make_object() -> u64 {
-    store_value(RuntimeValue::Object(FastMap::default()))
+    store_value(RuntimeValue::Object(
+        crate::utils::collections::ObjectMap::default(),
+    ))
 }
 
 /// Create a shallow object merge, with properties from the spread source
@@ -1428,7 +1431,7 @@ pub extern "C" fn jit_make_object() -> u64 {
 pub extern "C" fn jit_object_spread(target_handle: u64, source_handle: u64) -> u64 {
     let mut target = match get_value(target_handle) {
         Some(RuntimeValue::Object(object)) => object,
-        _ => FastMap::default(),
+        _ => crate::utils::collections::ObjectMap::default(),
     };
 
     if let Some(RuntimeValue::Object(source)) = get_value(source_handle) {
@@ -2073,7 +2076,7 @@ fn format_array(
 }
 
 fn format_object(
-    obj: &FastMap<String, RuntimeValue>,
+    obj: &crate::utils::collections::ObjectMap<RuntimeValue>,
     mode: i64,
     depth: usize,
     is_compact: bool,
@@ -2099,7 +2102,7 @@ fn format_object(
         return s;
     }
 
-    let fields = adesh_runtime::fields::in_print_order(obj);
+    let fields = adesh_runtime::fields::in_print_order(obj.iter());
     if is_compact {
         // Inline format for compact mode
         let items: Vec<String> = fields
@@ -2209,8 +2212,8 @@ pub extern "C" fn jit_print_value(handle: u64, mode: i64) -> u64 {
                 if let Some(text) = text.filter(|_| !expand) {
                     return shown_instance(text);
                 }
-                let mut map: rustc_hash::FxHashMap<String, Value> =
-                    rustc_hash::FxHashMap::default();
+                let mut map: crate::utils::collections::ObjectMap<Value> =
+                    crate::utils::collections::ObjectMap::default();
                 for (k, v) in obj.iter() {
                     map.insert(k.clone(), runtime_value_to_value(v));
                 }
@@ -2308,7 +2311,7 @@ pub extern "C" fn jit_print_with_options(handle: u64, options_handle: u64) -> u6
         Some((r, g, b))
     }
 
-    fn build_style_prefix(opts: &FastMap<String, RuntimeValue>) -> String {
+    fn build_style_prefix(opts: &crate::utils::collections::ObjectMap<RuntimeValue>) -> String {
         let mut codes: Vec<String> = Vec::new();
         let get_bool = |name: &str| -> bool {
             opts.iter()
@@ -2506,7 +2509,7 @@ pub unsafe extern "C" fn jit_print_values_with_options(
         Some((r, g, b))
     }
 
-    fn build_style_prefix(opts: &FastMap<String, RuntimeValue>) -> String {
+    fn build_style_prefix(opts: &crate::utils::collections::ObjectMap<RuntimeValue>) -> String {
         let mut codes: Vec<String> = Vec::new();
         let get_bool = |name: &str| -> bool {
             opts.iter()
@@ -2959,8 +2962,8 @@ pub extern "C" fn jit_print_value_pretty(handle: u64, mode_ptr: i64) -> u64 {
                 if let Some(text) = crate::backends::common::builtins::instance_text(obj) {
                     return shown_instance(text);
                 }
-                let mut map: rustc_hash::FxHashMap<String, Value> =
-                    rustc_hash::FxHashMap::default();
+                let mut map: crate::utils::collections::ObjectMap<Value> =
+                    crate::utils::collections::ObjectMap::default();
                 for (k, v) in obj.iter() {
                     map.insert(k.clone(), runtime_value_to_value(v));
                 }
@@ -3223,7 +3226,7 @@ pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
                     crate::parsing::ast::Value::Str(s) => RuntimeValue::String(s.clone()),
                     crate::parsing::ast::Value::Bool(b) => RuntimeValue::Bool(*b),
                     crate::parsing::ast::Value::Object(m) => {
-                        let mut map = crate::utils::collections::FastMap::default();
+                        let mut map = crate::utils::collections::ObjectMap::default();
                         for (k, val_inner) in m.iter() {
                             let v_rv = match val_inner {
                                 crate::parsing::ast::Value::Number(n) => RuntimeValue::Float(*n),
@@ -3533,7 +3536,7 @@ pub extern "C" fn jit_new_class(class_handle: u64) -> u64 {
     );
 
     // Create new object with __class__ pointing to class_val
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("__class__".to_string(), class_val);
     if let Some(name) = &class_name {
         map.insert("__class".to_string(), RuntimeValue::String(name.clone()));
@@ -3838,9 +3841,10 @@ pub extern "C" fn jit_args_count() -> i64 {
 // ============================================================================
 
 // Helper for reading .env file
-fn read_dotenv_file(path: &str) -> Option<FastMap<String, String>> {
+fn read_dotenv_file(path: &str) -> Option<crate::utils::collections::ObjectMap<String>> {
     let s = std::fs::read_to_string(path).ok()?;
-    let mut out: FastMap<String, String> = FastMap::default();
+    let mut out: crate::utils::collections::ObjectMap<String> =
+        crate::utils::collections::ObjectMap::default();
 
     for raw_line in s.lines() {
         let line = raw_line.trim();
@@ -3923,7 +3927,8 @@ pub extern "C" fn jit_env_has(name_handle: u64) -> i64 {
 /// jit_env_all() - Get all environment variables as object
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_env_all() -> u64 {
-    let mut m: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut m: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
 
     // Runtime env first
     for (k, v) in crate::execution::runtime::runtime_env_all() {
@@ -3946,7 +3951,8 @@ pub extern "C" fn jit_env_from_file(path_handle: u64) -> u64 {
     let path = get_string_val(path_handle).unwrap_or_else(|| ".env".to_string());
 
     if let Some(map) = read_dotenv_file(&path) {
-        let mut obj: FastMap<String, RuntimeValue> = FastMap::default();
+        let mut obj: crate::utils::collections::ObjectMap<RuntimeValue> =
+            crate::utils::collections::ObjectMap::default();
         for (k, v) in map {
             obj.insert(k, RuntimeValue::String(v));
         }
@@ -3991,7 +3997,8 @@ pub extern "C" fn jit_env_runtime_has(name_handle: u64) -> i64 {
 /// jit_env_runtime_all() - Get all runtime environment variables
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_env_runtime_all() -> u64 {
-    let mut m: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut m: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     for (k, v) in crate::execution::runtime::runtime_env_all() {
         m.insert(k, RuntimeValue::String(v));
     }
@@ -4002,7 +4009,7 @@ pub extern "C" fn jit_env_runtime_all() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_env_runtime_load(handle: u64, overwrite: i64) -> i64 {
     let overwrite = overwrite != 0;
-    let mut map = rustc_hash::FxHashMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     // Check if it's a string (path) - could be pointer or handle to string
     if let Some(path) = get_string_val(handle) {
@@ -4022,7 +4029,7 @@ pub extern "C" fn jit_env_runtime_load(handle: u64, overwrite: i64) -> i64 {
         return 0;
     }
 
-    crate::execution::runtime::runtime_env_load(map, overwrite) as i64
+    crate::execution::runtime::runtime_env_load(map.into_iter().collect(), overwrite) as i64
 }
 
 // ============================================================================
@@ -4033,7 +4040,8 @@ pub extern "C" fn jit_env_runtime_load(handle: u64, overwrite: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_parse_args() -> u64 {
     let src = crate::execution::runtime::get_program_args();
-    let mut flags: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut flags: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     let mut positionals: Vec<RuntimeValue> = Vec::new();
     let mut i = 0usize;
 
@@ -4080,7 +4088,8 @@ pub extern "C" fn jit_parse_args() -> u64 {
         i += 1;
     }
 
-    let mut out: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut out: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     out.insert("flags".into(), RuntimeValue::Object(flags));
     out.insert("positionals".into(), RuntimeValue::Array(positionals));
     store_value(RuntimeValue::Object(out))
@@ -4096,7 +4105,8 @@ pub extern "C" fn jit_arg_get(name_handle: u64) -> u64 {
     };
 
     let src = crate::execution::runtime::get_program_args();
-    let mut flags: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut flags: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     let mut i = 0usize;
 
     while i < src.len() {
@@ -4358,7 +4368,6 @@ pub(crate) fn shown_instance(text: String) -> crate::parsing::ast::Value {
 /// Helper to convert RuntimeValue to AST Value for formatting
 fn runtime_value_to_ast_value(rv: &RuntimeValue) -> crate::parsing::ast::Value {
     use crate::parsing::ast::Value;
-    use crate::utils::collections::FastMap;
 
     match rv {
         RuntimeValue::Instance(instance) => instance.convert(runtime_value_to_ast_value),
@@ -4381,7 +4390,7 @@ fn runtime_value_to_ast_value(rv: &RuntimeValue) -> crate::parsing::ast::Value {
                 return shown_instance(text);
             }
 
-            let mut map = FastMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, v) in obj.iter() {
                 map.insert(k.clone(), runtime_value_to_ast_value(v));
             }
@@ -4847,7 +4856,8 @@ pub fn ast_value_to_runtime_value(v: &crate::parsing::ast::Value) -> RuntimeValu
         Value::Tuple(t) => RuntimeValue::Tuple(t.iter().map(ast_value_to_runtime_value).collect()),
         Value::Set(s) => RuntimeValue::Set(s.iter().map(ast_value_to_runtime_value).collect()),
         Value::Object(m) => {
-            let mut map: FastMap<String, RuntimeValue> = FastMap::default();
+            let mut map: crate::utils::collections::ObjectMap<RuntimeValue> =
+                crate::utils::collections::ObjectMap::default();
             for (k, val) in m.iter() {
                 map.insert(k.clone(), ast_value_to_runtime_value(val));
             }

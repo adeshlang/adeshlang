@@ -9,7 +9,6 @@ use crate::stdlib::adesh_alloc::{
     Queue as AllocQueue, RingBuffer, Stack as AllocStack, Vec, VecDeque,
 };
 use crate::stdlib::registry::BuiltinRegistry;
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, Mutex};
 
 pub fn register(registry: &mut BuiltinRegistry) {
@@ -18,7 +17,7 @@ pub fn register(registry: &mut BuiltinRegistry) {
         "collections",
         "Collections standard library namespace",
         |_env: &mut dyn BuiltinEnv, _args: std::vec::Vec<Value>| {
-            let mut methods = HashMap::default();
+            let mut methods = crate::utils::collections::ObjectMap::default();
 
             methods.insert(
                 "Vec".to_string(),
@@ -87,12 +86,15 @@ pub fn register(registry: &mut BuiltinRegistry) {
 }
 
 // Helper to wrap a Mutex'd object in a Value::Object representing methods
-fn wrap_instance<T: Send + 'static, F: Fn(&Arc<Mutex<T>>, &mut HashMap<String, Value>)>(
+fn wrap_instance<
+    T: Send + 'static,
+    F: Fn(&Arc<Mutex<T>>, &mut crate::utils::collections::ObjectMap<Value>),
+>(
     instance: T,
     init: F,
 ) -> Value {
     let state = Arc::new(Mutex::new(instance));
-    let mut methods = HashMap::default();
+    let mut methods = crate::utils::collections::ObjectMap::default();
     init(&state, &mut methods);
     Value::Object(Arc::new(methods))
 }
@@ -683,7 +685,7 @@ fn collections_slice_new(
     }
 
     let slice_state = Arc::new(Mutex::new(slice_data));
-    let mut methods = HashMap::default();
+    let mut methods = crate::utils::collections::ObjectMap::default();
 
     let elem_t_info = Arc::new(Mutex::new(elem_constraint));
     let type_info_fn = Value::Function(NativeFn(Arc::new(move |_env, _args| {

@@ -172,12 +172,7 @@ pub fn nanvalue_to_value(nv: &NanValue) -> Result<Value, RuntimeError> {
                 Ok(Value::Array(value_elements))
             }
             HeapValue::Object(map) => {
-                use rustc_hash::FxHasher;
-                use std::collections::HashMap;
-                use std::hash::BuildHasherDefault;
-
-                let mut value_map: HashMap<String, Value, BuildHasherDefault<FxHasher>> =
-                    HashMap::default();
+                let mut value_map = crate::utils::collections::ObjectMap::default();
                 for (k, v) in map.iter() {
                     value_map.insert(k.clone(), nanvalue_to_value(v)?);
                 }

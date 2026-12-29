@@ -1,9 +1,8 @@
 //! Regex JIT/AOT Builtins
 use super::RuntimeValue;
-use crate::utils::collections::FastMap;
 
 fn make_some(val: RuntimeValue) -> RuntimeValue {
-    let mut m = FastMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__enum".into(), RuntimeValue::String("Option".to_string()));
     m.insert("tag".into(), RuntimeValue::String("Some".to_string()));
     m.insert("value".into(), val);
@@ -11,14 +10,14 @@ fn make_some(val: RuntimeValue) -> RuntimeValue {
 }
 
 fn make_none() -> RuntimeValue {
-    let mut m = FastMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__enum".into(), RuntimeValue::String("Option".to_string()));
     m.insert("tag".into(), RuntimeValue::String("None".to_string()));
     RuntimeValue::Object(m)
 }
 
 fn make_ok(val: RuntimeValue) -> RuntimeValue {
-    let mut m = FastMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__enum".into(), RuntimeValue::String("Result".to_string()));
     m.insert("tag".into(), RuntimeValue::String("Ok".to_string()));
     m.insert("value".into(), val);
@@ -26,7 +25,7 @@ fn make_ok(val: RuntimeValue) -> RuntimeValue {
 }
 
 fn make_err(msg: RuntimeValue) -> RuntimeValue {
-    let mut m = FastMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__enum".into(), RuntimeValue::String("Result".to_string()));
     m.insert("tag".into(), RuntimeValue::String("Err".to_string()));
     m.insert("value".into(), msg);
@@ -34,7 +33,7 @@ fn make_err(msg: RuntimeValue) -> RuntimeValue {
 }
 
 fn make_match_obj(text: String, start: usize, end: usize) -> RuntimeValue {
-    let mut m = FastMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__type".into(), RuntimeValue::String("Match".to_string()));
     m.insert("text_val".into(), RuntimeValue::String(text));
     m.insert("start_val".into(), RuntimeValue::Float(start as f64));
@@ -44,9 +43,9 @@ fn make_match_obj(text: String, start: usize, end: usize) -> RuntimeValue {
 
 fn make_captures_obj(
     groups: Vec<RuntimeValue>,
-    names: FastMap<String, RuntimeValue>,
+    names: crate::utils::collections::ObjectMap<RuntimeValue>,
 ) -> RuntimeValue {
-    let mut m = FastMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert(
         "__type".into(),
         RuntimeValue::String("Captures".to_string()),
@@ -57,7 +56,7 @@ fn make_captures_obj(
 }
 
 fn make_regex_obj(pattern: String, id: u64, flags: i64) -> RuntimeValue {
-    let mut m = FastMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("__type".into(), RuntimeValue::String("Regex".to_string()));
     m.insert("pattern_val".into(), RuntimeValue::String(pattern));
     m.insert("id_val".into(), RuntimeValue::Float(id as f64));
@@ -302,7 +301,7 @@ pub fn runtime_regex_captures(args: &[RuntimeValue]) -> RuntimeValue {
                     groups.push(make_none());
                 }
             }
-            let mut names = FastMap::default();
+            let mut names = crate::utils::collections::ObjectMap::default();
             for name in re.capture_names().flatten() {
                 if let Some(m) = caps.name(name) {
                     names.insert(
@@ -356,7 +355,7 @@ pub fn runtime_regex_captures_all(args: &[RuntimeValue]) -> RuntimeValue {
                     groups.push(make_none());
                 }
             }
-            let mut names = FastMap::default();
+            let mut names = crate::utils::collections::ObjectMap::default();
             for name in re.capture_names().flatten() {
                 if let Some(m) = caps.name(name) {
                     names.insert(

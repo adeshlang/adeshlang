@@ -29,7 +29,6 @@
 //! - `envRuntimeLoad(objectOrPath, overwrite?)` - Load runtime environment from object or file
 
 use super::RuntimeValue;
-use crate::utils::collections::FastMap;
 
 // ============================================================================
 // Command-line arguments builtins
@@ -142,7 +141,8 @@ pub(crate) fn runtime_args_index_of(args: &[RuntimeValue]) -> RuntimeValue {
 /// parseArgs() - Parse arguments into flags and positionals
 pub(crate) fn runtime_parse_args(_args: &[RuntimeValue]) -> RuntimeValue {
     let src = crate::execution::runtime::get_program_args();
-    let mut flags: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut flags: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     let mut positionals: Vec<RuntimeValue> = Vec::new();
     let mut i = 0usize;
 
@@ -189,7 +189,8 @@ pub(crate) fn runtime_parse_args(_args: &[RuntimeValue]) -> RuntimeValue {
         i += 1;
     }
 
-    let mut out: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut out: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     out.insert("flags".into(), RuntimeValue::Object(flags));
     out.insert("positionals".into(), RuntimeValue::Array(positionals));
     RuntimeValue::Object(out)
@@ -204,7 +205,8 @@ pub(crate) fn runtime_arg_get(args: &[RuntimeValue]) -> RuntimeValue {
     let default_val = args.get(1).cloned().unwrap_or(RuntimeValue::Null);
 
     let src = crate::execution::runtime::get_program_args();
-    let mut flags: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut flags: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     let mut i = 0usize;
 
     while i < src.len() {
@@ -332,7 +334,8 @@ pub(crate) fn runtime_env_has(args: &[RuntimeValue]) -> RuntimeValue {
 
 /// envAll() - Get all environment variables
 pub(crate) fn runtime_env_all(_args: &[RuntimeValue]) -> RuntimeValue {
-    let mut m: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut m: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
 
     // Runtime env first
     for (k, v) in crate::execution::runtime::runtime_env_all() {
@@ -350,10 +353,13 @@ pub(crate) fn runtime_env_all(_args: &[RuntimeValue]) -> RuntimeValue {
 }
 
 /// Helper to read a .env file
-pub(crate) fn read_dotenv_file(path: &str) -> Result<FastMap<String, RuntimeValue>, String> {
+pub(crate) fn read_dotenv_file(
+    path: &str,
+) -> Result<crate::utils::collections::ObjectMap<RuntimeValue>, String> {
     let s =
         std::fs::read_to_string(path).map_err(|_| format!("failed to read .env at {}", path))?;
-    let mut out: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut out: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
 
     for raw_line in s.lines() {
         let line = raw_line.trim();
@@ -399,7 +405,7 @@ pub(crate) fn runtime_env_from_file(args: &[RuntimeValue]) -> RuntimeValue {
     };
 
     match read_dotenv_file(&path) {
-        Ok(m) => RuntimeValue::Object(m),
+        Ok(m) => RuntimeValue::Object(m.into_iter().collect()),
         Err(_) => RuntimeValue::Null,
     }
 }
@@ -446,7 +452,8 @@ pub(crate) fn runtime_env_runtime_has(args: &[RuntimeValue]) -> RuntimeValue {
 
 /// envRuntimeAll() - Get runtime env object
 pub(crate) fn runtime_env_runtime_all(_args: &[RuntimeValue]) -> RuntimeValue {
-    let mut m: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut m: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     for (k, v) in crate::execution::runtime::runtime_env_all() {
         m.insert(k, RuntimeValue::String(v));
     }
@@ -462,24 +469,28 @@ pub(crate) fn runtime_env_runtime_load(args: &[RuntimeValue]) -> RuntimeValue {
 
     match args.first() {
         Some(RuntimeValue::Object(obj)) => {
-            let mut map = rustc_hash::FxHashMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, v) in obj.iter() {
                 if let RuntimeValue::String(s) = v {
                     map.insert(k.clone(), s.clone());
                 }
             }
-            let n = crate::execution::runtime::runtime_env_load(map, overwrite);
+            let n =
+                crate::execution::runtime::runtime_env_load(map.into_iter().collect(), overwrite);
             RuntimeValue::Int(n as i64)
         }
         Some(RuntimeValue::String(path)) => match read_dotenv_file(path) {
             Ok(m) => {
-                let mut map = rustc_hash::FxHashMap::default();
+                let mut map = crate::utils::collections::ObjectMap::default();
                 for (k, v) in m.into_iter() {
                     if let RuntimeValue::String(s) = v {
                         map.insert(k, s);
                     }
                 }
-                let n = crate::execution::runtime::runtime_env_load(map, overwrite);
+                let n = crate::execution::runtime::runtime_env_load(
+                    map.into_iter().collect(),
+                    overwrite,
+                );
                 RuntimeValue::Int(n as i64)
             }
             Err(_) => RuntimeValue::Int(0),
@@ -583,7 +594,7 @@ pub(crate) fn runtime_env_user_dir(args: &[RuntimeValue]) -> RuntimeValue {
 
 /// envPlatformInfo() - Introspect OS, architecture, hostname, user, pid, shell
 pub(crate) fn runtime_env_platform_info(_args: &[RuntimeValue]) -> RuntimeValue {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     let os = if cfg!(target_os = "windows") {
         "windows"
@@ -1053,7 +1064,8 @@ pub(crate) fn runtime_env_system_info(_args: &[RuntimeValue]) -> RuntimeValue {
         .unwrap_or_default();
     let temp_dir = std::env::temp_dir().to_string_lossy().to_string();
 
-    let mut map: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut map: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     map.insert("os".to_string(), RuntimeValue::String(os.to_string()));
     map.insert("osType".to_string(), RuntimeValue::String(os_type));
     map.insert(
@@ -1153,10 +1165,11 @@ pub(crate) fn runtime_env_count(_args: &[RuntimeValue]) -> RuntimeValue {
 pub(crate) fn runtime_env_filter(args: &[RuntimeValue]) -> RuntimeValue {
     let prefix = match args.first() {
         Some(RuntimeValue::String(s)) => s.clone(),
-        _ => return RuntimeValue::Object(FastMap::default()),
+        _ => return RuntimeValue::Object(crate::utils::collections::ObjectMap::default()),
     };
 
-    let mut m: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut m: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     for (k, v) in crate::execution::runtime::runtime_env_all() {
         if k.starts_with(&prefix) {
             m.insert(k, RuntimeValue::String(v));
@@ -1172,7 +1185,8 @@ pub(crate) fn runtime_env_filter(args: &[RuntimeValue]) -> RuntimeValue {
 
 /// envGetMany(keys) - Get multiple environment variables as an object
 pub(crate) fn runtime_env_get_many(args: &[RuntimeValue]) -> RuntimeValue {
-    let mut m: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut m: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     let keys: Vec<RuntimeValue> = match args.first() {
         Some(RuntimeValue::Array(arr)) => arr.clone(),
         Some(RuntimeValue::DynArray { data, .. }) => data.clone(),
@@ -1220,7 +1234,8 @@ pub(crate) fn runtime_env_command_line(_args: &[RuntimeValue]) -> RuntimeValue {
 
 /// envUserInfo() - Details about the current user
 pub(crate) fn runtime_env_user_info(_args: &[RuntimeValue]) -> RuntimeValue {
-    let mut map: FastMap<String, RuntimeValue> = FastMap::default();
+    let mut map: crate::utils::collections::ObjectMap<RuntimeValue> =
+        crate::utils::collections::ObjectMap::default();
     let username = std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
         .unwrap_or_else(|_| "user".to_string());

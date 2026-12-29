@@ -381,6 +381,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_finish_class_object as *const u8,
         );
         symbols.insert(
+            "aot_finish_struct".to_string(),
+            adesh_runtime::aot_finish_struct as *const u8,
+        );
+        symbols.insert(
             "aot_abort_class_if_exception".to_string(),
             crate::backends::aot::runtime_bridge::aot_abort_class_if_exception as *const u8,
         );

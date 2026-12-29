@@ -2100,6 +2100,8 @@ fn lower_expr_parts(
                 // struct is defined in the main module or an imported module.
                 // link_ast mangles imported struct names to __module_{id}_{name},
                 // but __struct should carry the original name.
+                // The tag goes on first so a field store can see the declared
+                // type. It is moved after the fields once they are stored.
                 let clean_name = clean_type_name(&name);
                 let struct_key = func.alloc_value();
                 func.push_to_block(
@@ -2141,6 +2143,15 @@ fn lower_expr_parts(
                     ),
                 );
                 current_obj = new_obj;
+            }
+
+            if !name.is_empty() {
+                let finished = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(finished, "finish_struct".to_string(), vec![current_obj]),
+                );
+                current_obj = finished;
             }
 
             Ok(current_obj)

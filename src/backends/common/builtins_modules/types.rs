@@ -37,7 +37,7 @@ pub enum RuntimeValue {
     Array(Vec<RuntimeValue>),
     Set(Vec<RuntimeValue>),
     Tuple(Vec<RuntimeValue>),
-    Object(FastMap<String, RuntimeValue>),
+    Object(crate::utils::collections::ObjectMap<RuntimeValue>),
     /// Promise with an ID referencing the global promise table
     Promise(PromiseId),
     /// Function reference for callbacks/handlers
@@ -271,7 +271,7 @@ impl RuntimeValue {
                 "<weak>".to_string()
             }
             RuntimeValue::Object(obj) => {
-                let fields = adesh_runtime::fields::in_print_order(obj);
+                let fields = adesh_runtime::fields::in_print_order(obj.iter());
                 let mut entries: Vec<String> = Vec::new();
                 for (k, v) in fields {
                     // For object formatting we intentionally don't quote strings: `b: x`

@@ -1044,7 +1044,7 @@ pub enum Value {
     /// Dynamic array with metadata tracking (length, capacity, element type)
     DynArray(Box<DynamicArray>), // DynArray is used for dynamic arrays
     Tuple(Vec<Value>), // Tuple is used for tuples
-    Object(std::sync::Arc<HashMap<String, Value>>), // Object is used for objects
+    Object(std::sync::Arc<crate::utils::collections::ObjectMap<Value>>), // insertion order
     Set(Vec<Value>),   // Set is used for sets
     Complex(f64, f64), // Complex is used for complex numbers
     // Fixed-width integer types (unsigned)
@@ -1201,7 +1201,7 @@ impl Value {
                     write!(f, "<Collection Instance>")
                 } else {
                     write!(f, "{{")?;
-                    let fields = adesh_runtime::fields::in_print_order(map);
+                    let fields = adesh_runtime::fields::in_print_order(map.iter());
                     let mut first = true;
                     for (k, v) in fields {
                         if !first {
@@ -1731,7 +1731,7 @@ pub struct UserInterface {
 #[derive(Clone)]
 pub struct UserInstance {
     pub class_name: String,
-    pub fields: Arc<RwLock<HashMap<String, Value>>>,
+    pub fields: Arc<RwLock<crate::utils::collections::ObjectMap<Value>>>,
     pub class: Arc<UserClass>,
     pub prop_cache: Arc<RwLock<HashMap<String, Value>>>,
     /// Optional optimized field storage using computed layout
@@ -1806,7 +1806,7 @@ impl UserInstance {
         let field_order = class.declared_field_order();
         Self {
             class_name,
-            fields: Arc::new(RwLock::new(HashMap::default())),
+            fields: Arc::new(RwLock::new(crate::utils::collections::ObjectMap::default())),
             class: Arc::new(class),
             prop_cache: Arc::new(RwLock::new(HashMap::default())),
             layout: None,
@@ -2068,7 +2068,7 @@ mod instance_packing_tests {
 
         let mut inst = UserInstance {
             class_name: "Test".into(),
-            fields: Arc::new(RwLock::new(HashMap::default())),
+            fields: Arc::new(RwLock::new(crate::utils::collections::ObjectMap::default())),
             class: Arc::new(UserClass {
                 name: "Test".into(),
                 methods: HashMap::default(),

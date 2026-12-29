@@ -4,7 +4,6 @@
 
 use super::ip::IPAddress;
 use crate::parsing::ast::Value;
-use crate::utils::collections::FastMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -81,7 +80,7 @@ impl SocketAddress {
     }
 
     pub fn to_value(&self) -> Value {
-        let mut map = FastMap::default();
+        let mut map = crate::utils::collections::ObjectMap::default();
         map.insert("ip".to_string(), self.ip.to_value());
         map.insert("port".to_string(), Value::U16(self.port));
         map.insert(

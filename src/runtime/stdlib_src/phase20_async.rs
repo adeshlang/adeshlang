@@ -6,7 +6,6 @@
 
 use crate::Interpreter;
 use crate::parsing::ast::{BuiltinEnv, NativeFn, UserInstance, Value};
-use crate::utils::collections::StringMap;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -185,7 +184,7 @@ pub(crate) fn arg_string(args: &[Value], idx: usize) -> String {
 }
 
 pub(crate) fn insert_fn(
-    map: &mut StringMap<Value>,
+    map: &mut crate::utils::collections::ObjectMap<Value>,
     names: &[&str],
     f: fn(&mut dyn BuiltinEnv, Vec<Value>) -> Result<Value, String>,
 ) {
@@ -210,7 +209,8 @@ pub fn resolve_phase20_stdlib_module(path: &str) -> Option<Value> {
 
 pub fn build_async_namespace() -> Value {
     use adesh_runtime::async_rt::c_abi::*;
-    let mut m: StringMap<Value> = StringMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, &["sleep_ms", "sleepMs", "sleep"], |_, args| {
         Ok(tag_int_future(adesh_async_sleep_ms(arg_i64(&args, 0))))
     });
@@ -324,7 +324,8 @@ pub fn build_async_namespace() -> Value {
 
 pub fn build_sync_namespace() -> Value {
     use adesh_runtime::async_rt::c_abi::*;
-    let mut m: StringMap<Value> = StringMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, &["mutex_new", "mutexNew"], |_, _| {
         Ok(Value::I64(adesh_async_mutex_new()))
     });
@@ -380,7 +381,8 @@ pub fn build_sync_namespace() -> Value {
 
 pub fn build_channel_namespace() -> Value {
     use adesh_runtime::async_rt::c_abi::*;
-    let mut m: StringMap<Value> = StringMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, &["bounded"], |_, args| {
         Ok(Value::I64(adesh_async_channel_bounded(arg_i64(&args, 0))))
     });
@@ -450,7 +452,8 @@ pub fn build_channel_namespace() -> Value {
 
 pub fn build_net_namespace() -> Value {
     use adesh_runtime::async_rt::c_abi::*;
-    let mut m: StringMap<Value> = StringMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, &["tcp_listen", "tcpListen"], |_, args| {
         Ok(Value::I64(adesh_async_tcp_listen_port(arg_i64(&args, 0))))
     });

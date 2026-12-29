@@ -12,7 +12,6 @@
 use super::RuntimeValue;
 use super::arrays::infer_array_type;
 use super::io::{runtime_input_checkbox, runtime_input_radio};
-use crate::utils::collections::FastMap;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -59,7 +58,7 @@ pub(crate) fn runtime_new_class(args: &[RuntimeValue]) -> RuntimeValue {
     let class_name = args[0].as_string();
 
     // Create an object with __class__ field set
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert(
         "__class__".to_string(),
         RuntimeValue::String(class_name.clone()),
@@ -77,7 +76,7 @@ pub(crate) fn runtime_new_class(args: &[RuntimeValue]) -> RuntimeValue {
 /// Create a class object for storing in a variable
 /// Returns an object with __type__: "class"
 pub(crate) fn runtime_make_class_object(_args: &[RuntimeValue]) -> RuntimeValue {
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert(
         "__type__".to_string(),
         RuntimeValue::String("class".to_string()),
@@ -105,7 +104,7 @@ pub(crate) fn runtime_set_class_name(args: &[RuntimeValue]) -> RuntimeValue {
 /// If args is empty, creates empty object
 /// Otherwise, expects pairs: key1, value1, key2, value2, ...
 pub(crate) fn runtime_make_object(args: &[RuntimeValue]) -> RuntimeValue {
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
 
     // If we have arguments, they should come in key-value pairs
     if !args.is_empty() {
@@ -124,7 +123,7 @@ pub(crate) fn runtime_make_object(args: &[RuntimeValue]) -> RuntimeValue {
 
 /// Create an empty dictionary
 pub(crate) fn runtime_make_dict(_args: &[RuntimeValue]) -> RuntimeValue {
-    RuntimeValue::Object(FastMap::default())
+    RuntimeValue::Object(crate::utils::collections::ObjectMap::default())
 }
 
 /// Create a set from arguments or an array
@@ -243,7 +242,7 @@ pub(crate) fn runtime_get_field(args: &[RuntimeValue]) -> RuntimeValue {
                                 }
                                 crate::parsing::ast::Value::Bool(b) => RuntimeValue::Bool(*b),
                                 crate::parsing::ast::Value::Object(m) => {
-                                    let mut map = crate::utils::collections::FastMap::default();
+                                    let mut map = crate::utils::collections::ObjectMap::default();
                                     for (k, val_inner) in m.iter() {
                                         let v_rv = match val_inner {
                                             crate::parsing::ast::Value::Number(n) => {
@@ -284,6 +283,21 @@ pub(crate) fn runtime_get_field(args: &[RuntimeValue]) -> RuntimeValue {
 /// Set a field value on an object
 /// NOTE: Returns a new object with the field set - does not modify in place
 /// args[0] = object, args[1] = field name, args[2] = value
+/// Move `__struct` after the fields, which is where the interpreter puts it.
+pub(crate) fn runtime_finish_struct(args: &[RuntimeValue]) -> RuntimeValue {
+    match args.first() {
+        Some(RuntimeValue::Object(obj)) => {
+            let mut finished = obj.clone();
+            if let Some(tag) = finished.remove("__struct") {
+                finished.insert("__struct".to_string(), tag);
+            }
+            RuntimeValue::Object(finished)
+        }
+        Some(other) => other.clone(),
+        None => RuntimeValue::Null,
+    }
+}
+
 pub(crate) fn runtime_set_field(args: &[RuntimeValue]) -> RuntimeValue {
     if args.len() < 3 {
         return RuntimeValue::Null;
@@ -492,7 +506,7 @@ pub(crate) fn runtime_call_method(args: &[RuntimeValue]) -> RuntimeValue {
     let method_name = args[1].as_string();
 
     let make_none = || {
-        let mut m = FastMap::default();
+        let mut m = crate::utils::collections::ObjectMap::default();
         m.insert("__enum".into(), RuntimeValue::String("Option".to_string()));
         m.insert("tag".into(), RuntimeValue::String("None".to_string()));
         RuntimeValue::Object(m)

@@ -155,7 +155,7 @@ fn template_matches(template: &str, path: &str) -> bool {
 }
 
 pub fn build_status_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     // 1xx Informational
     map.insert("Continue".to_string(), Value::I64(100));
     map.insert("SwitchingProtocols".to_string(), Value::I64(101));
@@ -290,7 +290,7 @@ pub fn build_status_object() -> Value {
 }
 
 pub fn build_http_error_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "InvalidUri".to_string(),
         Value::Str("InvalidUri".to_string()),
@@ -378,7 +378,7 @@ pub fn build_http_error_object() -> Value {
 }
 
 pub fn build_method_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("GET".to_string(), Value::Str("GET".to_string()));
     map.insert("HEAD".to_string(), Value::Str("HEAD".to_string()));
     map.insert("POST".to_string(), Value::Str("POST".to_string()));
@@ -439,7 +439,7 @@ pub fn build_method_object() -> Value {
 }
 
 fn build_method_registry_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     map.insert(
         "register".to_string(),
@@ -469,7 +469,7 @@ fn build_method_registry_object() -> Value {
                 .and_then(val_as_str)
                 .ok_or("Method name required")?;
             if let Some(props) = HttpMethodRegistry::global().lookup(&name) {
-                let mut out = FastMap::default();
+                let mut out = crate::utils::collections::ObjectMap::default();
                 out.insert("name".to_string(), Value::Str(name.to_ascii_uppercase()));
                 out.insert("safe".to_string(), Value::Bool(props.safe));
                 out.insert("idempotent".to_string(), Value::Bool(props.idempotent));
@@ -497,7 +497,7 @@ fn build_method_registry_object() -> Value {
 }
 
 pub fn build_http_version_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("HTTP_1_0".to_string(), Value::Str("HTTP/1.0".to_string()));
     map.insert("HTTP_1_1".to_string(), Value::Str("HTTP/1.1".to_string()));
     map.insert("HTTP_2_0".to_string(), Value::Str("HTTP/2.0".to_string()));
@@ -512,7 +512,7 @@ pub fn build_http_module_object() -> Value {
 
 #[allow(dead_code)]
 fn build_http_module_object_legacy() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     // Attach first-class enum objects
     map.insert("Status".to_string(), build_status_object());
@@ -1024,8 +1024,10 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "AsyncClientBuilder".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let b_map_arc = Arc::new(std::sync::Mutex::new(FastMap::default()));
-            let mut builder_map = FastMap::default();
+            let b_map_arc = Arc::new(std::sync::Mutex::new(
+                crate::utils::collections::ObjectMap::default(),
+            ));
+            let mut builder_map = crate::utils::collections::ObjectMap::default();
             let b_http3 = b_map_arc.clone();
             builder_map.insert(
                 "http3Preferred".to_string(),
@@ -1060,7 +1062,7 @@ fn build_http_module_object_legacy() -> Value {
             let host = u.host.clone().unwrap_or_default();
             let path = u.path.clone();
 
-            let mut diag = FastMap::default();
+            let mut diag = crate::utils::collections::ObjectMap::default();
             diag.insert("url".to_string(), Value::Str(url.to_string()));
             diag.insert("scheme".to_string(), Value::Str(scheme));
             diag.insert("host".to_string(), Value::Str(host));
@@ -1162,7 +1164,7 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "Response".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut res_map = FastMap::default();
+            let mut res_map = crate::utils::collections::ObjectMap::default();
             res_map.insert("status".to_string(), Value::I64(200));
             res_map.insert("statusText".to_string(), Value::Str("OK".to_string()));
             res_map.insert("ok".to_string(), Value::Bool(true));
@@ -1173,7 +1175,9 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "ClientBuilder".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let b_map_arc = Arc::new(std::sync::Mutex::new(FastMap::default()));
+            let b_map_arc = Arc::new(std::sync::Mutex::new(
+                crate::utils::collections::ObjectMap::default(),
+            ));
             let b_map_clone1 = b_map_arc.clone();
             let b_map_clone2 = b_map_arc.clone();
             let b_map_clone3 = b_map_arc.clone();
@@ -1257,7 +1261,7 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "RequestBuilder".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut b_map = FastMap::default();
+            let mut b_map = crate::utils::collections::ObjectMap::default();
             b_map.insert(
                 "build".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| Ok(Value::Bool(true))))),
@@ -1269,7 +1273,7 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "Context".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
-            let mut c_map = FastMap::default();
+            let mut c_map = crate::utils::collections::ObjectMap::default();
             if let Some(req) = args.get(0) {
                 c_map.insert("req".to_string(), req.clone());
             }
@@ -1283,7 +1287,7 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "Middleware".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut m_map = FastMap::default();
+            let mut m_map = crate::utils::collections::ObjectMap::default();
             m_map.insert(
                 "use".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| Ok(Value::Bool(true))))),
@@ -1295,7 +1299,7 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "Validator".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut v_map = FastMap::default();
+            let mut v_map = crate::utils::collections::ObjectMap::default();
             v_map.insert(
                 "validate".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| Ok(Value::Bool(true))))),
@@ -1357,7 +1361,7 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "WebSocket".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut ws_map = FastMap::default();
+            let mut ws_map = crate::utils::collections::ObjectMap::default();
             ws_map.insert(
                 "send".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| Ok(Value::Bool(true))))),
@@ -1369,7 +1373,7 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "WebSocketRoom".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut rm_map = FastMap::default();
+            let mut rm_map = crate::utils::collections::ObjectMap::default();
             rm_map.insert(
                 "join".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| Ok(Value::Bool(true))))),
@@ -1385,7 +1389,7 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "SSE".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut sse_map = FastMap::default();
+            let mut sse_map = crate::utils::collections::ObjectMap::default();
             sse_map.insert(
                 "send".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| Ok(Value::Bool(true))))),
@@ -1397,7 +1401,7 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "Gateway".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut g_map = FastMap::default();
+            let mut g_map = crate::utils::collections::ObjectMap::default();
             g_map.insert(
                 "route".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| Ok(Value::Bool(true))))),
@@ -1429,7 +1433,7 @@ fn build_http_module_object_legacy() -> Value {
                 "{{\"type\":\"about:blank\",\"title\":\"{}\",\"status\":{},\"detail\":\"{}\"}}",
                 title, code, detail
             );
-            let mut p_map = FastMap::default();
+            let mut p_map = crate::utils::collections::ObjectMap::default();
             p_map.insert("status".to_string(), Value::I64(code as i64));
             p_map.insert("json".to_string(), Value::Str(json_str));
             Ok(Value::Object(Arc::new(p_map)))
@@ -1439,9 +1443,9 @@ fn build_http_module_object_legacy() -> Value {
     map.insert(
         "TestClient".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut tc_map = FastMap::default();
+            let mut tc_map = crate::utils::collections::ObjectMap::default();
             let make_res = || {
-                let mut r_map = FastMap::default();
+                let mut r_map = crate::utils::collections::ObjectMap::default();
                 r_map.insert("status".to_string(), Value::I64(200));
                 r_map.insert("ok".to_string(), Value::Bool(true));
                 r_map.insert(
@@ -1496,7 +1500,7 @@ fn build_http_module_object_legacy() -> Value {
                 .first()
                 .and_then(val_as_str)
                 .unwrap_or(Cow::Borrowed("https://localhost"));
-            let mut sec_map = FastMap::default();
+            let mut sec_map = crate::utils::collections::ObjectMap::default();
             sec_map.insert("url".to_string(), Value::Str(url.to_string()));
             sec_map.insert("tls".to_string(), Value::Str("TLS 1.3".to_string()));
             sec_map.insert("hsts".to_string(), Value::Bool(true));
@@ -1512,7 +1516,7 @@ fn build_http_module_object_legacy() -> Value {
                 .first()
                 .and_then(val_as_str)
                 .unwrap_or(Cow::Borrowed("http://localhost"));
-            let mut disc_map = FastMap::default();
+            let mut disc_map = crate::utils::collections::ObjectMap::default();
             disc_map.insert("url".to_string(), Value::Str(url.to_string()));
             disc_map.insert("http1".to_string(), Value::Bool(true));
             disc_map.insert("http2".to_string(), Value::Bool(true));
@@ -1558,7 +1562,7 @@ fn build_http_module_object_legacy() -> Value {
 }
 
 pub fn build_response_val(resp: Response) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     let status_code = resp.status.code() as i64;
     map.insert("status".to_string(), Value::I64(status_code));
     map.insert("statusCode".to_string(), Value::I64(status_code));
@@ -1643,7 +1647,7 @@ pub fn build_response_val(resp: Response) -> Value {
             let async_s = super::body::AsyncBodyStream::default_bounded();
             let _ = async_s.push_chunk(stream_bytes.clone());
             async_s.set_eof();
-            let mut s_map = FastMap::default();
+            let mut s_map = crate::utils::collections::ObjectMap::default();
             let s_read = async_s.clone();
             s_map.insert(
                 "readChunk".to_string(),
@@ -1705,7 +1709,7 @@ pub fn build_response_val(resp: Response) -> Value {
         }))),
     );
 
-    let mut hdrs_map = FastMap::default();
+    let mut hdrs_map = crate::utils::collections::ObjectMap::default();
     for (k, v) in resp.headers.to_map() {
         hdrs_map.insert(k, Value::Str(v));
     }
@@ -1715,7 +1719,7 @@ pub fn build_response_val(resp: Response) -> Value {
 }
 
 fn build_client_object(client: HttpClient) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     let c = Arc::new(client);
 
     let c_get = c.clone();
@@ -2010,7 +2014,7 @@ fn build_client_object(client: HttpClient) -> Value {
 /// The object has: status (I64), headers (Object), text() (fn->Str).
 fn build_response_from_obj(
     interp: &mut dyn crate::parsing::ast::BuiltinEnv,
-    obj: &FastMap<String, Value>,
+    obj: &crate::utils::collections::ObjectMap<Value>,
 ) -> Response {
     let target_obj = if let Some(Value::Object(resp_obj)) = obj.get("_response") {
         resp_obj
@@ -2062,7 +2066,7 @@ fn build_response_from_obj(
 }
 
 fn build_server_object(server: HttpServer, router_id: Option<String>) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("address".to_string(), Value::Str(server.addr.to_string()));
 
     map.insert(
@@ -2323,7 +2327,7 @@ fn build_router_object() -> Value {
     if let Ok(mut reg) = ROUTER_REGISTRY.lock() {
         reg.insert(router_id.clone(), router.clone());
     }
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("_router_id".to_string(), Value::Str(router_id.clone()));
 
     // Helper macro to register a route callback method
@@ -2394,7 +2398,7 @@ fn build_router_object() -> Value {
 }
 
 fn build_policy_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "enforceTls".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| Ok(Value::Bool(true))))),
@@ -2422,7 +2426,7 @@ fn build_policy_object() -> Value {
 }
 
 fn build_budget_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "maxBytes".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
@@ -2457,14 +2461,14 @@ fn build_budget_object() -> Value {
 }
 
 fn build_cache_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("enabled".to_string(), Value::Bool(true));
     map.insert("freshnessDefaultSecs".to_string(), Value::I64(300));
     Value::Object(Arc::new(map))
 }
 
 fn build_reverse_proxy_object(proxy: ReverseProxy) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     let p = Arc::new(proxy);
     map.insert(
         "forward".to_string(),
@@ -2636,7 +2640,7 @@ pub fn serde_json_to_adesh_val(v: &serde_json::Value) -> Value {
             Value::Array(arr.iter().map(serde_json_to_adesh_val).collect())
         }
         serde_json::Value::Object(obj) => {
-            let mut map = FastMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, val) in obj {
                 map.insert(k.clone(), serde_json_to_adesh_val(val));
             }
@@ -2674,7 +2678,7 @@ use crate::runtime::stdlib_src::http::openapi::OpenAPIGenerator;
 use crate::runtime::stdlib_src::http::schema::{Constraint, DTOMode, FieldSpec, FieldType, Schema};
 
 pub fn build_types_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("Email".to_string(), Value::Str("Email".to_string()));
     map.insert("URL".to_string(), Value::Str("URL".to_string()));
     map.insert("UUID".to_string(), Value::Str("UUID".to_string()));
@@ -2776,7 +2780,7 @@ pub fn parse_type_str(t: &str) -> FieldType {
 }
 
 pub fn build_dto_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     map.insert(
         "define".to_string(),
@@ -2795,7 +2799,7 @@ pub fn build_dto_object() -> Value {
             }
 
             let schema_arc = Arc::new(schema);
-            let mut dto_instance_map = FastMap::default();
+            let mut dto_instance_map = crate::utils::collections::ObjectMap::default();
             dto_instance_map.insert("name".to_string(), Value::Str(name.to_string()));
 
             let s1 = schema_arc.clone();
@@ -2835,7 +2839,7 @@ pub fn build_dto_object() -> Value {
 }
 
 pub fn build_schema_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "define".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {
@@ -2865,7 +2869,7 @@ pub fn build_schema_object() -> Value {
                 }
             }
             let schema_arc = Arc::new(schema);
-            let mut obj_map = FastMap::default();
+            let mut obj_map = crate::utils::collections::ObjectMap::default();
             obj_map.insert("name".to_string(), Value::Str(name.to_string()));
 
             let s_val = schema_arc.clone();
@@ -2887,7 +2891,7 @@ pub fn build_schema_object() -> Value {
 }
 
 pub fn build_openapi_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "generate".to_string(),
         Value::Function(NativeFn(Arc::new(|_, args| {

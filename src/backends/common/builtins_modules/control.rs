@@ -1,7 +1,6 @@
 //! Exception handling and control flow builtins
 
 use super::{PROMISE_RUNTIME, RuntimeValue};
-use crate::utils::collections::FastMap;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -202,7 +201,7 @@ pub(crate) fn runtime_error(args: &[RuntimeValue]) -> RuntimeValue {
         }
     };
 
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert(
         "__class__".to_string(),
         RuntimeValue::String("UserError".to_string()),

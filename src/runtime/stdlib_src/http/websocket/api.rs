@@ -99,7 +99,7 @@ pub fn build_websocket_module_object() -> Value {
 
 #[allow(dead_code)]
 fn build_websocket_module_object_legacy() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     map.insert("Opcode".to_string(), opcode_object());
     map.insert("State".to_string(), state_object());
@@ -112,7 +112,7 @@ fn build_websocket_module_object_legacy() -> Value {
             if let Some(Value::Object(map)) = args.first() {
                 let mut new_map = match &cfg {
                     Value::Object(m) => (**m).clone(),
-                    _ => FastMap::default(),
+                    _ => crate::utils::collections::ObjectMap::default(),
                 };
                 for (k, v) in map.iter() {
                     new_map.insert(k.clone(), v.clone());
@@ -129,7 +129,7 @@ fn build_websocket_module_object_legacy() -> Value {
             if let Some(Value::Object(map)) = args.first() {
                 let mut new_map = match &cfg {
                     Value::Object(m) => (**m).clone(),
-                    _ => FastMap::default(),
+                    _ => crate::utils::collections::ObjectMap::default(),
                 };
                 for (k, v) in map.iter() {
                     new_map.insert(k.clone(), v.clone());
@@ -366,7 +366,7 @@ fn register_session(session: WsSession) -> u64 {
 }
 
 fn connection_object(id: u64) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("id".to_string(), Value::U64(id));
     map.insert("handle".to_string(), Value::U64(id));
     map.insert(
@@ -684,7 +684,7 @@ fn pending_connection_object(socket: Value, options: WsClientOptions) -> Value {
     let socket = Arc::new(socket);
     let options = Arc::new(options);
     let session_id: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "__type".to_string(),
         Value::Str("WebSocketConnection".to_string()),
@@ -885,7 +885,7 @@ fn pending_connection_object(socket: Value, options: WsClientOptions) -> Value {
 }
 
 fn server_object(id: u64) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("id".to_string(), Value::U64(id));
     map.insert(
         "__type".to_string(),
@@ -1386,7 +1386,7 @@ fn url_from_handshake_arg(arg: Option<&Value>) -> Result<String, String> {
 }
 
 fn message_to_value(msg: &WebSocketMessage) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     match msg {
         WebSocketMessage::Text(text) => {
             map.insert("type".to_string(), Value::Str("text".to_string()));
@@ -1431,7 +1431,7 @@ fn message_from_ctor(args: Vec<Value>) -> Value {
     let payload = args.get(1).cloned().unwrap_or(Value::Null);
     let close_code = args.get(2).cloned().unwrap_or(Value::Null);
     let close_reason = args.get(3).cloned().unwrap_or(Value::Null);
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("type".to_string(), Value::Str(ty));
     map.insert("payload".to_string(), payload);
     map.insert("closeCode".to_string(), close_code);
@@ -1488,7 +1488,7 @@ fn frame_from_ctor(args: Vec<Value>) -> Value {
 
 fn frame_to_value(frame: &WebSocketFrame) -> Value {
     let encoded = frame.encode();
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("fin".to_string(), Value::Bool(frame.fin));
     let mut rsv = 0;
     if frame.rsv1 {
@@ -1531,7 +1531,7 @@ fn frame_to_value(frame: &WebSocketFrame) -> Value {
 }
 
 fn opcode_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("Continuation".to_string(), Value::Number(0.0));
     map.insert("Text".to_string(), Value::Number(1.0));
     map.insert("Binary".to_string(), Value::Number(2.0));
@@ -1556,7 +1556,7 @@ fn opcode_object() -> Value {
 }
 
 fn state_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "CONNECTING".to_string(),
         Value::Number(STATE_CONNECTING as f64),
@@ -1573,7 +1573,7 @@ fn state_object() -> Value {
 }
 
 fn close_code_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("NormalClosure".to_string(), Value::Number(1000.0));
     map.insert("GoingAway".to_string(), Value::Number(1001.0));
     map.insert("ProtocolError".to_string(), Value::Number(1002.0));
@@ -1590,11 +1590,11 @@ fn close_code_object() -> Value {
 }
 
 fn client_config_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("uri".to_string(), Value::Null);
     map.insert(
         "headers".to_string(),
-        Value::Object(Arc::new(FastMap::default())),
+        Value::Object(Arc::new(crate::utils::collections::ObjectMap::default())),
     );
     map.insert("protocols".to_string(), Value::Array(Vec::new()));
     map.insert("extensions".to_string(), Value::Array(Vec::new()));
@@ -1621,7 +1621,7 @@ fn client_config_object() -> Value {
 }
 
 fn server_config_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "bind_address".to_string(),
         Value::Str("127.0.0.1".to_string()),
@@ -1775,11 +1775,11 @@ fn parse_server_options(val: Option<&Value>) -> WsServerOptions {
     options
 }
 
-fn value_fields(val: &Value) -> Option<FastMap<String, Value>> {
+fn value_fields(val: &Value) -> Option<crate::utils::collections::ObjectMap<Value>> {
     match val {
         Value::Object(map) => Some((**map).clone()),
         Value::Instance(inst) => {
-            let mut out = FastMap::default();
+            let mut out = crate::utils::collections::ObjectMap::default();
             if let Ok(fields) = inst.fields.read() {
                 for (k, v) in fields.iter() {
                     out.insert(k.clone(), v.clone());
@@ -1791,12 +1791,15 @@ fn value_fields(val: &Value) -> Option<FastMap<String, Value>> {
     }
 }
 
-fn map_get<'a>(map: &'a FastMap<String, Value>, key: &str) -> Option<&'a Value> {
+fn map_get<'a>(
+    map: &'a crate::utils::collections::ObjectMap<Value>,
+    key: &str,
+) -> Option<&'a Value> {
     map.get(key)
 }
 
 fn error_object(kind: &str, message: &str, cause: Value) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("kind".to_string(), Value::Str(kind.to_string()));
     map.insert("message".to_string(), Value::Str(message.to_string()));
     map.insert("cause".to_string(), cause);

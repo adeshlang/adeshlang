@@ -5,7 +5,6 @@
 use super::ip::IPAddress;
 use super::socket_addr::SocketAddress;
 use crate::parsing::ast::{NativeFn, Value};
-use crate::utils::collections::FastMap;
 use std::sync::{Arc, RwLock};
 
 #[derive(Debug, Clone)]
@@ -94,7 +93,7 @@ impl NetworkPolicy {
 }
 
 pub fn build_policy_value(policy_arc: Arc<RwLock<NetworkPolicy>>) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     {
         if let Ok(p) = policy_arc.read() {
