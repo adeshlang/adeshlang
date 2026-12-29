@@ -214,6 +214,12 @@ cargo test --test phase29_ownership_execution --test phase29_ownership_stress --
 cargo test --test native_phase19_memory_lifetime_test --test native_phase19_runtime_bounds_test
 ```
 
+The job `native-quality` in `.github/workflows/ci.yml` runs
+`native_correctness_test`, `native_ownership_test`, `native_untyped_values_test`,
+`backend_parity_test`, `native_integer_semantics_test` and the gate on every pull
+request and on pushes to `main`. Run one of them locally to chase a failure of
+that job.
+
 Random programs, with seeds nobody used before. Add every seed that finds a
 difference to `REGRESSION_SEEDS`:
 
