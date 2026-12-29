@@ -367,6 +367,7 @@ impl NativeJitCompiler {
         // Phase 3: Finalize the module
         self.module.finalize_definitions().unwrap();
 
+        super::runtime_bridge::register_jit_narrow_fields(&lir_module.narrow_fields);
         for class in lir_module.class_names.iter() {
             let mut fields = Vec::new();
             let mut next = Some(class);

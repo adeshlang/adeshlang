@@ -45,6 +45,7 @@ pub mod kept_values;
 pub mod lexer;
 pub mod lifetime_tracking;
 mod missing_arguments;
+pub mod narrow_fields;
 mod overloads;
 pub mod ownership;
 pub mod ownership_enhanced;

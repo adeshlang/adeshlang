@@ -1269,6 +1269,19 @@ pub fn with_value<R>(handle: u64, f: impl FnOnce(&RuntimeValue) -> R) -> Option<
     lock_shard(handle).get(&handle).map(f)
 }
 
+/// Look at the value of a table handle without changing how it is stored. A
+/// typed array is seen as an empty array. Instances in slots are not seen.
+pub(crate) fn peek_value<R>(handle: u64, f: impl FnOnce(&RuntimeValue) -> R) -> Option<R> {
+    if !is_handle_tagged(handle) {
+        return None;
+    }
+    if let Some(value) = immediate::decode(handle) {
+        return Some(f(&value));
+    }
+    let shard = HANDLE_SHARDS[shard_index(handle)].lock();
+    shard.values.get(&handle).map(|entry| f(&entry.value))
+}
+
 /// The integer that a table handle stands for. Instances and typed arrays are
 /// none and stay where they are.
 pub(crate) fn table_integer(handle: u64) -> Option<i64> {

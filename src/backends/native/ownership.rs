@@ -1245,7 +1245,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 None | Some(HirType::Any) => true,
                 Some(declared) => self.infer_expr_type(value).as_ref() == Some(declared),
             };
-            if !self.is_ready(value) || !is_same_type || self.is_bigint_expr(value) {
+            if !self.is_ready(value)
+                || !is_same_type
+                || self.is_bigint_expr(value)
+                || self.narrow_field_table(field, value).is_some()
+            {
                 *written += usize::from(fields.is_empty());
                 break;
             }
@@ -1295,10 +1299,10 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         let (defaults, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(_, d)| d.is_some());
         let is_literal = |default: &HirExpr| matches!(default, HirExpr::Literal(_));
-        if !defaults
-            .iter()
-            .all(|(_, d)| d.as_ref().is_some_and(is_literal))
-        {
+        if !defaults.iter().all(|(field, d)| {
+            d.as_ref()
+                .is_some_and(|d| is_literal(d) && self.fits_narrow(class, field, d))
+        }) {
             return None;
         }
         let declared = scope.struct_fields.get(class);
@@ -1334,6 +1338,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 || !fits(param)
                 || !fits(declared(&argument.field))
                 || !new.iter().any(|(field, _)| *field == argument.field)
+                || !self.fits_narrow(class, &argument.field, value)
             {
                 return None;
             }
@@ -1394,6 +1399,121 @@ impl<'a> FunctionLoweringContext<'a> {
         self.finish_instance(object, "aot_finish_class_object");
         self.fresh_slot = None;
         Some(object)
+    }
+
+    /// The table for [`adesh_runtime::words::aot_store_narrow_field`] if
+    /// storing `value` in `field` of an object may need a range check.
+    pub(super) fn narrow_field_table(&self, field: &str, value: &HirExpr) -> Option<String> {
+        if !(self.counts_owners() || self.uses_jit_values()) {
+            return None;
+        }
+        let owners = self.scope.narrow_fields.owners(field)?;
+        if owners
+            .keys()
+            .all(|class| self.fits_narrow(class, field, value))
+        {
+            return None;
+        }
+        let owners = owners
+            .iter()
+            .map(|(class, number)| (class.as_str(), *number));
+        Some(adesh_runtime::words::narrow_field_table(field, owners))
+    }
+
+    /// Whether `value` certainly needs no range check in `field` of `class`.
+    fn fits_narrow(&self, class: &str, field: &str, value: &HirExpr) -> bool {
+        let Some(number) = self.scope.narrow_fields.kind_in(class, field) else {
+            return true;
+        };
+        let ty = match number {
+            kind::I8 => HirType::I8,
+            kind::I16 => HirType::I16,
+            kind::I32 => HirType::I32,
+            kind::U8 => HirType::U8,
+            kind::U16 => HirType::U16,
+            _ => HirType::U32,
+        };
+        if self.is_bigint_expr(value) || !self.checks_overflow() {
+            return false;
+        }
+        if self.is_int_word(value) {
+            return !self.int_store_needs_check(value, &ty);
+        }
+        match value {
+            HirExpr::Literal(HirLiteral::Null | HirLiteral::String(_) | HirLiteral::Bool(_)) => {
+                true
+            }
+            HirExpr::NewInstance(class, _) => self.scope.class_fields.contains_key(class),
+            _ => false,
+        }
+    }
+
+    /// [`Self::narrow_field_table`] for the default value of `field` of a new
+    /// instance of `class`.
+    pub(super) fn narrow_default_table(
+        &self,
+        class: &str,
+        field: &str,
+        value: &HirExpr,
+    ) -> Option<String> {
+        if !(self.counts_owners() || self.uses_jit_values())
+            || self.fits_narrow(class, field, value)
+        {
+            return None;
+        }
+        let number = self.scope.narrow_fields.kind_in(class, field)?;
+        Some(adesh_runtime::words::narrow_field_table(
+            field,
+            [(class, number)],
+        ))
+    }
+
+    /// Store `value` in a field that may hold a narrow integer, with a check of
+    /// its range. `table` comes from [`Self::narrow_field_table`]. The caller
+    /// still owns the object afterwards.
+    pub(super) fn lower_narrow_field_store(
+        &mut self,
+        (receiver, object): (&HirExpr, VirtualRegister),
+        table: &str,
+        value: &HirExpr,
+        declared: Option<&HirType>,
+    ) -> VirtualRegister {
+        let mut guards = Vec::new();
+        self.guard_temporary(receiver, object, &mut guards);
+        let stored = self.store_narrow_field(object, table, value, declared);
+        self.forget_guards(guards);
+        stored
+    }
+
+    /// [`Self::lower_narrow_field_store`] for an object that is held already.
+    pub(super) fn store_narrow_field(
+        &mut self,
+        object: VirtualRegister,
+        table: &str,
+        value: &HirExpr,
+        declared: Option<&HirType>,
+    ) -> VirtualRegister {
+        let (word, word_kind) = if self.counts_owners() {
+            self.lower_operand(value, declared)
+        } else if !self.is_bigint_expr(value) && self.is_int_word(value) && !is_float_type(declared)
+        {
+            let ty = self.infer_expr_type(value);
+            let word_kind = ty.as_ref().and_then(word_kind).unwrap_or(kind::INT);
+            let word = self.lower_expression(value);
+            if self.func.vreg_class(word) == RegisterClass::Float {
+                (self.float_bits(word), kind::F64)
+            } else {
+                (word, word_kind)
+            }
+        } else {
+            (self.lower_field_handle(value, declared), kind::BORROWED)
+        };
+        let table = self.literal_address(table);
+        let word_kind = self.emit_imm_vreg(word_kind as i64);
+        let result =
+            self.call_for_word("aot_store_narrow_field", &[object, table, word, word_kind]);
+        self.emit_index_error_check_of(result);
+        result
     }
 
     /// `object.field = value` for an instance or object handle.

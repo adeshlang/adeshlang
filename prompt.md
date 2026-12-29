@@ -151,7 +151,12 @@ both reject a stack parameter kept in a stack slot; and no floating-point source
 program was run on either. A float outside the range of an integer type saturates in
 the interpreter and on these two targets, wraps or gives the smallest `i64` on x86-64
 in the Adesh JIT and executables, and ends `--njit` with an illegal instruction.
-B5. Range checks for numbers in class fields of a narrow type.
+B5. Range checks for numbers in class fields declared `i8`, `i16`, `i32`, `u8`, `u16`
+or `u32` work on every engine (`src/parsing/narrow_fields.rs`, test
+`narrow_class_fields_check_their_range`). Left: `--njit` does not check narrow struct
+fields; compiled code does not check class fields declared `u64`, `i64`, `u128` or
+`i128`; and compiled code stores `null`, text or a boolean in a narrow class field
+where the interpreter sometimes raises "found another type".
 B6. Linker: each input is read once, inputs and archive members are parsed in
 parallel with the same output for any number of threads (`linker/src/parallel.rs`,
 `linker/tests/link_inputs_test.rs`), folding compares relocations and unwind

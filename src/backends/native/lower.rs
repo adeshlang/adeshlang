@@ -2474,6 +2474,8 @@ pub struct ModuleScope {
     pub oop_named_members: HashMap<String, (NativeStdlibModule, String)>,
     /// Struct name -> field name -> declared HirType.
     pub struct_fields: HashMap<String, HashMap<String, HirType>>,
+    /// Class fields declared as narrow integers.
+    pub narrow_fields: crate::parsing::narrow_fields::NarrowFields,
     /// Phase 20: names of `async fn` definitions in this module.
     pub async_functions: HashSet<String>,
     /// Functions proven never to throw; see `throw_analysis`.
@@ -12461,7 +12463,14 @@ impl<'a> FunctionLoweringContext<'a> {
                         src: MachineOperand::Symbol(sym_name),
                     });
                     let declared = self.infer_expr_type(target);
-                    if self.scalar_slot_size() == 8
+                    if let Some(table) = self.narrow_field_table(field_name, value) {
+                        self.lower_narrow_field_store(
+                            (obj_expr, obj_reg),
+                            &table,
+                            value,
+                            declared.as_ref(),
+                        );
+                    } else if self.scalar_slot_size() == 8
                         && !self.counts_owners()
                         && !self.is_bigint_expr(value)
                         && matches!(self.infer_expr_type(value), Some(HirType::I64))
@@ -14844,6 +14853,17 @@ impl<'a> FunctionLoweringContext<'a> {
 
                 let place = HirExpr::MemberAccess(target.clone(), field_name.clone());
                 let declared = self.infer_expr_type(&place);
+                if let Some(table) = self.narrow_field_table(field_name, val_expr) {
+                    let stored = self.lower_narrow_field_store(
+                        (target, target_reg),
+                        &table,
+                        val_expr,
+                        declared.as_ref(),
+                    );
+                    self.write_back_receiver(target, target_reg);
+                    self.release_temporary(target, target_reg);
+                    return stored;
+                }
                 if self.scalar_slot_size() == 8
                     && !self.counts_owners()
                     && !self.is_bigint_expr(val_expr)
@@ -19260,6 +19280,16 @@ impl<'a> FunctionLoweringContext<'a> {
                         };
                         let declared = self.scope.struct_fields.get(cls_name);
                         let declared = declared.and_then(|fields| fields.get(&fname)).cloned();
+                        if let Some(table) = self.narrow_default_table(cls_name, &fname, &init_expr)
+                        {
+                            self.store_narrow_field(
+                                obj_handle,
+                                &table,
+                                &init_expr,
+                                declared.as_ref(),
+                            );
+                            continue;
+                        }
                         if self.counts_owners() && self.coro_frame_slot.is_none() {
                             let (word, kind) = self.lower_operand(&init_expr, declared.as_ref());
                             self.store_field_word(obj_handle, &fname, word, kind);
@@ -23879,6 +23909,7 @@ fn lower_hir_module_internal(
         stdlib_named_fns,
         oop_named_members,
         struct_fields,
+        narrow_fields: crate::parsing::narrow_fields::NarrowFields::of(hir),
         async_functions,
         non_throwing_functions: super::throw_analysis::non_throwing_functions(hir),
         generics: generics::Generics::new(&hir.functions),

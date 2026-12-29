@@ -1099,6 +1099,136 @@ pub unsafe extern "C" fn aot_declare_field(object: u64, name: u64, kind: u64) ->
     })
 }
 
+/// What a class field declared as the narrow integer `kind` holds for `value`.
+/// `Ok(None)` if `value` is no number, which such a field keeps as it is.
+pub fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Option<u64>, String> {
+    match value {
+        RuntimeValue::U128(n) => {
+            let (name, _, _) = integer_range(kind);
+            match i128::try_from(*n) {
+                Ok(n) => to_declared(&RuntimeValue::I128(n), kind).map(Some),
+                Err(_) => Err(format!("Value {n} out of range for {name}")),
+            }
+        }
+        RuntimeValue::Int(_)
+        | RuntimeValue::I64(_)
+        | RuntimeValue::I32(_)
+        | RuntimeValue::I16(_)
+        | RuntimeValue::I8(_)
+        | RuntimeValue::U64(_)
+        | RuntimeValue::U32(_)
+        | RuntimeValue::U16(_)
+        | RuntimeValue::U8(_)
+        | RuntimeValue::I128(_)
+        | RuntimeValue::Float(_)
+        | RuntimeValue::F64(_)
+        | RuntimeValue::F32(_) => to_declared(value, kind).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// The table that compiled code gives [`aot_store_narrow_field`]: a line with
+/// a class and a line with its [`kind`] for each class, an empty line, and the
+/// name of the field.
+pub fn narrow_field_table<'a>(
+    field: &str,
+    owners: impl IntoIterator<Item = (&'a str, u64)>,
+) -> String {
+    let mut table = String::new();
+    for (class, number) in owners {
+        table.push_str(&format!("{class}\n{number}\n"));
+    }
+    table.push('\n');
+    table.push_str(field);
+    table
+}
+
+/// The classes with their kinds and the name of the field in such a table.
+pub fn read_narrow_field_table(table: &str) -> (&str, &str) {
+    match table.find("\n\n") {
+        Some(end) => (&table[..=end], &table[end + 2..]),
+        None => ("", table.trim_start_matches('\n')),
+    }
+}
+
+/// The kind that `class` declares in the classes of a table.
+pub fn narrow_kind_of(classes: &str, class: &str) -> Option<u64> {
+    let mut lines = classes.lines();
+    while let (Some(name), Some(number)) = (lines.next(), lines.next()) {
+        if name == class {
+            return number.parse().ok();
+        }
+    }
+    None
+}
+
+fn narrow_kind_in(object: u64, classes: &str) -> Option<u64> {
+    if let Some(class) = crate::instance_slots::class_of(object) {
+        return narrow_kind_of(classes, class);
+    }
+    let of_object = |held: &RuntimeValue| match held {
+        RuntimeValue::Object(fields) => match fields.get(crate::CLASS_TAG_KEY) {
+            Some(RuntimeValue::String(class)) => narrow_kind_of(classes, class),
+            _ => None,
+        },
+        _ => None,
+    };
+    crate::peek_value(object, of_object)
+        .unwrap_or_else(|| crate::arc_get_runtime_value(object).and_then(|v| of_object(&v)))
+}
+
+/// Store `word` of `kind` in a field of `object` that some classes declare as a
+/// narrow integer. If the class of `object` is one of them and `word` is a
+/// number that does not fit, raises an error as [`aot_declared_word`] does and
+/// leaves the field as it was. A whole float is stored as an integer.
+///
+/// # Safety
+/// `table` must be a literal made by [`narrow_field_table`]. Literals in `word`
+/// must satisfy the compiler's contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_store_narrow_field(
+    object: u64,
+    table: u64,
+    word: u64,
+    kind: u64,
+) -> u64 {
+    ffi_guard(|| {
+        // SAFETY: guaranteed by the caller.
+        let (classes, field) = read_narrow_field_table(unsafe { literal(table) });
+        let name = field.as_ptr() as u64;
+        let Some(number) = narrow_kind_in(object, classes) else {
+            // SAFETY: `name` is the end of the literal `table`.
+            return unsafe { aot_field_store(object, name, word, kind) };
+        };
+        let checked = match kind {
+            kind::BORROWED | kind::OWNED if is_handle_tagged(word) => {
+                crate::peek_value(word, |held| narrow_field_value(held, number)).unwrap_or(Ok(None))
+            }
+            kind::BORROWED | kind::OWNED => narrow_field_value(&stored_value(word), number),
+            kind::LITERAL | kind::BOOL | kind::CHAR => Ok(None),
+            // SAFETY: a word of a number.
+            _ => narrow_field_value(&unsafe { take(word, kind) }, number),
+        };
+        match checked {
+            // SAFETY: `name` is the end of the literal `table`.
+            Ok(None) => unsafe { aot_field_store(object, name, word, kind) },
+            Ok(Some(integer)) => {
+                if kind == kind::OWNED {
+                    crate::native_abi::aot_release_handle(word);
+                }
+                // SAFETY: `name` is the end of the literal `table`.
+                unsafe { aot_field_store(object, name, integer, kind::INT) }
+            }
+            Err(message) => {
+                if kind == kind::OWNED {
+                    crate::native_abi::aot_release_handle(word);
+                }
+                fail_invalid_index(&format!("Type error for field '{field}': {message}"))
+            }
+        }
+    })
+}
+
 /// Release `old` unless a conversion returned it unchanged.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_release_replaced(old: u64, new: u64) {
