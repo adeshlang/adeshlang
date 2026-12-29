@@ -7238,3 +7238,21 @@ fn narrow_struct_rejects_dynamic_overflow_without_mutating() {
         "rejected 1",
     );
 }
+
+#[test]
+fn weak_return_is_transferred_on_each_branch() {
+    assert_prints(
+        r#"fn choose(flag) {
+ if flag { share x = 1; weak w = x; return w; }
+ share y = 2; weak v = y; return v;
+}
+fn main() {
+ weak a = choose(true);
+ weak b = choose(false);
+ print(a.is_alive(), b.is_alive());
+}
+main();
+ "#,
+        "false false",
+    );
+}

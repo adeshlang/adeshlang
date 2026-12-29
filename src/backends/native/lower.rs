@@ -21746,24 +21746,47 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
     let mut locals = HashMap::new();
     walk(body, &mut locals, &mut rets);
     let first = rets.first()?.clone()?;
-    // Only infer a weak transfer for an unambiguous local. The general
-    // signature walk does not track assignments or branch-local shadowing.
+    // A branch-local binding cannot prove anything about its siblings.
+    // Only transfer when every return names an unmodified downgrade.
+    fn weak_returns(
+        stmts: &[HirStmt],
+        mut weak: HashSet<String>,
+        assigned: &HashSet<String>,
+    ) -> bool {
+        for stmt in stmts {
+            match stmt {
+                HirStmt::Let { name, init, .. } => {
+                    if matches!(init, Some(HirExpr::Downgrade(_))) && !assigned.contains(name) {
+                        weak.insert(name.clone());
+                    } else {
+                        weak.remove(name);
+                    }
+                }
+                HirStmt::Expr(_) | HirStmt::Throw(_) => {}
+                HirStmt::Return(Some(HirExpr::LoadVar(name))) => return weak.contains(name),
+                HirStmt::Block(body) => {
+                    if !weak_returns(body, weak.clone(), assigned) {
+                        return false;
+                    }
+                }
+                HirStmt::If {
+                    then_branch,
+                    else_branch,
+                    ..
+                } => {
+                    for arm in std::iter::once(then_branch.as_ref()).chain(else_branch.as_deref()) {
+                        if !weak_returns(std::slice::from_ref(arm), weak.clone(), assigned) {
+                            return false;
+                        }
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
     if matches!(first, HirType::Weak(_))
-        && let Some((HirStmt::Return(Some(HirExpr::LoadVar(result))), prefix)) = body.split_last()
-        && prefix
-            .iter()
-            .all(|stmt| matches!(stmt, HirStmt::Let { .. } | HirStmt::Expr(_)))
-        && !collect_assigned_names(prefix).contains(result)
-        && matches!(
-            prefix
-                .iter()
-                .rev()
-                .find(|stmt| matches!(stmt, HirStmt::Let {name, ..} if name == result)),
-            Some(HirStmt::Let {
-                init: Some(HirExpr::Downgrade(_)),
-                ..
-            })
-        )
+        && weak_returns(body, HashSet::new(), &collect_assigned_names(body))
     {
         return Some(first);
     }
