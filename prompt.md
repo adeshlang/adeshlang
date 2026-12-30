@@ -144,11 +144,11 @@ Left: a longer pattern, a longer caught text, writing a field and indexing an un
 still copy. Empty delimiters preserve boundary parts in both JITs.
 B4. Floating point on AArch64 and RISC-V is encoded
 (`crates/adesh-codegen/src/targets/`, tests `*_floats_compute_what_the_machine_ir_says`
-and `floats_compile_for_aarch64_and_riscv`). Left: AArch64 has no `Mod` and no `And`,
-`Or` or `Xor` with a constant, which conversions to and from narrow integers need;
-RISC-V rejects conditional branches farther than 4 KiB and flags from another block;
-both reject a stack parameter kept in a stack slot; and no floating-point source
-program was run on either. A float outside the range of an integer type saturates in
+and `floats_compile_for_aarch64_and_riscv`). AArch64 now encodes remainder and
+constant masks. RV64 expands distant conditional branches within JAL range.
+Both support stack word copies and independent argument register banks.
+QEMU executed generated integer and mixed float functions via an ABI harness.
+Full runtime execution and RV64 flags from another block remain open. A float outside the range of an integer type saturates in
 the interpreter and on these two targets, wraps or gives the smallest `i64` on x86-64
 in the Adesh JIT and executables, and ends `--njit` with an illegal instruction.
 B5. Range checks for numbers in class fields declared `i8`, `i16`, `i32`, `u8`, `u16`

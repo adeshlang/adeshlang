@@ -147,9 +147,10 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
 6. A pattern of several characters, a caught text longer than eight bytes, writing a
    dictionary field, and indexing an untyped array still copy through the handle table.
    The empty delimiter regression covers both boundary parts and Unicode scalars.
-7. AArch64 has no `%` and no bit operations with a constant, which conversions
-   between floats and narrow integers need; RISC-V rejects conditional branches
-   farther than 4 KiB. Run floating-point source programs on both.
+7. AArch64 encodes integer remainders and constant bit operations. RV64
+   expands distant conditional edges to an inverted branch over JAL. The
+   JAL displacement must still fit. Run the target execution tests under
+   QEMU and verify the full runtime separately on both targets.
 8. `--njit` does not check the range of numbers stored in struct fields with a
    narrow type, and compiled code stores values that are no numbers in narrow
    class fields where the interpreter sometimes raises an error.
