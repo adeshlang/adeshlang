@@ -358,6 +358,13 @@ jobs:
       - name: Build the host runtime
         run: cargo build -p adesh-runtime
 
+      - name: Mutable ARC captures across interpreter, both JITs and native AOT
+        run: >-
+          cargo test --test native_correctness_test --
+          mutable_arc_ mutable_capture_ mutable_weak_capture_
+          escaping_arc_rebinding_ sibling_closures_share_ arc_capture_count_
+          --test-threads=1
+
       - name: Phase 29 ownership debug execution and stress (macOS x86-64)
         if: matrix.target == 'x86_64-apple-darwin'
         run: cargo test --test phase29_ownership_execution --test phase29_ownership_stress --test phase29_class_async_safety -- --nocapture --test-threads=1
@@ -466,6 +473,13 @@ jobs:
 
       - name: Build the host runtime
         run: cargo build -p adesh-runtime
+
+      - name: Mutable ARC captures across interpreter, both JITs and native AOT
+        run: >-
+          cargo test --test native_correctness_test --
+          mutable_arc_ mutable_capture_ mutable_weak_capture_
+          escaping_arc_rebinding_ sibling_closures_share_ arc_capture_count_
+          --test-threads=1
 
       - name: Phase 29 ownership debug execution and stress (Windows)
         run: cargo test --test phase29_ownership_execution --test phase29_ownership_stress --test phase29_class_async_safety -- --nocapture --test-threads=1
