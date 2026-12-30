@@ -7539,7 +7539,7 @@ main();"#,
 }
 
 #[test]
-fn compiled_arc_capture_rebinding_is_diagnosed_before_execution() {
+fn incompatible_arc_capture_rebinding_is_diagnosed() {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("rebind.adesh");
     for declaration in ["share x = 42; weak y = x;", "share y = 42; weak x = y;"] {
@@ -7548,6 +7548,8 @@ fn compiled_arc_capture_rebinding_is_diagnosed_before_execution() {
         );
         std::fs::write(&program, source).unwrap();
         for args in [
+            &["run", "--backend=interpreter"],
+            &["run", "--wasm"],
             &["run", "--njit"],
             &["run", "--adesh-njit"],
             &["build", "-O2"],
@@ -7607,4 +7609,24 @@ fn mutable_arc_conditional_binding() {
 #[test]
 fn mutable_arc_nested_binding() {
     assert_prints(include_str!("fixtures/arc_nested.adesh"), "false");
+}
+
+#[test]
+fn arc_capture_count_does_not_include_inspection_temporaries() {
+    assert_prints(
+        r#"fn make() {
+    share x = 42;
+    share y = 73;
+    weak w = x;
+    return fn() { x = y; print(w.is_alive(), x.strong_count(), y.strong_count()); };
+}
+fn main() {
+    let f = make();
+    f();
+    f();
+}
+main();
+"#,
+        "false 2 2\nfalse 2 2",
+    );
 }
