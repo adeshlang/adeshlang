@@ -145,3 +145,19 @@ fn mutable_arc_conditional_binding() {
 fn mutable_arc_nested_binding() {
     assert_eq!(run(include_str!("fixtures/arc_nested.adesh")), "false\n");
 }
+
+#[test]
+fn mutable_arc_order() {
+    assert_eq!(
+        run(include_str!("fixtures/arc_order.adesh")),
+        "false\nfalse\n"
+    );
+}
+
+#[test]
+fn mutable_arc_callback() {
+    assert_eq!(
+        run(include_str!("fixtures/arc_callback.adesh")),
+        "true\nfalse\n"
+    );
+}

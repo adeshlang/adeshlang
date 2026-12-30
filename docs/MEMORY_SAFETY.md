@@ -8235,7 +8235,9 @@ ordering of normal completion or competing polls of ABI future handles.
 * WASM (Env and WASI) and Cranelift AOT can replace closed ARC call graphs
   with scalar slots and observer comparisons. This requires statically
   resolved calls, scalar inputs and supported statements. The bounded pass
-  handles nested factories, siblings and conditional assignments. Dynamic
+  handles nested factories, siblings, conditional assignments and known
+  callbacks passed as parameters. A binary expression reads its left
+  operand before a call on the right can replace an owner. Dynamic
   callback dispatch, host-provided closures, general loops and exceptions
   are outside this pass. The standalone scalar WASM target has no ARC ABI.
   See tests/fixtures/arc_*.adesh and the native and WASM execution tests.

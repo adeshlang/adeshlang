@@ -132,6 +132,9 @@ impl Lower<'_> {
             E::Grouping(inner) => self.eval(inner, scope),
             E::Binary(a, op, b) => {
                 let left = self.scalar(a, scope)?;
+                // Lowering a call can emit writes to slots read by the left
+                // operand. Evaluate those reads before inlining the call.
+                let left = self.snapshot(left);
                 let right = self.scalar(b, scope)?;
                 Some(Local::Scalar(binary(left, op.clone(), right)))
             }
@@ -194,8 +197,15 @@ impl Lower<'_> {
                     return None;
                 }
                 for (name, arg) in params.into_iter().zip(args) {
-                    let input = self.scalar(arg, scope)?;
-                    inner.insert(name, Local::Scalar(self.snapshot(input)));
+                    // A known callback carries the same lexical slots into
+                    // the callee. A bare ARC argument needs ownership rules
+                    // that this scalar pass does not model.
+                    let input = match self.eval(arg, scope)? {
+                        Local::Scalar(value) => Local::Scalar(self.snapshot(value)),
+                        callback @ Local::Closure(..) => callback,
+                        Local::Binding(_) => return None,
+                    };
+                    inner.insert(name, input);
                 }
                 if self.depth >= 24 {
                     return None;

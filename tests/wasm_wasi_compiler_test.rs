@@ -227,3 +227,17 @@ fn mutable_arc_nested_binding() {
     let module = build(dir.path(), include_str!("fixtures/arc_nested.adesh"));
     assert_eq!(run(&module), b"false\n");
 }
+
+#[test]
+fn mutable_arc_order() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_order.adesh"));
+    assert_eq!(run(&module), b"false\nfalse\n");
+}
+
+#[test]
+fn mutable_arc_callback() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_callback.adesh"));
+    assert_eq!(run(&module), b"true\nfalse\n");
+}

@@ -7632,3 +7632,13 @@ main();
         "false 2 2\nfalse 2 2",
     );
 }
+
+#[test]
+fn mutable_arc_order() {
+    assert_prints(include_str!("fixtures/arc_order.adesh"), "false\nfalse");
+}
+
+#[test]
+fn mutable_arc_callback() {
+    assert_prints(include_str!("fixtures/arc_callback.adesh"), "true\nfalse");
+}
