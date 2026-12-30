@@ -5375,7 +5375,9 @@ pub(crate) fn compile_ast_to_file_with_options(
             ),
         };
     let mut prog = crate::parsing::ast_optimizer::optimize_program(&prog);
-    super::arc_bindings::lower(&mut prog);
+    super::arc_bindings::lower(&mut prog).map_err(|message| {
+        LangError::new(ErrorKind::User, message.to_owned(), 0, 0, String::new())
+    })?;
 
     let mut struct_layouts: FastMap<String, FieldLayout> = FastMap::default();
     let mut type_alias_defs: FastMap<String, (Vec<(String, bool, String)>, Vec<(String, Expr)>)> =

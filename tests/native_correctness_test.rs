@@ -7595,3 +7595,16 @@ main();"#,
         "caught false true",
     );
 }
+
+#[test]
+fn mutable_arc_conditional_binding() {
+    assert_prints(
+        include_str!("fixtures/arc_conditional.adesh"),
+        "true\nfalse\nfalse",
+    );
+}
+
+#[test]
+fn mutable_arc_nested_binding() {
+    assert_prints(include_str!("fixtures/arc_nested.adesh"), "false");
+}

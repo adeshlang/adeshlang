@@ -213,3 +213,17 @@ fn wasi_mutable_arc_bindings() {
     let module = build(dir.path(), include_str!("fixtures/arc_rebinding.adesh"));
     assert_eq!(run(&module), b"false true\nfalse true\ntrue\ntrue 0 2\n");
 }
+
+#[test]
+fn mutable_arc_conditional_binding() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_conditional.adesh"));
+    assert_eq!(run(&module), b"true\nfalse\nfalse\n");
+}
+
+#[test]
+fn mutable_arc_nested_binding() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_nested.adesh"));
+    assert_eq!(run(&module), b"false\n");
+}

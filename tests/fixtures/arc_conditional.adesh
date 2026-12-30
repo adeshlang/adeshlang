@@ -1,0 +1,13 @@
+fn make() {
+    share x = 1;
+    share y = 2;
+    weak w = x;
+    return fn(change) { if change { x = y; } return w.is_alive(); };
+}
+fn main() {
+    let probe = make();
+    print(probe(false));
+    print(probe(true));
+    print(probe(false));
+}
+main();

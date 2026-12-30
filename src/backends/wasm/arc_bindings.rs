@@ -16,7 +16,7 @@ type Scope = FastMap<String, Local>;
 #[derive(Clone)]
 enum Local {
     Binding(Rc<Slot>),
-    Closure(Arc<Vec<Stmt>>, Rc<Scope>),
+    Closure(Arc<Vec<Stmt>>, Rc<Scope>, Vec<String>),
     Scalar(Expr),
 }
 
@@ -32,6 +32,8 @@ struct Lower<'a> {
     depth: usize,
     budget: usize,
     used_closure: bool,
+    next_temp: usize,
+    incompatible: bool,
 }
 
 fn expr(kind: E) -> Expr {
@@ -74,7 +76,8 @@ impl Lower<'_> {
 
     fn temp(&mut self, value: Expr, boolean: bool) -> String {
         let prefix = if boolean { "@arc.bool." } else { "@arc.word." };
-        let name = format!("{prefix}{}", self.output.len());
+        let name = format!("{prefix}{}", self.next_temp);
+        self.next_temp += 1;
         self.emit(S::Let(name.clone(), Some(value), None, false, false, false));
         name
     }
@@ -132,7 +135,11 @@ impl Lower<'_> {
                 let right = self.scalar(b, scope)?;
                 Some(Local::Scalar(binary(left, op.clone(), right)))
             }
-            E::Fn(params, body, false) if params.is_empty() => {
+            E::Fn(params, body, false)
+                if params
+                    .iter()
+                    .all(|(n, d, ty)| !n.starts_with("...") && d.is_none() && ty.is_none()) =>
+            {
                 let names = closure_names(params, body)?;
                 let captures = scope
                     .iter()
@@ -140,10 +147,17 @@ impl Lower<'_> {
                     .map(|(n, v)| (n.clone(), v.clone()))
                     .collect();
                 self.used_closure = true;
-                Some(Local::Closure(body.clone(), Rc::new(captures)))
+                Some(Local::Closure(
+                    body.clone(),
+                    Rc::new(captures),
+                    params.iter().map(|p| p.0.clone()).collect(),
+                ))
             }
-            E::Call(callee, args, _) if args.is_empty() => {
+            E::Call(callee, args, _) => {
                 if let E::Get(receiver, method) = &callee.kind {
+                    if !args.is_empty() {
+                        return None;
+                    }
                     let target = binding(scope, receiver)?;
                     let result = match method.as_str() {
                         "is_alive" => binary(self.count(target, false)?, T::Greater, number(0)),
@@ -154,19 +168,35 @@ impl Lower<'_> {
                     return Some(Local::Scalar(result));
                 }
                 let name = variable(callee)?;
-                let (body, inner) = match scope.get(name) {
-                    Some(Local::Closure(body, captures)) => {
-                        (body.clone(), captures.as_ref().clone())
+                let (body, mut inner, params) = match scope.get(name) {
+                    Some(Local::Closure(body, captures, params)) => {
+                        (body.clone(), captures.as_ref().clone(), params.clone())
                     }
                     None => {
                         let f = self.functions.get(name)?;
-                        if f.is_async || !f.params.is_empty() {
+                        if f.is_async
+                            || !f.decorators.is_empty()
+                            || f.params
+                                .iter()
+                                .any(|(n, d, t)| n.starts_with("...") || d.is_some() || t.is_some())
+                        {
                             return None;
                         }
-                        (f.body.clone(), Scope::default())
+                        (
+                            f.body.clone(),
+                            Scope::default(),
+                            f.params.iter().map(|p| p.0.clone()).collect(),
+                        )
                     }
                     _ => return None,
                 };
+                if params.len() != args.len() {
+                    return None;
+                }
+                for (name, arg) in params.into_iter().zip(args) {
+                    let input = self.scalar(arg, scope)?;
+                    inner.insert(name, Local::Scalar(self.snapshot(input)));
+                }
                 if self.depth >= 24 {
                     return None;
                 }
@@ -197,6 +227,24 @@ impl Lower<'_> {
             return value;
         }
         expr(E::Variable(self.temp(value, boolean)))
+    }
+
+    // Branches may update existing cells. A return from inside a branch
+    // needs general control-flow lowering and cannot be flattened here.
+    fn branch(&mut self, stmt: &Stmt, scope: &Scope) -> Option<Box<Stmt>> {
+        let body = match &stmt.kind {
+            S::Block(body) => body.as_slice(),
+            _ => std::slice::from_ref(stmt),
+        };
+        if body.iter().any(|s| matches!(s.kind, S::Return(_))) {
+            return None;
+        }
+        let start = self.output.len();
+        self.block(body, scope.clone())?;
+        Some(Box::new(Stmt {
+            kind: S::Block(self.output.split_off(start)),
+            span: stmt.span.clone(),
+        }))
     }
 
     fn block(&mut self, body: &[Stmt], mut scope: Scope) -> Option<Local> {
@@ -239,6 +287,25 @@ impl Lower<'_> {
                         value => value,
                     });
                 }
+                S::If {
+                    cond,
+                    then_branch,
+                    else_branch,
+                } => {
+                    let cond = self.scalar(cond, &scope)?;
+                    let then_branch = self.branch(then_branch, &scope)?;
+                    let else_branch = if let Some(other) = else_branch {
+                        Some(self.branch(other, &scope)?)
+                    } else {
+                        None
+                    };
+                    self.emit(S::If {
+                        cond,
+                        then_branch,
+                        else_branch,
+                    });
+                    continue;
+                }
                 S::ExprStmt(e) => {
                     match &e.kind {
                         E::Call(callee, args, _)
@@ -265,6 +332,7 @@ impl Lower<'_> {
                             };
                             let src = binding(&scope, rhs)?;
                             if dst.weak != src.weak {
+                                self.incompatible = true;
                                 return None;
                             }
                             self.emit(S::ExprStmt(expr(E::AssignOp(
@@ -286,44 +354,74 @@ impl Lower<'_> {
     }
 }
 
-pub(super) fn lower(program: &mut [Stmt]) {
-    let functions: FastMap<_, _> = program
-        .iter()
-        .filter_map(|s| match &s.kind {
-            S::Function(f, _) => Some((f.name.clone(), f.clone())),
-            _ => None,
-        })
-        .collect();
-    if !functions.values().any(|f| {
-        f.body
-            .iter()
-            .any(|s| matches!(s.kind, S::ShareDeclaration(..)))
-    }) {
-        return;
-    }
-    for stmt in program {
-        let S::Function(f, _) = &mut stmt.kind else {
-            continue;
-        };
-        if f.is_async
-            || !f.params.is_empty()
-            || f.body.iter().any(|s| matches!(s.kind, S::Return(_)))
-        {
-            continue;
-        }
-        let mut lower = Lower {
-            functions: &functions,
-            slots: Vec::new(),
-            output: Vec::new(),
-            depth: 0,
-            budget: 4096,
-            used_closure: false,
-        };
-        if lower.block(&f.body, Scope::default()).is_some()
-            && lower.used_closure
-            && !lower.slots.is_empty()
-        {
-            f.body = Arc::new(lower.output);
+/// Only replace a closed module when all executable entry statements
+/// were lowered. In particular, never remove an exported function or
+/// substitute a partial result for a call with unknown effects.
+pub(super) fn lower(program: &mut Vec<Stmt>) -> Result<(), &'static str> {
+    let mut functions = FastMap::default();
+    let mut entry = Vec::new();
+    let mut calls_main = false;
+    let mut has_share = false;
+    for stmt in program.iter() {
+        match &stmt.kind {
+            S::Function(f, false) if f.decorators.is_empty() => {
+                has_share |= f
+                    .body
+                    .iter()
+                    .any(|s| matches!(s.kind, S::ShareDeclaration(..)));
+                if functions.insert(f.name.clone(), f.clone()).is_some() {
+                    return Ok(());
+                }
+            }
+            S::Function(..) => return Ok(()),
+            other => {
+                calls_main |= matches!(other, S::ExprStmt(Expr { kind:E::Call(callee,_,_),.. }) if variable(callee)==Some("main"));
+                has_share |= matches!(other, S::ShareDeclaration(..));
+                entry.push(stmt.clone());
+            }
         }
     }
+    if !has_share {
+        return Ok(());
+    }
+    if !calls_main && functions.contains_key("main") {
+        entry.push(Stmt {
+            kind: S::ExprStmt(expr(E::Call(
+                Box::new(expr(E::Variable("main".into()))),
+                vec![],
+                vec![],
+            ))),
+            span: Default::default(),
+        });
+    }
+    let mut lower = Lower {
+        functions: &functions,
+        slots: vec![],
+        output: vec![],
+        depth: 0,
+        budget: 4096,
+        used_closure: false,
+        next_temp: 0,
+        incompatible: false,
+    };
+    let complete = lower.block(&entry, Scope::default()).is_some();
+    if lower.incompatible {
+        return Err("incompatible assignment to mutable ARC capture");
+    }
+    if complete && lower.used_closure && !lower.slots.is_empty() {
+        let main = Function::new(
+            "main".into(),
+            vec![],
+            vec![],
+            Arc::new(lower.output),
+            None,
+            None,
+            false,
+        );
+        *program = vec![Stmt {
+            kind: S::Function(main, false),
+            span: Default::default(),
+        }];
+    }
+    Ok(())
 }

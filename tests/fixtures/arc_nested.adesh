@@ -1,0 +1,9 @@
+fn make() {
+    share x = 1;
+    share y = 2;
+    weak before = x;
+    return fn() { return fn() { x = y; return before.is_alive(); }; };
+}
+fn relay() { let outer = make(); return outer(); }
+fn main() { let change = relay(); print(change()); }
+main();

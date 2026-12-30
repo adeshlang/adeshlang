@@ -132,3 +132,16 @@ fn explicit_main_releases_local_arc_captures_once() {
         "false\n"
     );
 }
+
+#[test]
+fn mutable_arc_conditional_binding() {
+    assert_eq!(
+        run(include_str!("fixtures/arc_conditional.adesh")),
+        "true\nfalse\nfalse\n"
+    );
+}
+
+#[test]
+fn mutable_arc_nested_binding() {
+    assert_eq!(run(include_str!("fixtures/arc_nested.adesh")), "false\n");
+}
