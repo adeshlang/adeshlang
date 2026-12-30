@@ -1341,53 +1341,62 @@ impl CodegenBackend for AArch64Backend {
                         };
                         code.extend_from_slice(&ins.to_le_bytes());
                     }
-                    MachineInstruction::And { dst, src } => {
-                        let (d, s) = get_regs(dst, src);
-                        let (Some(d_reg), Some(s_reg)) = (d, s) else {
+                    MachineInstruction::And { dst, src }
+                    | MachineInstruction::Or { dst, src }
+                    | MachineInstruction::Xor { dst, src }
+                    | MachineInstruction::Mod { dst, src }
+                    | MachineInstruction::UMod { dst, src } => {
+                        let Some(d) = get_gpr(dst).filter(|&r| r != 31) else {
                             return Err(self.unsupported(
                                 func,
                                 inst,
-                                "and needs two general-purpose register operands",
+                                "expected a writable general-purpose register",
                             ));
                         };
-                        // AND Xd, Xd, Xs
-                        let ins = 0x8A000000u32
-                            | ((s_reg as u32) << 16)
-                            | ((d_reg as u32) << 5)
-                            | (d_reg as u32);
-                        code.extend_from_slice(&ins.to_le_bytes());
-                    }
-                    MachineInstruction::Or { dst, src } => {
-                        let (d, s) = get_regs(dst, src);
-                        let (Some(d_reg), Some(s_reg)) = (d, s) else {
+                        let r = if let MachineOperand::Immediate(value) = src {
+                            let tmp = Self::scratch_other_than(d);
+                            Self::emit_mov_imm64(&mut code, tmp, *value as u64);
+                            tmp
+                        } else if let Some(r) = get_gpr(src).filter(|&r| r != 31) {
+                            r
+                        } else {
                             return Err(self.unsupported(
                                 func,
                                 inst,
-                                "or needs two general-purpose register operands",
+                                "expected a general-purpose register or integer constant",
                             ));
                         };
-                        // ORR Xd, Xd, Xs
-                        let ins = 0xAA000000u32
-                            | ((s_reg as u32) << 16)
-                            | ((d_reg as u32) << 5)
-                            | (d_reg as u32);
-                        code.extend_from_slice(&ins.to_le_bytes());
-                    }
-                    MachineInstruction::Xor { dst, src } => {
-                        let (d, s) = get_regs(dst, src);
-                        let (Some(d_reg), Some(s_reg)) = (d, s) else {
-                            return Err(self.unsupported(
-                                func,
-                                inst,
-                                "xor needs two general-purpose register operands",
-                            ));
+                        let operands = (u32::from(r) << 16) | (u32::from(d) << 5);
+                        let dst = u32::from(d);
+                        let ins = match inst {
+                            MachineInstruction::And { .. } => 0x8A00_0000 | operands | dst,
+                            MachineInstruction::Or { .. } => 0xAA00_0000 | operands | dst,
+                            MachineInstruction::Xor { .. } => 0xCA00_0000 | operands | dst,
+                            _ => {
+                                // SDIV/UDIV followed by MSUB: dividend - quotient * divisor.
+                                // Neither input may be destroyed by the divide.
+                                let Some(q) = [16, 17].into_iter().find(|&q| q != d && q != r)
+                                else {
+                                    return Err(self.unsupported(
+                                        func,
+                                        inst,
+                                        "both scratch registers are in use",
+                                    ));
+                                };
+                                let div = if matches!(inst, MachineInstruction::Mod { .. }) {
+                                    0x9AC0_0C00
+                                } else {
+                                    0x9AC0_0800
+                                };
+                                Self::emit(&mut code, div | operands | u32::from(q));
+                                0x9B00_8000
+                                    | (u32::from(r) << 16)
+                                    | (dst << 10)
+                                    | (u32::from(q) << 5)
+                                    | dst
+                            }
                         };
-                        // EOR Xd, Xd, Xs
-                        let ins = 0xCA000000u32
-                            | ((s_reg as u32) << 16)
-                            | ((d_reg as u32) << 5)
-                            | (d_reg as u32);
-                        code.extend_from_slice(&ins.to_le_bytes());
+                        Self::emit(&mut code, ins);
                     }
                     MachineInstruction::Compare { lhs, rhs } => {
                         let (d, s) = get_regs(lhs, rhs);
@@ -2001,8 +2010,6 @@ impl CodegenBackend for AArch64Backend {
                     // the gap auditable and forces a new MachineInstruction
                     // variant to be considered here before it can be encoded.
                     MachineInstruction::ParallelMove { .. }
-                    | MachineInstruction::Mod { .. }
-                    | MachineInstruction::UMod { .. }
                     | MachineInstruction::Test { .. }
                     | MachineInstruction::Push { .. }
                     | MachineInstruction::Pop { .. }

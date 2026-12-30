@@ -915,6 +915,18 @@ impl RiscVBackend {
         &mut self,
         func: &MachineFunction,
     ) -> Result<FunctionCodeWithRelocs, CodegenError> {
+        self.encode_branches(func, false)
+    }
+
+    // Keep short branches on the normal path. If any conditional edge
+    // overflows, re-emit the function once with inverted branches over JAL.
+    // Re-emission recomputes labels and relocations together.
+    fn encode_branches(
+        &mut self,
+        original: &MachineFunction,
+        long: bool,
+    ) -> Result<FunctionCodeWithRelocs, CodegenError> {
+        let func = original;
         if !self.target.architecture.is_64bit() {
             return Err(CodegenError::new(
                 self.target.triple_string(),
@@ -1759,15 +1771,23 @@ impl RiscVBackend {
                     {
                         let compared = last_fcmp.expect("checked above");
                         Self::emit_float_condition(&mut code, 6, *cc, compared, 7);
+                        if long {
+                            // Skip the JAL when the computed predicate is false.
+                            Self::emit(
+                                &mut code,
+                                Self::encode_branch(ConditionCode::Equal, 6, 0, 8)
+                                    .expect("equality has a branch form"),
+                            );
+                        }
                         branch_fixups.push((
                             code.len(),
                             target.clone(),
-                            true,
+                            !long,
                             ConditionCode::NotEqual,
                             6,
                             0,
                         ));
-                        Self::emit(&mut code, 0x00000063); // placeholder
+                        Self::emit(&mut code, if long { 0x6f } else { 0x63 });
                     }
                     MachineInstruction::BranchCc { cc, target } => {
                         let (r1, r2) = match last_cmp_regs {
@@ -1794,9 +1814,16 @@ impl RiscVBackend {
                             ));
                         }
                         let r2 = Self::compared_register(&mut code, r2);
-                        let offset = code.len();
-                        branch_fixups.push((offset, target.clone(), true, *cc, r1, r2));
-                        code.extend_from_slice(&0x00000063u32.to_le_bytes()); // BEQ placeholder
+                        if long {
+                            // All supported B-type predicates come in inverse
+                            // pairs differing in bit 0 of funct3 (bit 12).
+                            let branch = Self::encode_branch(*cc, r1, r2, 8).ok_or_else(|| {
+                                self.unsupported(func, inst, "no inverse branch for this condition")
+                            })?;
+                            Self::emit(&mut code, branch ^ (1 << 12));
+                        }
+                        branch_fixups.push((code.len(), target.clone(), !long, *cc, r1, r2));
+                        Self::emit(&mut code, if long { 0x6f } else { 0x63 });
                     }
                     MachineInstruction::Call { target, .. } => {
                         if let Some(r) = get_gpr(target) {
@@ -2220,16 +2247,7 @@ impl RiscVBackend {
             let disp = target_offset as i64 - offset as i64;
             let ins = if is_cond {
                 if !(-4096..=4095).contains(&disp) {
-                    return Err(CodegenError::new(
-                        self.target.triple_string(),
-                        format!(
-                            "conditional branch displacement {disp} to '{target_label}' does not \
-                             fit the B-type immediate (+-4096 bytes); masking it would branch to \
-                             a different label"
-                        ),
-                    )
-                    .with_arch("riscv64")
-                    .with_function(func.name.clone()));
+                    return self.encode_branches(original, true);
                 }
                 Self::encode_branch(cc, r1, r2, disp as i32).ok_or_else(|| {
                     CodegenError::new(
