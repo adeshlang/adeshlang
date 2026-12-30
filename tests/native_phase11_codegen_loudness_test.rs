@@ -1136,9 +1136,12 @@ fn riscv64_expands_a_conditional_branch_that_does_not_fit_the_b_type_immediate()
     func.blocks.push(far);
 
     let bytes = riscv_backend().generate_function(&func).unwrap();
-    let words: Vec<_> = bytes
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    let (instructions, tail) = bytes.as_chunks::<4>();
+    assert!(tail.is_empty());
+    let words: Vec<_> = instructions
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes)
         .collect();
     // BNE a0,a1,+8 skips a JAL x0,+4404. Check both displacements so a
     // wrapped short branch or a missing instruction cannot pass.
