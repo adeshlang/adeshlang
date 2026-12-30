@@ -8232,9 +8232,10 @@ ordering of normal completion or competing polls of ABI future handles.
   word range at dynamic boundaries. An unsigned maximum must print as
   18446744073709551615.
 * Checked allocation validates element-count multiplication. The interpreter
-  and Cranelift heap releases byte storage on free and retains metadata for
-  stale-access diagnostics. A live byte equal to the debug poison pattern is
-  valid. The retained metadata still costs memory per historical allocation.
+  and Cranelift heap removes freed entries. Consecutive IDs never wrap or
+  repeat, so a missing issued ID still diagnoses stale access. Only the last
+  256 labeled frees preserve variable names. Live byte values can include
+  the debug poison pattern. Region lists persist until region exit.
 * Ring pop transfers its element. Explicit cycle detection and breaking
   visit live ring slots, binary heaps and priority queues. Breaking an edge
   replaces the value with null and restores heap ordering. This operation
