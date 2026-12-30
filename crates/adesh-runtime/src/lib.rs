@@ -36,6 +36,7 @@ pub mod abi_v2;
 mod aligned_rows;
 pub mod allocator;
 pub mod allocator_v2;
+pub mod arc_cell;
 pub mod async_rt;
 pub mod backtrace;
 pub mod closure;
@@ -229,6 +230,7 @@ pub enum RuntimeValue {
     Function(usize),
     /// A closure that outlives the scope that made it.
     Closure(closure::ClosureRef),
+    ArcCell(std::sync::Arc<arc_cell::ArcCell>),
     VecDeque(std::collections::VecDeque<RuntimeValue>),
     HashSet(std::collections::HashSet<String>),
     BTreeMap(SharedMap),
@@ -343,6 +345,7 @@ impl PartialEq for RuntimeValue {
             (RuntimeValue::Instance(a), RuntimeValue::Instance(b)) => a == b,
             (RuntimeValue::Enum(a), RuntimeValue::Enum(b)) => a.equals(b, |a, b| a == b),
             (RuntimeValue::Function(a), RuntimeValue::Function(b)) => a == b,
+            (RuntimeValue::ArcCell(a), RuntimeValue::ArcCell(b)) => std::sync::Arc::ptr_eq(a, b),
             (RuntimeValue::Closure(a), RuntimeValue::Closure(b)) => a == b,
             (RuntimeValue::VecDeque(a), RuntimeValue::VecDeque(b)) => a == b,
             (RuntimeValue::HashSet(a), RuntimeValue::HashSet(b)) => a == b,
@@ -440,6 +443,7 @@ fn variant_index(v: &RuntimeValue) -> u8 {
         RuntimeValue::Ref(_) => 30,
         RuntimeValue::Instance(_) => 31,
         RuntimeValue::Enum(_) => 32,
+        RuntimeValue::ArcCell(_) => 33,
     }
 }
 
@@ -640,6 +644,7 @@ impl RuntimeValue {
             }
             RuntimeValue::Ref(inner) => inner.as_string(),
             RuntimeValue::Function(_) => "<fn>".to_string(),
+            RuntimeValue::ArcCell(_) => "<arc binding>".into(),
             RuntimeValue::Closure(closure) => format!("{closure:?}"),
             RuntimeValue::VecDeque(d) => {
                 let mut out = String::from("VecDeque([");
@@ -730,6 +735,7 @@ impl RuntimeValue {
             RuntimeValue::Set(_) => "set",
             RuntimeValue::Object(_) | RuntimeValue::Instance(_) | RuntimeValue::Enum(_) => "object",
             RuntimeValue::Ref(inner) => inner.type_name(),
+            RuntimeValue::ArcCell(_) => "arc binding",
             RuntimeValue::Function(_) | RuntimeValue::Closure(_) => "function",
             RuntimeValue::VecDeque(_) => "VecDeque",
             RuntimeValue::HashSet(_) => "HashSet",
@@ -776,6 +782,7 @@ impl RuntimeValue {
             | RuntimeValue::I64(_)
             | RuntimeValue::F64(_)
             | RuntimeValue::Function(_)
+            | RuntimeValue::ArcCell(_)
             | RuntimeValue::Closure(_) => 8,
             RuntimeValue::U128(_) | RuntimeValue::I128(_) => 16,
             RuntimeValue::String(s) => s.len(),
@@ -2431,7 +2438,7 @@ fn pretty_print_inner(
                 current_indent,
             );
         }
-        RuntimeValue::Function(_) | RuntimeValue::Closure(_) => {
+        RuntimeValue::ArcCell(_) | RuntimeValue::Function(_) | RuntimeValue::Closure(_) => {
             let _ = write!(
                 output,
                 "{}{}{}",
