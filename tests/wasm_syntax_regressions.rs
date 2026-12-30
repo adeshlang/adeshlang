@@ -124,3 +124,11 @@ fn mutable_arc_bindings_in_escaping_and_sibling_closures() {
         "false true\nfalse true\ntrue\ntrue 0 2\n"
     );
 }
+
+#[test]
+fn explicit_main_releases_local_arc_captures_once() {
+    assert_eq!(
+        run(include_str!("fixtures/arc_frame_exit.adesh")),
+        "false\n"
+    );
+}

@@ -6726,7 +6726,8 @@ pub(crate) fn compile_ast_to_file_with_options(
         }
     }
     ctx.var_values = &var_values;
-    if let Some((main_fn_idx, _, ret_opt)) = funcs_index_map.get("main") {
+    let explicit_main = prog.iter().any(|s| matches!(&s.kind, StmtKind::ExprStmt(Expr {kind: ExprKind::Call(callee,_,_),..}) if matches!(&callee.kind,ExprKind::Variable(name) if name == "main")));
+    if !explicit_main && let Some((main_fn_idx, _, ret_opt)) = funcs_index_map.get("main") {
         main_body.push(0x10);
         write_u32_leb(*main_fn_idx, &mut main_body);
         if ret_opt.is_some() {
