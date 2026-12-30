@@ -8218,9 +8218,9 @@ ordering of normal completion or competing polls of ABI future handles.
 * Weak dispatch respects block shadowing. Native return inference examines
   branch-local weak declarations independently. Assignments and unsupported
   control flow prevent this inference. An escaping native closure records
-  strong, weak and ordinary owned captures separately. The ownership masks
-  cover positions 0 through 63. An owned capture outside this range is
-  rejected. Interpreter lambdas with unanalyzed expressions retain the full
+  strong, weak and ordinary owned captures separately. Above 64 slots,
+  the compiler appends one triple of ownership masks per 64 captures.
+  Interpreter lambdas with unanalyzed expressions retain the full
   environment conservatively.
 * An ABI future has at most one active poller. Cancellation publishes a
   terminal state once. If a poll is in progress it keeps the frame until it

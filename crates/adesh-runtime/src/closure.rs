@@ -14,6 +14,7 @@ use std::sync::Arc;
 /// The environment, and which captures it owns: bit `i` for capture `i`.
 struct Environment {
     address: usize,
+    wide_count: usize,
     owned: u64,
     strong: u64,
     weak: u64,
@@ -26,22 +27,37 @@ impl Drop for Environment {
             return;
         };
         let words = self.address as *mut u64;
-        let mut mask = self.owned | self.strong | self.weak;
-        while mask != 0 {
-            let capture = mask.trailing_zeros() as usize;
-            if capture + 1 >= size / 8 {
-                break;
-            }
-            mask &= mask - 1;
-            // SAFETY: this is the last reference and the initialized capture
-            // lies within the tracked allocation after its code pointer.
-            let word = unsafe { words.add(capture + 1).read() };
-            if self.strong >> capture & 1 != 0 {
-                crate::adesh_rt_arc_drop(word);
-            } else if self.weak >> capture & 1 != 0 {
-                crate::adesh_rt_weak_drop(word);
-            } else {
-                crate::release_value(word);
+        let slots = (size / 8).saturating_sub(1);
+        let wide = self.wide_count != 0;
+        let count = if wide { self.wide_count } else { slots.min(64) };
+        let groups = count.div_ceil(64);
+        if !wide || (count <= slots && groups <= (slots - count) / 3) {
+            for group in 0..groups {
+                let [owned, strong, weak] = if wide {
+                    // SAFETY: the compiler initializes the triples after the capture
+                    // words before publishing. The entire tail fits in this allocation.
+                    unsafe { words.add(1 + count + 3 * group).cast::<[u64; 3]>().read() }
+                } else {
+                    [self.owned, self.strong, self.weak]
+                };
+                let mut mask = owned | strong | weak;
+                while mask != 0 {
+                    let bit = mask.trailing_zeros() as usize;
+                    let capture = 64 * group + bit;
+                    if capture >= count {
+                        break;
+                    }
+                    mask &= mask - 1;
+                    // SAFETY: final owner, initialized slot within the checked prefix.
+                    let word = unsafe { words.add(capture + 1).read() };
+                    if strong >> bit & 1 != 0 {
+                        crate::adesh_rt_arc_drop(word);
+                    } else if weak >> bit & 1 != 0 {
+                        crate::adesh_rt_weak_drop(word);
+                    } else {
+                        crate::release_value(word);
+                    }
+                }
             }
         }
         // SAFETY: made by `raw_malloc`, and no longer tracked by anyone else.
@@ -90,9 +106,23 @@ pub extern "C" fn aot_own_closure(address: u64, owned: u64) -> u64 {
 pub extern "C" fn aot_own_arc_closure(address: u64, owned: u64, strong: u64, weak: u64) -> u64 {
     aot_store_value(RuntimeValue::Closure(ClosureRef(Arc::new(Environment {
         address: address as usize,
+        wide_count: 0,
         owned,
         strong,
         weak,
+    }))))
+}
+
+/// Wide environments carry triples of ordinary, strong and weak masks
+/// immediately after the captures. Small closures keep their existing ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_own_wide_closure(address: u64, count: usize) -> u64 {
+    aot_store_value(RuntimeValue::Closure(ClosureRef(Arc::new(Environment {
+        address: address as usize,
+        wide_count: count,
+        owned: 0,
+        strong: 0,
+        weak: 0,
     }))))
 }
 
@@ -154,6 +184,29 @@ impl Callable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_environment_drops_across_word_boundary() {
+        let owner = crate::adesh_rt_arc_new(42);
+        let observer = crate::adesh_rt_weak_new(owner);
+        let before = crate::adesh_rt_arc_weak_count(owner);
+        let address = crate::adesh_rt_alloc_closure(72 * 8) as *mut u64;
+        assert!(!address.is_null());
+        // SAFETY: unpublished storage for code, 65 captures and two triples.
+        unsafe {
+            address.write_bytes(0, 72);
+            address.add(64).write(crate::adesh_rt_arc_clone(owner));
+            address.add(65).write(crate::adesh_rt_weak_clone(observer));
+            address.add(67).write(1 << 63);
+            address.add(71).write(1);
+        }
+        let closure = aot_own_wide_closure(address as u64, 65);
+        crate::release_value(closure);
+        assert_eq!(crate::adesh_rt_arc_strong_count(owner), 1);
+        assert_eq!(crate::adesh_rt_arc_weak_count(owner), before);
+        crate::adesh_rt_weak_drop(observer);
+        crate::adesh_rt_arc_drop(owner);
+    }
 
     #[test]
     fn final_environment_owner_releases_matching_arc_counts() {

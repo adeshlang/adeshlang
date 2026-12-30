@@ -7406,3 +7406,17 @@ main();
         "true\ndrop\nfalse",
     );
 }
+
+#[test]
+fn wide_closure_retains_all_shared_captures() {
+    let mut source = String::from("fn make() {");
+    for i in 0..66 {
+        source.push_str(&format!("share x{i} = {i};"));
+    }
+    source.push_str("return fn() {");
+    for i in 0..66 {
+        source.push_str(&format!("if x{i}.strong_count() == 0 {{ return false; }}"));
+    }
+    source.push_str("return true; }; } fn main() { let check = make(); print(check()); } main();");
+    assert_prints(&source, "true");
+}

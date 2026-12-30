@@ -15934,7 +15934,10 @@ impl<'a> FunctionLoweringContext<'a> {
                     .arch_descriptor()
                     .runtime_capabilities
                     .allocation;
-                let closure_size = ((1 + captured.len()) * 8).max(16);
+                // Wide escaping environments append one ownership triple per 64 slots.
+                let wide = captured.len() > 64 && !non_esc && self.counts_owners();
+                let groups = if wide { captured.len().div_ceil(64) } else { 0 };
+                let closure_size = ((1 + captured.len() + 3 * groups) * 8).max(16);
                 let size_reg = self.func.alloc_vreg();
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(size_reg)),
@@ -15973,9 +15976,8 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
 
                 // One bit for each capture that the closure owns.
-                let mut owned = 0i64;
-                let mut strong = 0i64;
-                let mut weak = 0i64;
+                let mut inline = [0i64; 3];
+                let mut masks = vec![[0i64; 3]; groups];
                 // Store captured variables
                 for (i, name) in captured.iter().enumerate() {
                     let val_reg = if let Some(&(slot, _)) = self.local_vars.get(name) {
@@ -16017,23 +16019,20 @@ impl<'a> FunctionLoweringContext<'a> {
                     if !non_esc && self.counts_owners() {
                         let ty = self.var_type(name);
                         let boxed = self.boxed_vars.contains(name);
-                        if i >= 64 {
-                            if boxed
-                                || self.may_be_handle(ty.as_ref())
-                                || matches!(ty, Some(HirType::Shared(_) | HirType::Weak(_)))
-                            {
-                                self.unsupported(
-                                    "owned closure capture beyond the 64-bit environment mask",
-                                );
-                            }
-                        } else if !boxed && matches!(ty, Some(HirType::Shared(_))) {
+                        let mask = if wide {
+                            &mut masks[i / 64]
+                        } else {
+                            &mut inline
+                        };
+                        let bit = 1i64 << (i % 64);
+                        if !boxed && matches!(ty, Some(HirType::Shared(_))) {
                             val_reg = self.call_for_word("adesh_rt_arc_clone", &[val_reg]);
-                            strong |= 1 << i;
+                            mask[1] |= bit;
                         } else if !boxed && matches!(ty, Some(HirType::Weak(_))) {
                             val_reg = self.call_for_word("adesh_rt_weak_clone", &[val_reg]);
-                            weak |= 1 << i;
+                            mask[2] |= bit;
                         } else if self.own_captured(name, val_reg) {
-                            owned |= 1 << i;
+                            mask[0] |= bit;
                         }
                     }
 
@@ -16069,6 +16068,23 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit_call_with_args("aot_register_closure", &[closure_reg]);
                 }
                 if self.counts_owners() && !non_esc {
+                    if wide {
+                        for (j, bits) in masks.into_iter().flatten().enumerate() {
+                            let reg = self.emit_imm_vreg(bits);
+                            self.emit(MachineInstruction::Store {
+                                dst: MachineOperand::Memory {
+                                    base: MachineRegister::Virtual(closure_reg),
+                                    offset: ((1 + captured.len() + j) * 8) as i32,
+                                    index: None,
+                                },
+                                src: MachineOperand::Register(MachineRegister::Virtual(reg)),
+                                size: 8,
+                            });
+                        }
+                        let count = self.emit_imm_vreg(captured.len() as i64);
+                        return self.call_for_word("aot_own_wide_closure", &[closure_reg, count]);
+                    }
+                    let [owned, strong, weak] = inline;
                     let owned = self.emit_imm_vreg(owned);
                     if strong != 0 || weak != 0 {
                         let strong = self.emit_imm_vreg(strong);
