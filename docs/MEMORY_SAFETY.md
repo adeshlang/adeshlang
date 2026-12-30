@@ -8220,12 +8220,25 @@ ordering of normal completion or competing polls of ABI future handles.
   control flow prevent this inference. An escaping native closure records
   strong, weak and ordinary owned captures separately. Above 64 slots,
   the compiler appends one triple of ownership masks per 64 captures.
-  Nested reads and captured scalar mutation alongside a shared owner are
-  supported. The JITs and AOT diagnose a mutable ARC capture when lowering
-  a shared or weak declaration into an ordinary mutable cell. Rebinding such
-  a capture is not portable. The interpreter may retain the original owner.
-  Interpreter lambdas with unanalyzed expressions retain the full
-  environment conservatively.
+  Rebinding a captured strong or weak local to another local of the same
+  ownership kind updates one binding shared by sibling closures. An acquired
+  replacement precedes release of the old word, including self-assignment.
+  Weak replacement never promotes a reference. Introspection borrows the
+  binding. Cross-kind writes are diagnosed. Native lowering requires a
+  statically classified source variable for these stores.
+* Interpreter callbacks hold the binding while an analyzed, exited frame
+  keeps a weak link. Unanalyzed lambdas retain their environment
+  conservatively. Native AOT releases a cell with its last handle. JIT
+  frame drops release local cells. Escaping Cranelift callback snapshots
+  retain the cell. The Adesh JIT may retain an escaped cell until execution
+  ends. Sharing a binding does not synchronize arbitrary payload access.
+* WASM (Env and WASI) and Cranelift AOT can replace closed ARC call graphs
+  with scalar slots and observer comparisons. This requires statically
+  resolved calls, scalar inputs and supported statements. The bounded pass
+  handles nested factories, siblings and conditional assignments. Dynamic
+  callback dispatch, host-provided closures, general loops and exceptions
+  are outside this pass. The standalone scalar WASM target has no ARC ABI.
+  See tests/fixtures/arc_*.adesh and the native and WASM execution tests.
 * An ABI future has at most one active poller. Cancellation publishes a
   terminal state once. If a poll is in progress it keeps the frame until it
   returns. A pending poll then performs cancellation cleanup. A premature
