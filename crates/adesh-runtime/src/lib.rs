@@ -4961,6 +4961,12 @@ pub extern "C" fn adesh_rt_arc_strong_count(handle: u64) -> i64 {
     })
 }
 
+/// Entries are contiguous until the first wrap, then split at capacity.
+/// Ignore stale storage outside the logical ring, including after a pop.
+fn live_ring_slots(len: usize, head: usize, count: usize) -> impl Iterator<Item = usize> {
+    (head..len).chain(0..head.min(len)).take(count)
+}
+
 fn runtime_value_nested_arc_handles(value: &RuntimeValue, out: &mut Vec<u64>) {
     match value {
         RuntimeValue::Object(map) | RuntimeValue::BTreeMap(map) => {
@@ -4976,6 +4982,26 @@ fn runtime_value_nested_arc_handles(value: &RuntimeValue, out: &mut Vec<u64>) {
         RuntimeValue::VecDeque(items) => {
             for v in items {
                 runtime_value_nested_arc_handles(v, out);
+            }
+        }
+        RuntimeValue::RingBuffer {
+            buffer,
+            head,
+            count,
+            ..
+        } => {
+            for i in live_ring_slots(buffer.len(), *head, *count) {
+                runtime_value_nested_arc_handles(&buffer[i], out);
+            }
+        }
+        RuntimeValue::BinaryHeap(heap) => {
+            for entry in heap {
+                runtime_value_nested_arc_handles(&entry.0, out);
+            }
+        }
+        RuntimeValue::PriorityQueue(queue) => {
+            for entry in queue {
+                runtime_value_nested_arc_handles(&entry.item, out);
             }
         }
         RuntimeValue::Ref(inner) => runtime_value_nested_arc_handles(inner, out),
@@ -5088,6 +5114,31 @@ pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
                     for v in items.iter_mut() {
                         scrub(v, cyclic_edges, broken);
                     }
+                }
+                RuntimeValue::RingBuffer {
+                    buffer,
+                    head,
+                    count,
+                    ..
+                } => {
+                    for i in live_ring_slots(buffer.len(), *head, *count) {
+                        scrub(&mut buffer[i], cyclic_edges, broken);
+                    }
+                }
+                RuntimeValue::BinaryHeap(heap) => {
+                    // Nulling an edge can change ordering. Rebuild in linear time.
+                    let mut entries = std::mem::take(heap).into_vec();
+                    for entry in &mut entries {
+                        scrub(&mut entry.0, cyclic_edges, broken);
+                    }
+                    *heap = entries.into();
+                }
+                RuntimeValue::PriorityQueue(queue) => {
+                    let mut entries = std::mem::take(queue).into_vec();
+                    for entry in &mut entries {
+                        scrub(&mut entry.item, cyclic_edges, broken);
+                    }
+                    *queue = entries.into();
                 }
                 RuntimeValue::Ref(inner) => scrub(inner, cyclic_edges, broken),
                 _ => {}
@@ -6896,11 +6947,11 @@ fn ring_buffer_method(
             }
             RuntimeValue::Null
         }
-        "pop" => match buffer.get(*head) {
+        "pop" => match buffer.get_mut(*head) {
             Some(item) if *count > 0 && cap > 0 => {
                 *head = (*head + 1) % cap;
                 *count -= 1;
-                item.clone()
+                core::mem::replace(item, RuntimeValue::Null)
             }
             _ => RuntimeValue::Null,
         },
@@ -7821,6 +7872,62 @@ mod audit_tests {
                 end <= base,
                 "audit_arc_weak_protocol leaked handles: base={base} end={end}"
             );
+        });
+    }
+
+    #[test]
+    fn ring_buffer_pop_moves_the_value_out_of_the_slot() {
+        let mut buffer = vec![RuntimeValue::Int(42)];
+        let (mut head, mut tail, mut count) = (0, 1, 1);
+        let mut dropped = Vec::new();
+        let value = ring_buffer_method(
+            (&mut buffer, &mut head, &mut tail, &mut count, 2),
+            "pop",
+            &[],
+            &mut dropped,
+        );
+        assert_eq!(value, RuntimeValue::Int(42));
+        assert_eq!(buffer[0], RuntimeValue::Null);
+        assert_eq!(count, 0);
+        assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn cycle_break_visits_queues_heaps_and_live_ring_slots() {
+        locked(|| {
+            let seed = int_handle(1);
+            let owner = adesh_rt_arc_new(seed);
+            aot_free_handle(seed);
+            let edge = RuntimeValue::U64(owner);
+            let payload = aot_store_value(RuntimeValue::Array(
+                vec![
+                    RuntimeValue::RingBuffer {
+                        buffer: vec![edge.clone(), edge.clone(), edge.clone()],
+                        head: 2,
+                        tail: 1,
+                        count: 2,
+                        cap: 3,
+                    },
+                    RuntimeValue::BinaryHeap([OrderedValue(edge.clone())].into()),
+                    RuntimeValue::PriorityQueue(
+                        [PriorityItem {
+                            item: edge,
+                            priority: 1,
+                        }]
+                        .into(),
+                    ),
+                ]
+                .into(),
+            ));
+            adesh_rt_arc_set(owner, payload);
+            aot_free_handle(payload);
+            let found = adesh_rt_arc_detect_cycle(owner);
+            let cleared = adesh_rt_arc_break_cycle(owner);
+            let remaining = adesh_rt_arc_detect_cycle(owner);
+            adesh_rt_arc_drop(owner);
+            assert_eq!(found, 1);
+            assert_eq!(cleared, 4);
+            assert_eq!(remaining, 0);
         });
     }
 
