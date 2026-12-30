@@ -206,3 +206,10 @@ fn a_non_wasi_wasm_build_keeps_the_env_abi() {
         "a non-WASI wasm target keeps the `env.*` ABI, got: {modules:?}"
     );
 }
+
+#[test]
+fn wasi_mutable_arc_bindings() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_rebinding.adesh"));
+    assert_eq!(run(&module), b"false true\nfalse true\ntrue\ntrue 0 2\n");
+}

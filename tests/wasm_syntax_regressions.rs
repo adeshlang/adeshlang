@@ -116,3 +116,11 @@ fn print_style_and_empty_print_have_no_return_value_output() {
         "\u{1b}[1mdone\u{1b}[0m\n\n"
     );
 }
+
+#[test]
+fn mutable_arc_bindings_in_escaping_and_sibling_closures() {
+    assert_eq!(
+        run(include_str!("fixtures/arc_rebinding.adesh")),
+        "false true\nfalse true\ntrue\ntrue 0 2\n"
+    );
+}
