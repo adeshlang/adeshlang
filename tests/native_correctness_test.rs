@@ -7574,3 +7574,24 @@ fn mutable_arc_binding_counts_agree() {
         "false true\nfalse true\ntrue\ntrue 0 2",
     );
 }
+
+#[test]
+fn mutable_capture_drops_at_frame_exit() {
+    assert_prints(include_str!("fixtures/arc_frame_exit.adesh"), "false");
+}
+
+#[test]
+fn mutable_capture_change_survives_throw() {
+    assert_prints(
+        r#"
+fn main() {
+    share x = 1;
+    share y = 2;
+    weak w = x;
+    let change = fn() { x = y; throw "caught"; };
+    try { change(); } catch (e) { print(e, w.is_alive(), x.strong_count() > 0); }
+}
+main();"#,
+        "caught false true",
+    );
+}

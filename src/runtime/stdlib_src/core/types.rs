@@ -117,18 +117,7 @@ fn builtin_type(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, St
         Value::F32(_) => "f32",
         Value::F64(_) => "f64",
         Value::Error(le) => le.kind.label(),
-        Value::ArcBinding(cell) => {
-            if matches!(
-                &*cell
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-                Value::Weak(_)
-            ) {
-                "weak"
-            } else {
-                "share"
-            }
-        }
+        Value::ArcBinding(cell) => cell.kind(),
         Value::Share(_) => "share",
         Value::Weak(_) => "weak",
         Value::LazyRange(..) => "range",

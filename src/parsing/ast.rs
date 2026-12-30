@@ -1029,6 +1029,39 @@ pub struct WeakDecl {
     pub type_ann: Option<String>,
 }
 
+/// During a call the lexical frame and closure snapshots own the binding.
+/// After return the retained frame only locates it for surviving closures.
+#[derive(Clone)]
+pub enum ArcBinding {
+    Owner(Arc<std::sync::Mutex<Value>>),
+    Frame(std::sync::Weak<std::sync::Mutex<Value>>),
+}
+
+impl ArcBinding {
+    pub(crate) fn owner(&self) -> Option<Arc<std::sync::Mutex<Value>>> {
+        match self {
+            Self::Owner(cell) => Some(cell.clone()),
+            Self::Frame(cell) => cell.upgrade(),
+        }
+    }
+
+    pub(crate) fn kind(&self) -> &'static str {
+        let Some(cell) = self.owner() else {
+            return "null";
+        };
+        if matches!(
+            &*cell
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Value::Weak(_)
+        ) {
+            "weak"
+        } else {
+            "share"
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum Value {
     Number(f64),       // f64 is used for all numeric types
@@ -1085,7 +1118,7 @@ pub enum Value {
     Share(StrongRef),
     /// Internal lexical binding shared by a frame and closure snapshots.
     /// Only Share and Weak values may be stored in this cell.
-    ArcBinding(std::sync::Arc<std::sync::Mutex<Value>>),
+    ArcBinding(ArcBinding),
     /// Weak reference counting pointer
     Weak(WeakRef),
     /// Lazy range iterator (start, end, step) — avoids allocating a full Vec
@@ -1108,10 +1141,11 @@ impl fmt::Debug for Value {
 impl Value {
     pub(crate) fn read_binding(&self) -> Self {
         match self {
-            Self::ArcBinding(cell) => cell
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
+            Self::ArcBinding(binding) => binding.owner().map_or(Self::Null, |cell| {
+                cell.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            }),
             _ => self.clone(),
         }
     }

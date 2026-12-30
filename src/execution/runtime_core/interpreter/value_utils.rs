@@ -242,18 +242,7 @@ pub(in crate::execution::runtime_core) fn value_type_name(value: &Value) -> &'st
         Value::I128(_) => "i128",
         Value::F32(_) => "f32",
         Value::F64(_) => "f64",
-        Value::ArcBinding(cell) => {
-            if matches!(
-                &*cell
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-                Value::Weak(_)
-            ) {
-                "weak"
-            } else {
-                "share"
-            }
-        }
+        Value::ArcBinding(cell) => cell.kind(),
         Value::Share(_) => "share",
         Value::Weak(_) => "weak",
         Value::LazyRange(..) => "range",

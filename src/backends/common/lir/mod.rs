@@ -241,6 +241,15 @@ impl LirBlock {
 }
 
 /// LIR Function
+/// The ownership operation for one word of an escaping closure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ArcCapture {
+    Strong,
+    Weak,
+    Cell,
+}
+
 #[derive(Debug, Clone)]
 pub struct LirFunction {
     pub name: String,
@@ -251,8 +260,8 @@ pub struct LirFunction {
     next_value_id: ValueId,
     next_block_id: BlockId,
     pub var_map: FastMap<String, ValueId>,
-    /// ConstFunc result to ARC capture positions and whether each is weak.
-    pub arc_captures: FastMap<ValueId, Vec<(usize, bool)>>,
+    /// ConstFunc result to ARC capture positions and ownership kinds.
+    pub arc_captures: FastMap<ValueId, Vec<(usize, ArcCapture)>>,
     pub is_async: bool,
     pub is_exported: bool,
     pub is_string_return: bool,

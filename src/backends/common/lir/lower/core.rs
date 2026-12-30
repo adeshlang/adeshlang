@@ -1017,18 +1017,21 @@ impl LowerCtx {
         captures: &[String],
     ) {
         for (index, name) in captures.iter().enumerate() {
-            if self.boxed_vars.contains(name) {
+            use super::super::ArcCapture;
+            let Some(weak) = self.arc_kind(name) else {
                 continue;
-            }
-            let weak = match self.drop_kinds.get(name) {
-                Some(DropLoweringKind::Shared) => false,
-                Some(DropLoweringKind::Weak) => true,
-                _ => continue,
+            };
+            let kind = if self.boxed_vars.contains(name) {
+                ArcCapture::Cell
+            } else if weak {
+                ArcCapture::Weak
+            } else {
+                ArcCapture::Strong
             };
             func.arc_captures
                 .entry(result)
                 .or_default()
-                .push((index, weak));
+                .push((index, kind));
         }
     }
 }

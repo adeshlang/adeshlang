@@ -6153,23 +6153,29 @@ struct JitCaptures {
     owners: Vec<std::sync::Arc<CapturedArc>>,
 }
 
+use crate::backends::common::lir::ArcCapture;
+
 struct CapturedArc {
     handle: u64,
-    weak: bool,
+    kind: ArcCapture,
 }
 
 impl Drop for CapturedArc {
     fn drop(&mut self) {
         use crate::execution::arc_bridge;
-        if self.weak {
-            arc_bridge::adesh_rt_weak_drop(self.handle);
-        } else {
-            arc_bridge::adesh_rt_arc_drop(self.handle);
+        match self.kind {
+            ArcCapture::Cell => adesh_runtime::aot_release_handle(self.handle),
+            ArcCapture::Weak => {
+                arc_bridge::adesh_rt_weak_drop(self.handle);
+            }
+            ArcCapture::Strong => {
+                arc_bridge::adesh_rt_arc_drop(self.handle);
+            }
         }
     }
 }
 
-extern "C" fn jit_own_capture(closure: u64, index: u64, weak: u64) -> u64 {
+extern "C" fn jit_own_capture(closure: u64, index: u64, kind: u64) -> u64 {
     use crate::execution::arc_bridge;
     JIT_CLOSURES.with(|closures| {
         let mut closures = closures.borrow_mut();
@@ -6179,30 +6185,71 @@ extern "C" fn jit_own_capture(closure: u64, index: u64, weak: u64) -> u64 {
         let Some(&handle) = captures.words.get(index as usize) else {
             return 0;
         };
-        if !arc_bridge::is_arc_handle(handle) {
-            return 0;
-        }
-        let weak = weak != 0;
-        let owned = if weak {
-            arc_bridge::adesh_rt_weak_clone(handle)
+        let kind = if kind == ArcCapture::Cell as u64 {
+            adesh_runtime::aot_retain_handle(handle);
+            ArcCapture::Cell
         } else {
-            arc_bridge::adesh_rt_arc_clone(handle)
+            if !arc_bridge::is_arc_handle(handle) {
+                return 0;
+            }
+            let weak = kind == ArcCapture::Weak as u64;
+            let owned = if weak {
+                arc_bridge::adesh_rt_weak_clone(handle)
+            } else {
+                arc_bridge::adesh_rt_arc_clone(handle)
+            };
+            if owned == 0 {
+                set_bridge_error("invalid ARC closure capture".to_owned());
+                return 0;
+            }
+            if weak {
+                ArcCapture::Weak
+            } else {
+                ArcCapture::Strong
+            }
         };
-        if owned == 0 {
-            set_bridge_error("invalid ARC closure capture".to_owned());
-            return 0;
-        }
         captures
             .owners
-            .push(std::sync::Arc::new(CapturedArc { handle, weak }));
+            .push(std::sync::Arc::new(CapturedArc { handle, kind }));
         handle
     })
 }
 
 thread_local! {
-    // JIT frames borrow the cell for the current execution. Nested invocations
-    // release only the suffix they created, outside the RefCell borrow.
-    static ARC_CELLS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    // A separate set for each nested run. Local drops remove their entry.
+    // Adesh JIT closures that escape keep their cell until the run ends.
+    static ARC_CELLS: RefCell<Vec<FastMap<u64,bool>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) extern "C" fn jit_arc_cell_drop(handle: u64) -> u64 {
+    let release = ARC_CELLS.with(|runs| {
+        let mut runs = runs.borrow_mut();
+        let Some(run) = runs.last_mut() else {
+            return false;
+        };
+        if run.get(&handle) != Some(&false) {
+            return false;
+        }
+        run.remove(&handle);
+        true
+    });
+    if release {
+        adesh_runtime::aot_release_handle(handle);
+    }
+    0
+}
+
+pub(super) extern "C" fn jit_arc_cell_keep(handle: u64) -> u64 {
+    ARC_CELLS.with(|runs| {
+        if let Some(kept) = runs
+            .borrow_mut()
+            .last_mut()
+            .and_then(|run| run.get_mut(&handle))
+        {
+            *kept = true;
+        }
+    });
+    handle
 }
 
 pub(super) extern "C" fn jit_arc_cell_new(word: u64, weak: u64) -> u64 {
@@ -6216,7 +6263,11 @@ pub(super) extern "C" fn jit_arc_cell_new(word: u64, weak: u64) -> u64 {
     let handle = adesh_runtime::aot_store_value(adesh_runtime::RuntimeValue::ArcCell(
         std::sync::Arc::new(cell),
     ));
-    ARC_CELLS.with(|cells| cells.borrow_mut().push(handle));
+    ARC_CELLS.with(|runs| {
+        if let Some(run) = runs.borrow_mut().last_mut() {
+            run.insert(handle, false);
+        }
+    });
     handle
 }
 
@@ -6224,14 +6275,12 @@ static CLOSURE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Track the current execution's closure records, including nested runs.
 /// Retained callback snapshots keep their own references.
-pub(super) struct CaptureScope(u64, usize);
+pub(super) struct CaptureScope(u64);
 
 impl CaptureScope {
     pub(super) fn enter() -> Self {
-        Self(
-            CLOSURE_COUNTER.load(Ordering::Relaxed),
-            ARC_CELLS.with(|cells| cells.borrow().len()),
-        )
+        ARC_CELLS.with(|runs| runs.borrow_mut().push(FastMap::default()));
+        Self(CLOSURE_COUNTER.load(Ordering::Relaxed))
     }
 }
 
@@ -6246,8 +6295,8 @@ impl Drop for CaptureScope {
                 .collect::<Vec<_>>();
             drop(removed);
         });
-        let cells = ARC_CELLS.with(|cells| cells.borrow_mut().split_off(self.1));
-        for handle in cells.into_iter().rev() {
+        let cells = ARC_CELLS.with(|runs| runs.borrow_mut().pop().unwrap_or_default());
+        for handle in cells.into_keys() {
             adesh_runtime::aot_release_handle(handle);
         }
     }
@@ -6589,6 +6638,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_clock", jit_clock as *const u8),
         ("jit_date_now", jit_date_now as *const u8),
         ("jit_lookup_func", jit_lookup_func as *const u8),
+        ("jit_arc_cell_drop", jit_arc_cell_drop as *const u8),
         ("aot_arc_cell_new", jit_arc_cell_new as *const u8),
         (
             "aot_arc_cell_load",

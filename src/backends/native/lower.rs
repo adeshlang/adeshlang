@@ -12244,8 +12244,9 @@ impl<'a> FunctionLoweringContext<'a> {
                         if self.uses_jit_values()
                             && matches!(inferred_ty, Some(HirType::Shared(_) | HirType::Weak(_)))
                         {
-                            // The JIT execution guard owns these cells.
-                            self.kept_slots.insert(off);
+                            self.owned_slots.insert(off);
+                            self.mixed_slots
+                                .insert(off, ("jit_arc_cell_drop", "jit_arc_cell_keep"));
                         }
                         if self.counts_owners() {
                             self.owned_slots.insert(off);
@@ -12277,6 +12278,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                 }
                 self.declare_local(name, off, inferred_ty);
+                if self.uses_jit_values() && self.is_arc_cell(name) {
+                    self.kept_slots.remove(&off);
+                }
             }
             HirStmt::LetTuple { names, init, .. } => {
                 if let Some(expr) = init {
@@ -16070,6 +16074,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     // A closure that stays in this scope borrows; one that can
                     // leave it owns what it captured.
                     let mut val_reg = val_reg;
+                    if !non_esc && self.uses_jit_values() && self.is_arc_cell(name) {
+                        self.emit_call_with_args("jit_arc_cell_keep", &[val_reg]);
+                    }
                     if !non_esc && self.counts_owners() {
                         let ty = self.var_type(name);
                         let boxed = self.boxed_vars.contains(name);

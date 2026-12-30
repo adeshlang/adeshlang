@@ -355,6 +355,9 @@ pub fn capture_env_values(envs: &[Env], env: usize) -> HashMap<String, Value> {
 #[inline]
 fn clone_value_for_capture(v: &Value) -> Value {
     match v {
+        Value::ArcBinding(binding) => binding.owner().map_or(Value::Null, |cell| {
+            Value::ArcBinding(crate::parsing::ast::ArcBinding::Owner(cell))
+        }),
         Value::UserFunction(u) => Value::UserFunction(UserFn {
             name: u.name.clone(),
             type_params: u.type_params.clone(),

@@ -224,10 +224,6 @@ fn emit_drop_for_var_path(func: &mut LirFunction, ctx: &mut LowerCtx, var_path: 
     if func.get_var(lookup_name).is_none() {
         return;
     }
-    // The JIT execution guard releases ARC cells after all nested calls.
-    if ctx.boxed_vars.contains(lookup_name) && ctx.arc_kind(lookup_name).is_some() {
-        return;
-    }
     // Load through `LoadVar` rather than reusing the raw `ValueId` from
     // `func.get_var`: the defining block (e.g. inside `try` or `if`) may
     // not dominate the drop site (e.g. `after_try` or `merge`), which
@@ -257,6 +253,14 @@ fn emit_drop_for_var_path(func: &mut LirFunction, ctx: &mut LowerCtx, var_path: 
         base_val
     };
 
+    if ctx.boxed_vars.contains(lookup_name) && ctx.arc_kind(lookup_name).is_some() {
+        let tmp = func.alloc_value();
+        func.push_to_block(
+            ctx.current_block,
+            LirInst::CallBuiltin(tmp, "jit_arc_cell_drop".into(), vec![base_val]),
+        );
+        return;
+    }
     let kind = ctx
         .drop_kinds
         .get(lookup_name)
@@ -325,8 +329,8 @@ pub(super) fn emit_live_drops_until_depth(
         let names = ctx.drop_scopes[scope_idx].clone();
         for name in names.into_iter().rev() {
             if func.get_var(&name).is_some() {
-                // The JIT execution guard releases ARC cells after all nested calls.
                 if ctx.boxed_vars.contains(&name) && ctx.arc_kind(&name).is_some() {
+                    emit_drop_for_var_path(func, ctx, &name);
                     continue;
                 }
                 let kind = ctx

@@ -1,0 +1,13 @@
+fn observe() {
+    share x = 1;
+    share y = 2;
+    weak w = y;
+    let change = fn() { x = y; };
+    change();
+    return w;
+}
+fn main() {
+    let w = observe();
+    print(w.is_alive());
+}
+main();

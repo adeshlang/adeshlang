@@ -2211,14 +2211,17 @@ impl NativeJitCompiler {
                             value_types.insert(*dst, AotValueType::Bool);
                         }
                     }
-                    "aot_arc_cell_new" | "aot_arc_cell_store" | "aot_arc_cell_load" => {
+                    "jit_arc_cell_drop" | "aot_arc_cell_new" | "aot_arc_cell_store"
+                    | "aot_arc_cell_load" => {
                         let arg = |index: usize| {
                             args.get(index)
                                 .and_then(|id| value_map.get(id))
                                 .copied()
                                 .ok_or_else(|| format!("missing {builtin_name} operand {index}"))
                         };
-                        let result = if builtin_name == "aot_arc_cell_load" {
+                        let result = if builtin_name == "aot_arc_cell_load"
+                            || builtin_name == "jit_arc_cell_drop"
+                        {
                             Self::call_runtime_fn_1(builder, module, builtin_name, arg(0)?)?
                         } else {
                             Self::call_runtime_fn_2(
@@ -5543,16 +5546,16 @@ impl NativeJitCompiler {
                         cap_count,
                     )?;
                     if let Some(owners) = func.arc_captures.get(dst) {
-                        for &(index, weak) in owners {
+                        for &(index, kind) in owners {
                             let index = builder.ins().iconst(types::I64, index as i64);
-                            let weak = builder.ins().iconst(types::I64, i64::from(weak));
+                            let kind = builder.ins().iconst(types::I64, kind as i64);
                             Self::call_runtime_fn_3(
                                 builder,
                                 module,
                                 "jit_own_capture",
                                 closure_handle,
                                 index,
-                                weak,
+                                kind,
                             )?;
                         }
                     }
