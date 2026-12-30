@@ -1179,3 +1179,71 @@ fn abi_panicking_cancel_does_not_bypass_drop() {
     assert_eq!(n.load(Ordering::SeqCst), 1);
     drop_future_handle(h);
 }
+
+#[test]
+fn abi_migrating_frames_cancel_and_drop_once_per_frame() {
+    #[derive(Default)]
+    struct Counts {
+        polls: AtomicUsize,
+        cancellations: AtomicUsize,
+        drops: AtomicUsize,
+    }
+    struct Frame(Arc<Counts>);
+    impl DynAbiFuture for Frame {
+        fn poll_abi(&mut self, _: i64, _: &std::task::Waker) -> AbiPoll {
+            self.0.polls.fetch_add(1, Ordering::SeqCst);
+            AbiPoll::Pending
+        }
+        fn cancel(&mut self) {
+            self.0.cancellations.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    impl Drop for Frame {
+        fn drop(&mut self) {
+            self.0.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let frames: Vec<_> = (0..1024)
+        .map(|_| {
+            let counts = Arc::new(Counts::default());
+            let h = register_abi_future(Box::new(Frame(counts.clone())));
+            assert_eq!(poll_future_handle(h, 0), POLL_PENDING);
+            (h, counts)
+        })
+        .collect();
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                for &(h, _) in &frames {
+                    assert_eq!(poll_future_handle(h, 0), POLL_PENDING);
+                }
+            })
+            .join()
+            .unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|race| {
+            for _ in 0..3 {
+                race.spawn(|| {
+                    start.wait();
+                    for &(h, _) in &frames {
+                        cancel_future_handle(h);
+                    }
+                });
+            }
+            start.wait();
+            for &(h, _) in &frames {
+                assert!(matches!(
+                    poll_future_handle(h, 0),
+                    POLL_PENDING | POLL_CANCELLED
+                ));
+            }
+        });
+    });
+    for (h, counts) in frames {
+        assert_eq!(poll_future_handle(h, 0), POLL_CANCELLED);
+        drop_future_handle(h);
+        assert!((2..=3).contains(&counts.polls.load(Ordering::SeqCst)));
+        assert_eq!(counts.cancellations.load(Ordering::SeqCst), 1);
+        assert_eq!(counts.drops.load(Ordering::SeqCst), 1);
+    }
+}
