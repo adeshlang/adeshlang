@@ -4111,6 +4111,16 @@ pub(crate) fn bigint_word(number: &num_bigint::BigInt, kind: u64) -> Result<u64,
     }
 }
 
+/// Untyped JIT field loads interpret raw integers as signed words.
+/// Keep the upper half of u64 boxed so it cannot alias a negative word.
+pub(crate) fn unsigned_field(value: u64) -> RuntimeValue {
+    if value > i64::MAX as u64 {
+        RuntimeValue::BigInt(value.into())
+    } else {
+        RuntimeValue::U64(value)
+    }
+}
+
 /// What [`adesh_runtime::words::narrow_field_value`] is to executables, for the
 /// values of the JITs.
 pub(crate) fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Option<u64>, String> {
@@ -4171,7 +4181,7 @@ pub extern "C" fn aot_store_narrow_field(object: u64, table: u64, word: u64, kin
     };
     match checked {
         Ok(Some(integer)) if number == Some(kinds::U64) => {
-            aot_set_field_str(object, name, aot_store_value(RuntimeValue::U64(integer)))
+            aot_set_field_str(object, name, aot_store_value(unsigned_field(integer)))
         }
         Ok(Some(integer)) => aot_set_field_i64(object, name, integer as i64),
         Ok(None) if kind <= kinds::OWNED => aot_set_field_str(object, name, word),
