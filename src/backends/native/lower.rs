@@ -7634,6 +7634,28 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// Save a parameter that the caller supplied above the incoming frame.
+    /// On ARM64 and RV64 the word move encoder handles memory-to-memory
+    /// copies using its reserved scratch register, while Load requires a register.
+    fn save_stack_argument(&mut self, slot: i32, offset: i32, size: u8) {
+        let dst = MachineOperand::StackSlot(slot);
+        let src = MachineOperand::Memory {
+            base: MachineRegister::Physical(self.frame_pointer_reg()),
+            offset,
+            index: None,
+        };
+        if size == 8
+            && matches!(
+                self.target.architecture,
+                Architecture::AArch64 | Architecture::RiscV64
+            )
+        {
+            self.emit(MachineInstruction::Move { dst, src });
+        } else {
+            self.emit(MachineInstruction::Load { dst, src, size });
+        }
+    }
+
     /// Register representing the frame pointer base for local stack slots.
     fn frame_pointer_reg(&self) -> PhysicalRegister {
         match self.target.architecture {
@@ -8907,7 +8929,7 @@ impl<'a> FunctionLoweringContext<'a> {
             self.emit_call_with_args("aot_to_float", &[handle]);
             self.emit(MachineInstruction::Move {
                 dst: MachineOperand::Register(MachineRegister::Virtual(out)),
-                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister::xmm(0))),
+                src: MachineOperand::Register(MachineRegister::Physical(self.fp_return_reg())),
             });
             if single {
                 let narrowed = self.func.alloc_fp_vreg();
@@ -9123,7 +9145,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let res = self.func.alloc_fp_vreg();
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::Register(MachineRegister::Virtual(res)),
-            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister::xmm(0))),
+            src: MachineOperand::Register(MachineRegister::Physical(self.fp_return_reg())),
         });
         res
     }
@@ -11036,27 +11058,14 @@ impl<'a> FunctionLoweringContext<'a> {
 
     fn remap_operand(&self, op: &mut MachineOperand) {
         let ret_phys = self.return_reg();
-        let fp_ret_phys = self.fp_return_reg();
+        // Physical 16 is XMM0 on x86, but a6 on RV64. Floating-point
+        // returns use fp_return_reg() directly at their production sites.
         match op {
-            MachineOperand::Register(MachineRegister::Physical(p)) => {
-                if *p == PhysicalRegister(0) && ret_phys != PhysicalRegister(0) {
-                    *p = ret_phys;
-                } else if *p == PhysicalRegister::xmm(0) && fp_ret_phys != PhysicalRegister::xmm(0)
-                {
-                    *p = fp_ret_phys;
-                }
-            }
-            MachineOperand::Memory { base, .. } => {
-                if let MachineRegister::Physical(p) = base {
-                    if *p == PhysicalRegister(0) && ret_phys != PhysicalRegister(0) {
-                        *p = ret_phys;
-                    } else if *p == PhysicalRegister::xmm(0)
-                        && fp_ret_phys != PhysicalRegister::xmm(0)
-                    {
-                        *p = fp_ret_phys;
-                    }
-                }
-            }
+            MachineOperand::Register(MachineRegister::Physical(p))
+            | MachineOperand::Memory {
+                base: MachineRegister::Physical(p),
+                ..
+            } if *p == PhysicalRegister(0) => *p = ret_phys,
             _ => {}
         }
     }
@@ -12908,7 +12917,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         None
                     };
                     let ret_phys = if is_fp && boxed_float.is_none() {
-                        PhysicalRegister::xmm(0)
+                        self.fp_return_reg()
                     } else {
                         // The integer return register is ABI-specific: RAX/X0 on
                         // x86-64/AArch64 but a0 (x10) on RISC-V, where physical 0
@@ -15922,17 +15931,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             ArgumentLocation::Stack(stack_arg)
                             | ArgumentLocation::IndirectStack(stack_arg) => {
                                 let word_bytes = lambda_ctx.scalar_slot_size() as u8;
-                                lambda_ctx.emit(MachineInstruction::Load {
-                                    dst: MachineOperand::StackSlot(off),
-                                    src: MachineOperand::Memory {
-                                        base: MachineRegister::Physical(
-                                            lambda_ctx.frame_pointer_reg(),
-                                        ),
-                                        offset: stack_arg.offset,
-                                        index: None,
-                                    },
-                                    size: word_bytes,
-                                });
+                                lambda_ctx.save_stack_argument(off, stack_arg.offset, word_bytes);
                             }
                             ArgumentLocation::Pair(r1, _) => {
                                 lambda_ctx.emit(MachineInstruction::Move {
@@ -18291,7 +18290,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(fp_reg)),
                             src: MachineOperand::Register(MachineRegister::Physical(
-                                PhysicalRegister::xmm(0),
+                                self.fp_return_reg(),
                             )),
                         });
                         return fp_reg;
@@ -18402,7 +18401,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(fp_reg)),
                             src: MachineOperand::Register(MachineRegister::Physical(
-                                PhysicalRegister::xmm(0),
+                                self.fp_return_reg(),
                             )),
                         });
                         return fp_reg;
@@ -21358,15 +21357,7 @@ fn lower_async_hir_function(
                         }
                         ArgumentLocation::Stack(stack_arg)
                         | ArgumentLocation::IndirectStack(stack_arg) => {
-                            ctx.emit(MachineInstruction::Load {
-                                dst: MachineOperand::StackSlot(stack_off),
-                                src: MachineOperand::Memory {
-                                    base: MachineRegister::Physical(ctx.frame_pointer_reg()),
-                                    offset: stack_arg.offset,
-                                    index: None,
-                                },
-                                size: 8,
-                            });
+                            ctx.save_stack_argument(stack_off, stack_arg.offset, 8);
                         }
                         _ => {}
                     }
@@ -21652,15 +21643,7 @@ fn lower_hir_function_inner(
                     });
                 }
                 ArgumentLocation::Stack(stack_arg) | ArgumentLocation::IndirectStack(stack_arg) => {
-                    ctx.emit(MachineInstruction::Load {
-                        dst: MachineOperand::StackSlot(off),
-                        src: MachineOperand::Memory {
-                            base: MachineRegister::Physical(ctx.frame_pointer_reg()),
-                            offset: stack_arg.offset,
-                            index: None,
-                        },
-                        size: ptr_sz as u8,
-                    });
+                    ctx.save_stack_argument(off, stack_arg.offset, ptr_sz as u8);
                 }
                 _ => {}
             }
@@ -21686,15 +21669,7 @@ fn lower_hir_function_inner(
                     });
                 }
                 ArgumentLocation::Stack(stack_arg) | ArgumentLocation::IndirectStack(stack_arg) => {
-                    ctx.emit(MachineInstruction::Load {
-                        dst: MachineOperand::StackSlot(off),
-                        src: MachineOperand::Memory {
-                            base: MachineRegister::Physical(ctx.frame_pointer_reg()),
-                            offset: stack_arg.offset,
-                            index: None,
-                        },
-                        size: slot_size as u8,
-                    });
+                    ctx.save_stack_argument(off, stack_arg.offset, slot_size as u8);
                 }
                 ArgumentLocation::Pair(r1, r2) => {
                     let pair_step = if target.architecture == Architecture::Dsp56000 {
@@ -24333,6 +24308,18 @@ mod tests {
     use super::*;
     use crate::parsing::{hir_lower::ast_to_hir, lexer::Lexer, parser::Parser};
     use adesh_object::{Architecture, TargetDescriptor};
+
+    #[test]
+    fn riscv_seventh_integer_argument_is_not_a_float_result() {
+        let target = TargetDescriptor::from_triple("riscv64gc-unknown-linux-gnu").unwrap();
+        let mut func = MachineFunction::new("args");
+        let mut module = NativeModule::new("test_mod");
+        let ctx = FunctionLoweringContext::new(&mut func, &mut module, &target);
+        let mut arg = MachineOperand::phys(16);
+        ctx.remap_operand(&mut arg);
+        assert_eq!(arg, MachineOperand::phys(16));
+        assert_eq!(ctx.fp_return_reg(), PhysicalRegister(42));
+    }
 
     #[test]
     fn test_aarch64_lowering_uses_x29_frame_pointer() {

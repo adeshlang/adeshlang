@@ -6847,6 +6847,23 @@ fn main() {
 }
 main();
 "#;
+    compile_for_aarch64_and_riscv(source);
+}
+
+#[test]
+fn stack_arguments_compile_for_aarch64_and_riscv() {
+    let source = r#"fn sum10(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64,h:i64,i:i64,j:i64) -> i64 {
+    return a+b+c+d+e+f+g+h+i+j;
+}
+fn main() {
+    print(sum10(1,2,3,4,5,6,7,8,9,10));
+}
+main();
+"#;
+    compile_for_aarch64_and_riscv(source);
+}
+
+fn compile_for_aarch64_and_riscv(source: &str) {
     let dir = tempfile::tempdir().expect("tempdir");
     let program = dir.path().join("program.adesh");
     std::fs::write(&program, source).unwrap();

@@ -71,6 +71,11 @@ pub trait CallingConvention: Send + Sync {
         self.classify_incoming_args(&classes)
     }
 
+    /// Bytes between the frame pointer and the caller's stack pointer.
+    fn incoming_frame_offset(&self) -> i32 {
+        16
+    }
+
     /// Classify incoming arguments into register or stack locations on function entry.
     fn classify_incoming_args(&self, param_classes: &[RegisterClass]) -> Vec<ArgumentLocation> {
         let param_regs = self.arg_registers();
@@ -82,7 +87,8 @@ pub trait CallingConvention: Send + Sync {
                 if i < param_regs.len() {
                     ArgumentLocation::Register(param_regs[i])
                 } else {
-                    let offset = 16 + shadow + (i - param_regs.len()) as i32 * 8;
+                    let offset =
+                        self.incoming_frame_offset() + shadow + (i - param_regs.len()) as i32 * 8;
                     ArgumentLocation::Stack(StackArgument {
                         offset,
                         size: 8,
@@ -941,6 +947,10 @@ const RISCV_FP_RETS: [PhysicalRegister; 2] = [
 ];
 
 impl CallingConvention for RiscVCallingConvention {
+    fn incoming_frame_offset(&self) -> i32 {
+        // The prologue sets s0 to the entry SP. Saved ra and s0 are below it.
+        0
+    }
     fn name(&self) -> &'static str {
         "RISC-V ABI"
     }
@@ -1420,6 +1430,23 @@ impl CallingConvention for Dsp56000CallingConvention {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_arguments_start_at_the_caller_stack_pointer() {
+        let cases: [(&dyn CallingConvention, i32); 2] = [
+            (&Aapcs64CallingConvention, 16),
+            (&RiscVCallingConvention, 0),
+        ];
+        for (conv, base) in cases {
+            let locations = conv.classify_incoming_args(&[RegisterClass::Gpr; 10]);
+            for (i, location) in locations[8..].iter().enumerate() {
+                let ArgumentLocation::Stack(arg) = location else {
+                    panic!("expected a stack argument")
+                };
+                assert_eq!(arg.offset, base + (i as i32 * 8), "{}", conv.name());
+            }
+        }
+    }
 
     #[test]
     fn i686_arguments_use_stack_slots_and_pointer_width() {
