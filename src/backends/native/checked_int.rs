@@ -123,6 +123,82 @@ fn reg(r: VirtualRegister) -> MachineOperand {
 }
 
 impl FunctionLoweringContext<'_> {
+    /// Float casts truncate toward zero, saturate at the destination width
+    /// and map NaN to zero. Compare powers of two, never a rounded i64::MAX.
+    pub(super) fn saturating_float_cast(
+        &mut self,
+        value: VirtualRegister,
+        single: bool,
+        low: i128,
+        high: i128,
+    ) -> VirtualRegister {
+        let src = if single {
+            let wide = self.func.alloc_fp_vreg();
+            self.emit(MachineInstruction::FCvtFloatToFloat {
+                dst: reg(wide),
+                src: reg(value),
+                to_f64: true,
+            });
+            wide
+        } else {
+            value
+        };
+        let dst = self.func.alloc_vreg();
+        let done = self.fresh_label("cast_done");
+        let nan = self.fresh_label("cast_nan");
+        let below = self.fresh_label("cast_low");
+        let above = self.fresh_label("cast_high");
+        self.emit(MachineInstruction::FCmp {
+            lhs: reg(src),
+            rhs: reg(src),
+            size: 8,
+        });
+        self.emit(MachineInstruction::BranchCc {
+            cc: ConditionCode::Parity,
+            target: nan.clone(),
+        });
+        for (bound, cc, label) in [
+            (low, ConditionCode::Below, &below),
+            (high + 1, ConditionCode::AboveOrEqual, &above),
+        ] {
+            let limit = self.func.alloc_fp_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: reg(limit),
+                src: MachineOperand::FloatImmediate(bound as f64),
+            });
+            self.emit(MachineInstruction::FCmp {
+                lhs: reg(src),
+                rhs: reg(limit),
+                size: 8,
+            });
+            self.emit(MachineInstruction::BranchCc {
+                cc,
+                target: label.clone(),
+            });
+        }
+        self.emit(MachineInstruction::FCvtFloatToInt {
+            dst: reg(dst),
+            src: reg(src),
+            is_f64: true,
+            is_signed: high <= i64::MAX as i128,
+        });
+        self.emit(MachineInstruction::Branch {
+            target: done.clone(),
+        });
+        for (label, result) in [(nan, 0), (below, low), (above, high)] {
+            self.current_block_id = self.func.create_block(&label);
+            self.emit(MachineInstruction::Move {
+                dst: reg(dst),
+                src: MachineOperand::Immediate(result as i64),
+            });
+            self.emit(MachineInstruction::Branch {
+                target: done.clone(),
+            });
+        }
+        self.current_block_id = self.func.create_block(&done);
+        dst
+    }
+
     /// Whether integer arithmetic is checked on this target. The others have
     /// no exceptions to raise, or split 64-bit values over several registers.
     pub fn checks_overflow(&self) -> bool {

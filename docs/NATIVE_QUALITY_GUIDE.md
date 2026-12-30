@@ -144,7 +144,7 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
    it still ends the process.
 5. Fast arrays and slots are off while other threads run, and for good once the
    async runtime starts. A change here must show that no data race is possible.
-6. A pattern of several characters, a caught text longer than eight bytes, writing a
+6. A stored pattern over 64 bytes, a caught text longer than eight bytes, writing a
    dictionary field, and indexing an untyped array still copy through the handle table.
    The empty delimiter regression covers both boundary parts and Unicode scalars.
 7. AArch64 encodes integer remainders and constant bit operations. RV64

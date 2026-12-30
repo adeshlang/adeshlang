@@ -7026,24 +7026,66 @@ fn call_text_method(target: u64, method: &str, raw_args: &[u64]) -> Option<u64> 
     if short.is_none() && immediate::is_immediate(target) {
         return None;
     }
-    let mut pattern = [0; 8];
-    let pattern = match raw_args {
-        [pattern_word] => immediate::text(*pattern_word, &mut pattern),
-        _ => None,
-    };
-    let search = |text: &str| match method {
-        "split" => Some(sequence_methods::split(text, pattern?)),
-        _ => sequence_methods::search(text, method, pattern?),
-    };
-    let found = match short {
-        Some(text) => search(text),
-        None => match &lock_shard(target).values.get(&target)?.value {
-            RuntimeValue::String(text) => search(text),
-            _ => return None,
-        },
-    };
-    if let Some(found) = found {
-        return Some(aot_store_value(found));
+    if let [word] = raw_args
+        && matches!(
+            method,
+            "split"
+                | "includes"
+                | "contains"
+                | "startsWith"
+                | "endsWith"
+                | "indexOf"
+                | "lastIndexOf"
+        )
+    {
+        // Never hold two shards together. Copy a common non-inline pattern
+        // into stack storage before borrowing the receiver, even for s.split(s).
+        let mut inline = [0; 8];
+        let mut buffer = [0; 64];
+        let owned;
+        let pattern = if let Some(text) = immediate::text(*word, &mut inline) {
+            Some(text)
+        } else if is_plain(*word) {
+            let shard = lock_shard(*word);
+            match &shard.values.get(word)?.value {
+                RuntimeValue::String(s) if s.len() <= buffer.len() => {
+                    let slice = &mut buffer[..s.len()];
+                    slice.copy_from_slice(s.as_bytes());
+                    core::str::from_utf8(slice).ok()
+                }
+                RuntimeValue::String(s) => {
+                    owned = s.clone();
+                    Some(owned.as_str())
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(pattern) = pattern {
+            let search = |text: &str| match method {
+                "split" => Some(sequence_methods::split(text, pattern)),
+                _ => sequence_methods::search(text, method, pattern),
+            };
+            let found = match short {
+                Some(text) => search(text),
+                None => match &lock_shard(target).values.get(&target)?.value {
+                    RuntimeValue::String(text) => search(text),
+                    _ => return None,
+                },
+            };
+            return found.map(aot_store_value);
+        }
+    }
+    // Other methods may be invoked on non-text receivers. Determine that
+    // before materializing their arguments.
+    if short.is_none()
+        && !matches!(
+            &lock_shard(target).values.get(&target)?.value,
+            RuntimeValue::String(_)
+        )
+    {
+        return None;
     }
     let mut args = [RuntimeValue::Null, RuntimeValue::Null];
     for (arg, &raw) in args.iter_mut().zip(raw_args) {

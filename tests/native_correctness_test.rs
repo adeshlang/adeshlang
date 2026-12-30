@@ -7693,3 +7693,46 @@ main();
 ["", "a", "é", "🐱", ""]"#,
     );
 }
+
+#[test]
+fn explicit_float_casts_saturate_before_narrowing() {
+    assert_prints(
+        r#"
+        fn limits(x:f64) {
+            print(x as i64, x as u64, x as i32, x as u32, x as i16, x as u16, x as i8, x as u8);
+        }
+        fn signed(x:f64) -> i64 { return x as i64; }
+        fn main() {
+            limits(300.75);
+            limits(-300.75);
+            limits(1.0e30);
+            limits(-1.0e30);
+            print(signed(1.0e30),signed(-1.0e30));
+        }
+        main();"#,
+        "300 300 300 300 300 300 127 255\n\
+        -300 0 -300 0 -300 0 -128 0\n\
+        9223372036854775807 18446744073709551615 2147483647 4294967295 32767 65535 127 255\n\
+        -9223372036854775808 0 -2147483648 0 -32768 0 -128 0\n\
+        9223372036854775807 -9223372036854775808",
+    );
+}
+
+#[test]
+fn stored_string_patterns_preserve_unicode_and_aliases() {
+    assert_prints(
+        r#"
+        fn main() {
+            let p = "__delimiter__";
+            let s = "alpha__delimiter__beta__delimiter__gamma";
+            print(s.contains(p), s.split(p).length, s.indexOf(p));
+            print(s.startsWith(s), s.endsWith(s), s.split(s).length);
+            let unicode = "猫と犬と魚";
+            print("abc猫と犬と魚xyz".split(unicode));
+            let long = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789extra";
+            print(long.contains(long), long.split(long).length);
+        }
+        main();"#,
+        "true 3 5\ntrue true 2\n[\"abc\", \"xyz\"]\ntrue 2",
+    );
+}

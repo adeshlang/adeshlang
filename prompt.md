@@ -140,7 +140,7 @@ B3. In executables, splitting at one character, catching a text of at most eight
 (`crates/adesh-runtime/src/sequence_methods.rs`, `words.rs`, `lib.rs`, test
 `split_untyped_containers_and_caught_texts`). At `-O2`, 20,000 rounds took 71.2, 5.66, 68.9 and 21.8 million instructions for
 those programs, from 92.3, 35.3, 90.7 and 28.4 million at `7c79f5b0`.
-Left: a longer pattern, a longer caught text, writing a field and indexing an untyped array
+Left: a stored pattern over 64 bytes, a longer caught text, writing a field and indexing an untyped array
 still copy. Empty delimiters preserve boundary parts in both JITs.
 B4. Floating point on AArch64 and RISC-V is encoded
 (`crates/adesh-codegen/src/targets/`, tests `*_floats_compute_what_the_machine_ir_says`
@@ -148,9 +148,9 @@ and `floats_compile_for_aarch64_and_riscv`). AArch64 now encodes remainder and
 constant masks. RV64 expands distant conditional branches within JAL range.
 Both support stack word copies and independent argument register banks.
 QEMU executed generated integer and mixed float functions via an ABI harness.
-Full runtime execution and RV64 flags from another block remain open. A float outside the range of an integer type saturates in
-the interpreter and on these two targets, wraps or gives the smallest `i64` on x86-64
-in the Adesh JIT and executables, and ends `--njit` with an illegal instruction.
+Full runtime execution and RV64 flags from another block remain open.
+Explicit float casts now saturate at the destination width. Verify full
+runtime execution on non-host targets separately from compilation.
 B5. Range checks for numbers in class fields declared `i8`, `i16`, `i32`, `u8`, `u16`
 or `u32` work on every engine (`src/parsing/narrow_fields.rs`, test
 `narrow_class_fields_check_their_range`). Left: `--njit` does not check narrow struct

@@ -8245,6 +8245,11 @@ ordering of normal completion or competing polls of ABI future handles.
   callback dispatch, host-provided closures, general loops and exceptions
   are outside this pass. The standalone scalar WASM target has no ARC ABI.
   See tests/fixtures/arc_*.adesh and the native and WASM execution tests.
+* Scope cancellation requests task cancellation without completing the
+  join handle. A worker inside a poll keeps the frame until the poll
+  returns. Joining that cancelled task waits for frame cleanup. Pending
+  joins retain their own handles, and cancellation hooks run outside
+  the scope lock.
 * An ABI future has at most one active poller. Cancellation publishes a
   terminal state once. If a poll is in progress it keeps the frame until it
   returns. A pending poll then performs cancellation cleanup. A premature

@@ -19718,6 +19718,15 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 let inner_is_fp = self.is_expr_float(inner, inner_reg);
                 let inner_is_f32 = self.is_expr_f32(inner);
+                if inner_is_fp
+                    && matches!(
+                        self.target.architecture,
+                        Architecture::X86_64 | Architecture::AArch64 | Architecture::RiscV64
+                    )
+                    && let Some((low, high)) = super::checked_int::int_range(target_ty)
+                {
+                    return self.saturating_float_cast(inner_reg, inner_is_f32, low, high);
+                }
                 if self.target.architecture == Architecture::X86
                     && (matches!(target_ty, HirType::F32) || inner_is_f32)
                 {

@@ -1691,9 +1691,15 @@ impl CraneliftAotCompiler {
 
         // Try to handle conversion instructions
         match conversions::lower_conversion_instruction(builder, &mut ctx.value_map, inst) {
-            Ok(true) => return Ok(()), // Conversion instruction handled
-            Ok(false) => {}            // Not a conversion instruction, continue
-            Err(e) => return Err(e),   // Error occurred
+            Ok(true) => {
+                if let LirInst::FloatToInt(dst, _, ty) = inst {
+                    ctx.value_types
+                        .insert(*dst, conversions::integer_result(*ty)?);
+                }
+                return Ok(());
+            }
+            Ok(false) => {}          // Not a conversion instruction, continue
+            Err(e) => return Err(e), // Error occurred
         }
 
         // Try to handle variable instructions

@@ -1325,6 +1325,9 @@ impl NativeJitCompiler {
                 LirInst::I64ToF64(dst, _) => {
                     value_types.insert(*dst, AotValueType::F64);
                 }
+                LirInst::FloatToInt(dst, _, ty) => {
+                    value_types.insert(*dst, conversions::integer_result(*ty)?);
+                }
                 LirInst::F64ToI64(dst, _) => {
                     value_types.insert(*dst, AotValueType::I64);
                 }
@@ -6554,7 +6557,7 @@ impl NativeJitCompiler {
                 operands.push(a);
             }
             // Float-domain unary operations and conversions
-            LirInst::NegF64(_, a) | LirInst::F64ToI64(_, a) => {
+            LirInst::FloatToInt(_, a, _) | LirInst::NegF64(_, a) | LirInst::F64ToI64(_, a) => {
                 operands.push(a);
                 is_float = true;
             }

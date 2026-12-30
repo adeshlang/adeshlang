@@ -166,6 +166,8 @@ pub enum LirInst {
     I64ToF64(ValueId, ValueId),
     /// Convert f64 to i64
     F64ToI64(ValueId, ValueId),
+    /// Explicit float cast. Keep the destination width until saturation.
+    FloatToInt(ValueId, ValueId, LirType),
     /// Call a function
     Call(ValueId, String, Vec<ValueId>),
     /// Call a builtin function

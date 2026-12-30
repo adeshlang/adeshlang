@@ -343,6 +343,9 @@ impl LirOptimizer {
                 Self::resolve_alias(aliases, b),
             ),
             LirInst::I64ToF64(dst, a) => LirInst::I64ToF64(dst, Self::resolve_alias(aliases, a)),
+            LirInst::FloatToInt(dst, a, ty) => {
+                LirInst::FloatToInt(dst, Self::resolve_alias(aliases, a), ty)
+            }
             LirInst::F64ToI64(dst, a) => LirInst::F64ToI64(dst, Self::resolve_alias(aliases, a)),
             LirInst::StoreVar(name, a) => LirInst::StoreVar(name, Self::resolve_alias(aliases, a)),
             LirInst::JumpIf(cond, t1, t2) => {
@@ -841,6 +844,7 @@ impl LirOptimizer {
             | LirInst::Not(_, s)
             | LirInst::NegF64(_, s)
             | LirInst::I64ToF64(_, s)
+            | LirInst::FloatToInt(_, s, _)
             | LirInst::F64ToI64(_, s)
             | LirInst::StoreVar(_, s)
             | LirInst::JumpIf(s, _, _) => {
@@ -980,6 +984,7 @@ impl LirOptimizer {
             | LirInst::Shl(d, _, _)
             | LirInst::Shr(d, _, _)
             | LirInst::I64ToF64(d, _)
+            | LirInst::FloatToInt(d, _, _)
             | LirInst::F64ToI64(d, _) => Some(*d),
             _ => None,
         }

@@ -537,7 +537,25 @@ fn lower_expr_parts(
             };
 
             let from_lir_ty = ctx.value_types.get(&src).cloned().unwrap_or(LirType::I64);
-            let from_is_fp = matches!(from_lir_ty, LirType::F64);
+            let from_is_fp = matches!(from_lir_ty, LirType::F64 | LirType::F32);
+            let target = super::types::hir_type_to_lir_type(target_ty);
+            if from_is_fp
+                && matches!(
+                    target,
+                    LirType::I8
+                        | LirType::I16
+                        | LirType::I32
+                        | LirType::I64
+                        | LirType::U8
+                        | LirType::U16
+                        | LirType::U32
+                        | LirType::U64
+                )
+            {
+                func.push_to_block(ctx.current_block, LirInst::FloatToInt(dst, src, target));
+                ctx.value_types.insert(dst, target);
+                return Ok(dst);
+            }
             let to_is_fp = matches!(to_lir_ty, LirType::F64);
 
             let int_base = if from_is_fp && !to_is_fp {
