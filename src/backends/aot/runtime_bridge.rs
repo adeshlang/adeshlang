@@ -2142,7 +2142,16 @@ unsafe fn invoke_closure(cb_ptr: u64, [arg0, arg1, arg2]: [u64; 3]) -> u64 {
         }
         ret
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    {
+        // SAFETY: the checked cell remains live throughout this call.
+        unsafe { adesh_runtime::native_abi::call_native_closure(cb_ptr, [arg0, arg1, arg2, 0]) }
+    }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )))]
     {
         // SAFETY: guaranteed by the caller.
         let func: extern "C" fn(u64, u64, u64) -> u64 = unsafe { std::mem::transmute(code_ptr) };

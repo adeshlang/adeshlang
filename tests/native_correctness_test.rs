@@ -68,15 +68,17 @@ fn build_and_run(program: &Path, dir: &Path, opt: &str) -> Output {
 
 #[track_caller]
 fn assert_prints(source: &str, expected: &str) {
+    let mut failures = Vec::new();
     for (engine, output) in on_every_engine(source) {
-        assert_eq!(
-            text(&output.stdout),
-            expected,
-            "{engine} printed the wrong output; stderr:\n{}",
-            text(&output.stderr)
-        );
-        assert!(output.status.success(), "{engine}: {:?}", output.status);
+        let stdout = text(&output.stdout);
+        if !output.status.success() || stdout != expected {
+            failures.push(format!(
+                "{engine} exited with {} and printed {stdout:?}, expected {expected:?}; stderr:\n{}",
+                output.status, text(&output.stderr)
+            ));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// The program must stop with `message` after printing `before`.
