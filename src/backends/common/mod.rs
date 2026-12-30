@@ -12,6 +12,7 @@
 
 #![allow(ambiguous_glob_reexports)]
 
+pub(crate) mod arc_bindings;
 pub mod builtins;
 pub mod builtins_modules;
 pub mod concurrency;

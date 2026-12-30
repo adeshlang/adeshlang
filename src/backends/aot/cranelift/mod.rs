@@ -641,6 +641,21 @@ impl CraneliftAotCompiler {
             &hir, None,
         )?;
 
+        // Cranelift AOT lacks a dynamic closure ABI. Fully resolved ARC
+        // calls can instead use the same scalar slots as WASM. Validate
+        // the transformed program as well as the original source.
+        let hir = if !self.options.library_mode
+            && crate::backends::common::arc_bindings::lower(&mut ast)?
+        {
+            let lowered = ast_to_hir(&ast, true)?;
+            crate::parsing::compile_time_memory_safety::check_memory_safety_compile_time_in(
+                &lowered, None,
+            )?;
+            lowered
+        } else {
+            hir
+        };
+
         // Lower to LIR directly (bypassing VIR to preserve ARC operations)
         use super::lir_lower::hir_to_lir;
         let lir = hir_to_lir(&hir)?;

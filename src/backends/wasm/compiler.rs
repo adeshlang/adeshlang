@@ -5375,7 +5375,7 @@ pub(crate) fn compile_ast_to_file_with_options(
             ),
         };
     let mut prog = crate::parsing::ast_optimizer::optimize_program(&prog);
-    super::arc_bindings::lower(&mut prog).map_err(|message| {
+    crate::backends::common::arc_bindings::lower(&mut prog).map_err(|message| {
         LangError::new(ErrorKind::User, message.to_owned(), 0, 0, String::new())
     })?;
 

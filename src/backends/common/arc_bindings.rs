@@ -1,5 +1,5 @@
 //! Scalar replacement of local ARC bindings in statically resolved closures.
-//! Inline known calls, but leave binding updates and observer tests as WASM
+//! Inline known calls, but leave binding updates and observer tests as scalar
 //! locals and arithmetic. No pointers or host ARC handles cross the ABI.
 //! An unmodeled operation declines the entire transformation.
 
@@ -357,7 +357,7 @@ impl Lower<'_> {
 /// Only replace a closed module when all executable entry statements
 /// were lowered. In particular, never remove an exported function or
 /// substitute a partial result for a call with unknown effects.
-pub(super) fn lower(program: &mut Vec<Stmt>) -> Result<(), &'static str> {
+pub(crate) fn lower(program: &mut Vec<Stmt>) -> Result<bool, &'static str> {
     let mut functions = FastMap::default();
     let mut entry = Vec::new();
     let mut calls_main = false;
@@ -370,10 +370,10 @@ pub(super) fn lower(program: &mut Vec<Stmt>) -> Result<(), &'static str> {
                     .iter()
                     .any(|s| matches!(s.kind, S::ShareDeclaration(..)));
                 if functions.insert(f.name.clone(), f.clone()).is_some() {
-                    return Ok(());
+                    return Ok(false);
                 }
             }
-            S::Function(..) => return Ok(()),
+            S::Function(..) => return Ok(false),
             other => {
                 calls_main |= matches!(other, S::ExprStmt(Expr { kind:E::Call(callee,_,_),.. }) if variable(callee)==Some("main"));
                 has_share |= matches!(other, S::ShareDeclaration(..));
@@ -382,7 +382,7 @@ pub(super) fn lower(program: &mut Vec<Stmt>) -> Result<(), &'static str> {
         }
     }
     if !has_share {
-        return Ok(());
+        return Ok(false);
     }
     if !calls_main && functions.contains_key("main") {
         entry.push(Stmt {
@@ -422,6 +422,7 @@ pub(super) fn lower(program: &mut Vec<Stmt>) -> Result<(), &'static str> {
             kind: S::Function(main, false),
             span: Default::default(),
         }];
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
