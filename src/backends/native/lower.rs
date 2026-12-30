@@ -4644,6 +4644,38 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Static type of a variable: a local binding wins over a module global.
+    pub(super) fn is_arc_cell(&self, name: &str) -> bool {
+        self.boxed_vars.contains(name)
+            && matches!(
+                self.var_type(name),
+                Some(HirType::Shared(_) | HirType::Weak(_))
+            )
+    }
+
+    fn store_arc_cell(
+        &mut self,
+        name: &str,
+        cell: VirtualRegister,
+        value: &HirExpr,
+    ) -> VirtualRegister {
+        let source = match value {
+            HirExpr::LoadVar(source) => self.var_type(source),
+            _ => None,
+        };
+        if !matches!(
+            (self.var_type(name), source),
+            (Some(HirType::Shared(_)), Some(HirType::Shared(_)))
+                | (Some(HirType::Weak(_)), Some(HirType::Weak(_)))
+        ) {
+            self.unsupported(format!(
+                "incompatible assignment to mutable ARC capture '{name}'"
+            ));
+            return self.emit_imm_vreg(0);
+        }
+        let word = self.lower_expression(value);
+        self.call_for_word("aot_arc_cell_store", &[cell, word])
+    }
+
     fn var_type(&self, name: &str) -> Option<HirType> {
         if let Some((_, ty)) = self.arm_names.borrow().iter().rfind(|(n, _)| n == name) {
             return ty.clone();
@@ -11946,13 +11978,6 @@ impl<'a> FunctionLoweringContext<'a> {
                     let mut vreg =
                         self.widen_to_32_if_needed(vreg, src_ty.as_ref(), inferred_ty.as_ref());
                     let is_boxed = self.boxed_vars.contains(name);
-                    // Ordinary mutable cells cannot transfer ARC ownership
-                    // when a closure replaces the payload.
-                    if is_boxed
-                        && matches!(inferred_ty, Some(HirType::Shared(_) | HirType::Weak(_)))
-                    {
-                        self.unsupported(format!("unsupported mutable ARC capture '{name}'"));
-                    }
                     if !is_boxed && !is_converted {
                         self.own_stored(lowered_init, vreg);
                     }
@@ -12129,7 +12154,15 @@ impl<'a> FunctionLoweringContext<'a> {
                             src: MachineOperand::Immediate(0),
                         });
                     }
-                    let store_reg = if self.boxed_vars.contains(name) {
+                    let store_reg = if is_boxed
+                        && matches!(inferred_ty, Some(HirType::Shared(_) | HirType::Weak(_)))
+                    {
+                        let weak = self.emit_imm_vreg(i64::from(matches!(
+                            inferred_ty,
+                            Some(HirType::Weak(_))
+                        )));
+                        self.call_for_word("aot_arc_cell_new", &[vreg, weak])
+                    } else if is_boxed {
                         // Heap-cell box so nested lambdas/IIFEs share mutation.
                         let is_handle = self.counts_owners()
                             && matches!(self.infer_expr_type(expr), Some(HirType::String));
@@ -12208,6 +12241,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 match init {
                     _ if self.boxed_vars.contains(name) && init.is_some() => {
+                        if self.uses_jit_values()
+                            && matches!(inferred_ty, Some(HirType::Shared(_) | HirType::Weak(_)))
+                        {
+                            // The JIT execution guard owns these cells.
+                            self.kept_slots.insert(off);
+                        }
                         if self.counts_owners() {
                             self.owned_slots.insert(off);
                         }
@@ -12358,9 +12397,13 @@ impl<'a> FunctionLoweringContext<'a> {
                             || self.captured_vars.contains_key(name))
                     {
                         let cell = self.emit_load_boxed_cell(name);
-                        let payload = self.lower_to_handle(value);
-                        self.store_shared(name, cell, value, payload);
-                        self.release_copied(value, payload);
+                        if self.is_arc_cell(name) {
+                            self.store_arc_cell(name, cell, value);
+                        } else {
+                            let payload = self.lower_to_handle(value);
+                            self.store_shared(name, cell, value, payload);
+                            self.release_copied(value, payload);
+                        }
                         let assigned_type = self.infer_expr_type(value);
                         self.refine_null_local_type(name, assigned_type);
                     } else {
@@ -14089,6 +14132,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     && (self.local_vars.contains_key(name) || self.captured_vars.contains_key(name))
                 {
                     let cell = self.emit_load_boxed_cell(name);
+                    if self.is_arc_cell(name) {
+                        return self.store_arc_cell(name, cell, expr);
+                    }
                     let val_reg = self.lower_expression(expr);
                     let payload = self.wrap_vreg_to_handle(expr, val_reg);
                     self.store_shared(name, cell, expr, payload);
@@ -15736,8 +15782,9 @@ impl<'a> FunctionLoweringContext<'a> {
                     .iter()
                     .filter_map(|name| {
                         let ty = self.var_type(name)?;
-                        let has_type =
-                            !self.boxed_vars.contains(name) || self.shared_number(name).is_some();
+                        let has_type = !self.boxed_vars.contains(name)
+                            || self.shared_number(name).is_some()
+                            || matches!(ty, HirType::Shared(_) | HirType::Weak(_));
                         has_type.then(|| (name.clone(), ty))
                     })
                     .collect();

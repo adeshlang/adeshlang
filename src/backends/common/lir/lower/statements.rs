@@ -186,18 +186,20 @@ fn lower_stmt_parts(
                 // Captured+mutated locals are stored as 1-element heap cells so
                 // nested lambdas/IIFEs share a mutable binding.
                 let stored_val = if ctx.boxed_vars.contains(name) {
-                    // The cell holds a runtime value, but ARC drop instructions
-                    // require the actual strong or weak word, never a cell ID.
-                    if matches!(
-                        ctx.drop_kinds.get(name),
-                        Some(DropLoweringKind::Shared | DropLoweringKind::Weak)
-                    ) {
-                        return Err(format!("unsupported mutable ARC capture '{name}'"));
-                    }
                     let cell = func.alloc_value();
+                    let (builtin, args) = if let Some(weak) = ctx.arc_kind(name) {
+                        let kind = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::ConstI64(kind, i64::from(weak)),
+                        );
+                        ("aot_arc_cell_new", vec![converted_val, kind])
+                    } else {
+                        ("make_cell", vec![converted_val])
+                    };
                     func.push_to_block(
                         ctx.current_block,
-                        LirInst::CallBuiltin(cell, "make_cell".to_string(), vec![converted_val]),
+                        LirInst::CallBuiltin(cell, builtin.into(), args),
                     );
                     cell
                 } else {
@@ -347,19 +349,21 @@ fn lower_stmt_parts(
                     if ctx.boxed_vars.contains(name) {
                         let cell = func.alloc_value();
                         func.push_to_block(ctx.current_block, LirInst::LoadVar(cell, name.clone()));
-                        let zero = func.alloc_value();
-                        func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
-                        let updated = func.alloc_value();
-                        func.push_to_block(
-                            ctx.current_block,
-                            LirInst::CallBuiltin(
-                                updated,
-                                "set_index".to_string(),
-                                vec![cell, zero, val],
-                            ),
-                        );
-                        // Keep the same cell binding; mutation is in-place.
-                        let _ = updated;
+                        if !ctx.arc_cell_store(func, name, value, cell, val)? {
+                            let zero = func.alloc_value();
+                            func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+                            let updated = func.alloc_value();
+                            func.push_to_block(
+                                ctx.current_block,
+                                LirInst::CallBuiltin(
+                                    updated,
+                                    "set_index".to_string(),
+                                    vec![cell, zero, val],
+                                ),
+                            );
+                            // Keep the same cell binding; mutation is in-place.
+                            let _ = updated;
+                        }
                     } else {
                         let stored_val =
                             if matches!(ctx.drop_kinds.get(name), Some(DropLoweringKind::Shared)) {

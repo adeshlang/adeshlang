@@ -758,6 +758,15 @@ fn lower_expr_parts(
                 LirInst::LoadVar(cell_or_val, name.clone()),
             );
             let val = if ctx.boxed_vars.contains(name) {
+                if ctx.arc_kind(name).is_some() {
+                    let word = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(word, "aot_arc_cell_load".into(), vec![cell_or_val]),
+                    );
+                    ctx.value_types.insert(word, LirType::Ptr);
+                    return Ok(word);
+                }
                 // Unbox heap cell: payload lives at index 0 as a runtime handle.
                 let zero = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
@@ -819,6 +828,9 @@ fn lower_expr_parts(
             if ctx.boxed_vars.contains(name) {
                 let cell = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::LoadVar(cell, name.clone()));
+                if ctx.arc_cell_store(func, name, value, cell, val)? {
+                    return Ok(val);
+                }
                 let zero = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
                 let updated = func.alloc_value();
@@ -1573,7 +1585,13 @@ fn lower_expr_parts(
                             var_types: std::collections::HashMap::new(),
                             ptr_elem_sizes: std::collections::HashMap::new(),
                             var_ptr_elem_sizes: std::collections::HashMap::new(),
-                            drop_kinds: std::collections::HashMap::new(),
+                            drop_kinds: captured_vars
+                                .iter()
+                                .filter_map(|name| {
+                                    ctx.arc_kind(name)?;
+                                    Some((name.clone(), ctx.drop_kinds[name]))
+                                })
+                                .collect(),
                             kept_locals: Default::default(),
                             in_unsafe_context: false,
                             defer_scopes: vec![Vec::new()],
@@ -2449,7 +2467,13 @@ fn lower_expr_parts(
                 var_types: std::collections::HashMap::new(),
                 ptr_elem_sizes: std::collections::HashMap::new(),
                 var_ptr_elem_sizes: std::collections::HashMap::new(),
-                drop_kinds: std::collections::HashMap::new(),
+                drop_kinds: captured_vars
+                    .iter()
+                    .filter_map(|name| {
+                        ctx.arc_kind(name)?;
+                        Some((name.clone(), ctx.drop_kinds[name]))
+                    })
+                    .collect(),
                 kept_locals: Default::default(),
                 in_unsafe_context: false,
                 defer_scopes: vec![Vec::new()],

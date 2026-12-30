@@ -2211,6 +2211,27 @@ impl NativeJitCompiler {
                             value_types.insert(*dst, AotValueType::Bool);
                         }
                     }
+                    "aot_arc_cell_new" | "aot_arc_cell_store" | "aot_arc_cell_load" => {
+                        let arg = |index: usize| {
+                            args.get(index)
+                                .and_then(|id| value_map.get(id))
+                                .copied()
+                                .ok_or_else(|| format!("missing {builtin_name} operand {index}"))
+                        };
+                        let result = if builtin_name == "aot_arc_cell_load" {
+                            Self::call_runtime_fn_1(builder, module, builtin_name, arg(0)?)?
+                        } else {
+                            Self::call_runtime_fn_2(
+                                builder,
+                                module,
+                                builtin_name,
+                                arg(0)?,
+                                arg(1)?,
+                            )?
+                        };
+                        value_map.insert(*dst, result);
+                        value_types.insert(*dst, AotValueType::Handle);
+                    }
                     "make_array" | "make_cell" => {
                         // Create array using runtime bridge
                         let handle = Self::call_runtime_fn_0(builder, module, "jit_make_array")?;

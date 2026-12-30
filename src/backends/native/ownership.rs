@@ -669,6 +669,9 @@ impl<'a> FunctionLoweringContext<'a> {
     /// The value of the variable `name`, which closures share.
     pub(super) fn load_shared(&mut self, name: &str) -> VirtualRegister {
         let cell = self.emit_load_boxed_cell(name);
+        if self.is_arc_cell(name) {
+            return self.call_for_word("aot_arc_cell_load", &[cell]);
+        }
         let zero = self.emit_index_zero_handle();
         if (self.counts_owners() || self.uses_jit_values())
             && matches!(self.var_type(name), Some(HirType::String))

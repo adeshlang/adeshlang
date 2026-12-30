@@ -242,6 +242,7 @@ pub fn try_run_adesh_jit_from_disk_cache(
 /// Run a loaded program's entry point. An exception that nothing caught is
 /// returned as an error.
 fn run_loaded_program(loaded: &adesh_codegen::jit::LoadedJitModule) -> Result<i64, String> {
+    let _captures = runtime_bridge::CaptureScope::enter();
     use crate::backends::common::builtins::CURRENT_EXCEPTION;
     CURRENT_EXCEPTION.with(|exc| *exc.borrow_mut() = None);
     // SAFETY: the compiler emits `main` and `entry` with this signature, and

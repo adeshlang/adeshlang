@@ -747,6 +747,18 @@ impl StandardHostSymbolResolver {
         }
 
         // 4. ARC memory management runtime functions
+        symbols.insert(
+            "aot_arc_cell_new".to_string(),
+            super::runtime_bridge::jit_arc_cell_new as *const u8,
+        );
+        symbols.insert(
+            "aot_arc_cell_load".to_string(),
+            adesh_runtime::arc_cell::aot_arc_cell_load as *const u8,
+        );
+        symbols.insert(
+            "aot_arc_cell_store".to_string(),
+            adesh_runtime::arc_cell::aot_arc_cell_store as *const u8,
+        );
         use crate::execution::arc_bridge::*;
         symbols.insert(
             "adesh_rt_arc_new".to_string(),

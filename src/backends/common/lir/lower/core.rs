@@ -978,6 +978,38 @@ pub(super) fn is_namespace(name: &str) -> bool {
 }
 
 impl LowerCtx {
+    pub(super) fn arc_kind(&self, name: &str) -> Option<bool> {
+        match self.drop_kinds.get(name) {
+            Some(DropLoweringKind::Shared) => Some(false),
+            Some(DropLoweringKind::Weak) => Some(true),
+            _ => None,
+        }
+    }
+
+    pub(super) fn arc_cell_store(
+        &self,
+        func: &mut LirFunction,
+        name: &str,
+        source: &HirExpr,
+        cell: ValueId,
+        value: ValueId,
+    ) -> Result<bool, String> {
+        let Some(weak) = self.arc_kind(name) else {
+            return Ok(false);
+        };
+        if !matches!(source, HirExpr::LoadVar(other) if self.arc_kind(other) == Some(weak)) {
+            return Err(format!(
+                "incompatible assignment to mutable ARC capture '{name}'"
+            ));
+        }
+        let result = func.alloc_value();
+        func.push_to_block(
+            self.current_block,
+            LirInst::CallBuiltin(result, "aot_arc_cell_store".into(), vec![cell, value]),
+        );
+        Ok(true)
+    }
+
     pub(super) fn record_arc_captures(
         &self,
         func: &mut LirFunction,

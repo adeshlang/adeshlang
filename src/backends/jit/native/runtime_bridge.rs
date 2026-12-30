@@ -6199,15 +6199,39 @@ extern "C" fn jit_own_capture(closure: u64, index: u64, weak: u64) -> u64 {
     })
 }
 
+thread_local! {
+    // JIT frames borrow the cell for the current execution. Nested invocations
+    // release only the suffix they created, outside the RefCell borrow.
+    static ARC_CELLS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) extern "C" fn jit_arc_cell_new(word: u64, weak: u64) -> u64 {
+    use crate::execution::arc_bridge::*;
+    use adesh_runtime::arc_cell::ArcCell;
+    let cell = if weak == 0 {
+        ArcCell::new(word, adesh_rt_arc_clone, adesh_rt_arc_drop)
+    } else {
+        ArcCell::new(word, adesh_rt_weak_clone, adesh_rt_weak_drop)
+    };
+    let handle = adesh_runtime::aot_store_value(adesh_runtime::RuntimeValue::ArcCell(
+        std::sync::Arc::new(cell),
+    ));
+    ARC_CELLS.with(|cells| cells.borrow_mut().push(handle));
+    handle
+}
+
 static CLOSURE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Track the current execution's closure records, including nested runs.
 /// Retained callback snapshots keep their own references.
-pub(super) struct CaptureScope(u64);
+pub(super) struct CaptureScope(u64, usize);
 
 impl CaptureScope {
     pub(super) fn enter() -> Self {
-        Self(CLOSURE_COUNTER.load(Ordering::Relaxed))
+        Self(
+            CLOSURE_COUNTER.load(Ordering::Relaxed),
+            ARC_CELLS.with(|cells| cells.borrow().len()),
+        )
     }
 }
 
@@ -6222,6 +6246,10 @@ impl Drop for CaptureScope {
                 .collect::<Vec<_>>();
             drop(removed);
         });
+        let cells = ARC_CELLS.with(|cells| cells.borrow_mut().split_off(self.1));
+        for handle in cells.into_iter().rev() {
+            adesh_runtime::aot_release_handle(handle);
+        }
     }
 }
 
@@ -6561,6 +6589,15 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_clock", jit_clock as *const u8),
         ("jit_date_now", jit_date_now as *const u8),
         ("jit_lookup_func", jit_lookup_func as *const u8),
+        ("aot_arc_cell_new", jit_arc_cell_new as *const u8),
+        (
+            "aot_arc_cell_load",
+            adesh_runtime::arc_cell::aot_arc_cell_load as *const u8,
+        ),
+        (
+            "aot_arc_cell_store",
+            adesh_runtime::arc_cell::aot_arc_cell_store as *const u8,
+        ),
         ("jit_own_capture", jit_own_capture as *const u8),
         ("jit_make_closure", jit_make_closure as *const u8),
         ("jit_drop_closure", jit_drop_closure as *const u8),

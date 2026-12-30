@@ -32,6 +32,7 @@ fn reason(function: &str) -> Option<&'static str> {
         "aot_make_array" | "aot_make_plain_array" | "aot_make_range" => "an array",
         "aot_make_function"
         | "aot_own_closure"
+        | "aot_arc_cell_new"
         | "aot_own_arc_closure"
         | "aot_own_wide_closure"
         | "adesh_rt_alloc_closure"

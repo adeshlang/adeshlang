@@ -7482,13 +7482,67 @@ main();
 }
 
 #[test]
+fn escaping_arc_rebinding_releases_the_previous_owner() {
+    assert_prints(
+        r#"fn make() {
+    share x = 42;
+    share y = 73;
+    weak w = x;
+    return fn() { x = x; x = y; print(w.is_alive(), x.strong_count() > 0); };
+}
+fn main() {
+    let f = make();
+    f();
+    f();
+}
+main();
+"#,
+        "false true\nfalse true",
+    );
+}
+
+#[test]
+fn sibling_closures_share_one_arc_binding() {
+    assert_prints(
+        r#"
+fn main() {
+    share x = 42;
+    share y = 73;
+    weak w = x;
+    let read = fn() { return w.is_alive(); };
+    let change = fn() { x = y; };
+    print(read());
+    change();
+    print(read());
+    print(x.strong_count() > 0);
+}
+main();"#,
+        "true\nfalse\ntrue",
+    );
+}
+
+#[test]
+fn mutable_weak_capture_never_owns_the_replacement() {
+    assert_prints(
+        r#"
+fn make() {
+    share x = 1;
+    share y = 2;
+    weak a = x;
+    weak b = y;
+    return fn() { a = a; a = b; return a.is_alive(); };
+}
+fn main() { let f = make(); print(f()); print(f()); }
+main();"#,
+        "false\nfalse",
+    );
+}
+
+#[test]
 fn compiled_arc_capture_rebinding_is_diagnosed_before_execution() {
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("rebind.adesh");
-    for declaration in [
-        "share x = 42; share y = 73;",
-        "share a = 42; weak x = a; weak y = a;",
-    ] {
+    for declaration in ["share x = 42; weak y = x;", "share y = 42; weak x = y;"] {
         let source = format!(
             "fn make() {{ {declaration} return fn() {{ x = y; print(x); }}; }} fn main() {{ let f = make(); f(); }} main();"
         );
