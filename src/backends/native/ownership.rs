@@ -972,7 +972,7 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
-    fn push_guard(&mut self, value: VirtualRegister, guards: &mut Vec<Guard>) {
+    pub(super) fn push_guard(&mut self, value: VirtualRegister, guards: &mut Vec<Guard>) {
         let off = -(self.alloc_stack_slot(8) + 8);
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::StackSlot(off),

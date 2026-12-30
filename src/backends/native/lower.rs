@@ -10876,12 +10876,63 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             return;
         }
+        // Win64 cannot unwind through the runtime's inline assembly stack
+        // switch. Call registered closures from a generated frame with SEH
+        // metadata, keeping the callee alive even if it replaces itself.
+        let mut join = None;
+        if self.counts_owners()
+            && self.uses_native_unwind()
+            && self.target.operating_system == OperatingSystem::Windows
+        {
+            let closure = self.call_for_word("aot_native_closure_address", &[callee]);
+            let fallback = self.fresh_label("call_plain");
+            let direct = self.fresh_label("call_closure");
+            let done = self.fresh_label("call_done");
+            self.emit(MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(closure)),
+                rhs: MachineOperand::Immediate(0),
+            });
+            self.emit(MachineInstruction::BranchCc {
+                cc: ConditionCode::Equal,
+                target: fallback.clone(),
+            });
+            self.emit(MachineInstruction::Branch {
+                target: direct.clone(),
+            });
+            self.current_block_id = self.func.create_block(&direct);
+            self.emit_call_with_args("aot_retain_handle", &[callee]);
+            let mut guards = Vec::new();
+            self.push_guard(callee, &mut guards);
+            self.emit_indirect_call_with_args(closure, &words);
+            let result = MachineOperand::Register(MachineRegister::Physical(self.return_reg()));
+            let saved = MachineOperand::Register(MachineRegister::Virtual(self.func.alloc_vreg()));
+            self.emit(MachineInstruction::Move {
+                dst: saved.clone(),
+                src: result.clone(),
+            });
+            self.end_guards(guards);
+            self.emit(MachineInstruction::Move {
+                dst: result,
+                src: saved,
+            });
+            self.emit(MachineInstruction::Branch {
+                target: done.clone(),
+            });
+            self.current_block_id = self.func.create_block(&fallback);
+            join = Some(done);
+        }
         while words.len() < 3 {
             words.push(self.emit_imm_vreg(0));
         }
         words.insert(0, callee);
         words.push(self.emit_imm_vreg(args.len() as i64));
         self.emit_call_with_args("aot_call_indirect", &words);
+        if let Some(done) = join {
+            self.emit(MachineInstruction::Branch {
+                target: done.clone(),
+            });
+            self.current_block_id = self.func.create_block(&done);
+        }
         self.emit_index_error_check();
     }
 

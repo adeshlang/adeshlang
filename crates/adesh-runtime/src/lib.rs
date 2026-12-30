@@ -6353,10 +6353,10 @@ fn fail_not_callable(callee: u64) -> u64 {
     fail_invalid_index(&format!("type '{ty}' is not callable"))
 }
 
-/// The closure that `callee` is, for compiled code that calls it directly. An
-/// exception is pending if it is none. The owner of `callee` keeps the closure.
+/// Probe without raising an error. Plain function pointers still need the
+/// general callable dispatcher. The caller keeps the closure alive.
 #[unsafe(no_mangle)]
-pub extern "C" fn aot_closure_of(callee: u64) -> u64 {
+pub extern "C" fn aot_native_closure_address(callee: u64) -> u64 {
     ffi_guard(|| {
         let closure = match with_value(callee, RuntimeValue::clone) {
             Some(RuntimeValue::Function(closure)) => closure as u64,
@@ -6364,6 +6364,20 @@ pub extern "C" fn aot_closure_of(callee: u64) -> u64 {
             _ => callee,
         };
         if native_abi::is_native_closure(closure) {
+            closure
+        } else {
+            0
+        }
+    })
+}
+
+/// The closure that `callee` is, for compiled code that calls it directly. An
+/// exception is pending if it is none. The owner of `callee` keeps the closure.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_closure_of(callee: u64) -> u64 {
+    ffi_guard(|| {
+        let closure = aot_native_closure_address(callee);
+        if closure != 0 {
             closure
         } else {
             fail_not_callable(callee)
