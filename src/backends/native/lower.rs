@@ -11946,6 +11946,13 @@ impl<'a> FunctionLoweringContext<'a> {
                     let mut vreg =
                         self.widen_to_32_if_needed(vreg, src_ty.as_ref(), inferred_ty.as_ref());
                     let is_boxed = self.boxed_vars.contains(name);
+                    // Ordinary mutable cells cannot transfer ARC ownership
+                    // when a closure replaces the payload.
+                    if is_boxed
+                        && matches!(inferred_ty, Some(HirType::Shared(_) | HirType::Weak(_)))
+                    {
+                        self.unsupported(format!("unsupported mutable ARC capture '{name}'"));
+                    }
                     if !is_boxed && !is_converted {
                         self.own_stored(lowered_init, vreg);
                     }

@@ -186,6 +186,14 @@ fn lower_stmt_parts(
                 // Captured+mutated locals are stored as 1-element heap cells so
                 // nested lambdas/IIFEs share a mutable binding.
                 let stored_val = if ctx.boxed_vars.contains(name) {
+                    // The cell holds a runtime value, but ARC drop instructions
+                    // require the actual strong or weak word, never a cell ID.
+                    if matches!(
+                        ctx.drop_kinds.get(name),
+                        Some(DropLoweringKind::Shared | DropLoweringKind::Weak)
+                    ) {
+                        return Err(format!("unsupported mutable ARC capture '{name}'"));
+                    }
                     let cell = func.alloc_value();
                     func.push_to_block(
                         ctx.current_block,

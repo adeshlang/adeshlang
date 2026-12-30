@@ -7420,3 +7420,95 @@ fn wide_closure_retains_all_shared_captures() {
     source.push_str("return true; }; } fn main() { let check = make(); print(check()); } main();");
     assert_prints(&source, "true");
 }
+
+#[test]
+fn nested_captures_outlive_intermediate_closures() {
+    assert_prints(
+        r#"fn make() {
+    share x = 42;
+    return fn() { return fn() { return x.strong_count() > 0; }; };
+}
+fn make_weak() {
+    share x = 42;
+    weak w = x;
+    return fn() { return fn() { return w.is_alive(); }; };
+}
+fn relay() { let f = make(); return f(); }
+fn relay_weak() { let f = make_weak(); return f(); }
+fn main() {
+    let g = relay();
+    let w = relay_weak();
+    print(g(), w());
+}
+main();
+"#,
+        "true false",
+    );
+}
+
+#[test]
+fn mutable_counter_with_strong_capture() {
+    assert_prints(
+        r#"fn make() {
+    share x = 42;
+    let n = 0;
+    return fn() { n = n + 1; if x.strong_count() > 0 { return n; } return 0; };
+}
+fn main() {
+    let f = make();
+    print(f());
+    print(f());
+}
+main();
+"#,
+        "1\n2",
+    );
+}
+
+#[test]
+fn uncaptured_arc_reassignment_transfers_ownership() {
+    assert_prints(
+        r#"fn main() {
+share x = 42;
+share y = 73;
+weak w = x;
+x = y;
+print(w.is_alive(), x.strong_count(), y.strong_count());
+}
+main();
+"#,
+        "false 2 2",
+    );
+}
+
+#[test]
+fn compiled_arc_capture_rebinding_is_diagnosed_before_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("rebind.adesh");
+    for declaration in [
+        "share x = 42; share y = 73;",
+        "share a = 42; weak x = a; weak y = a;",
+    ] {
+        let source = format!(
+            "fn make() {{ {declaration} return fn() {{ x = y; print(x); }}; }} fn main() {{ let f = make(); f(); }} main();"
+        );
+        std::fs::write(&program, source).unwrap();
+        for args in [
+            &["run", "--njit"],
+            &["run", "--adesh-njit"],
+            &["build", "-O2"],
+        ] {
+            let result = adesh()
+                .args(args)
+                .arg(&program)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            let stderr = text(&result.stderr);
+            assert!(
+                !result.status.success() && stderr.contains("mutable ARC capture"),
+                "{args:?}: {stderr}"
+            );
+        }
+    }
+}

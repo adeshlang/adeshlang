@@ -8220,6 +8220,10 @@ ordering of normal completion or competing polls of ABI future handles.
   control flow prevent this inference. An escaping native closure records
   strong, weak and ordinary owned captures separately. Above 64 slots,
   the compiler appends one triple of ownership masks per 64 captures.
+  Nested reads and captured scalar mutation alongside a shared owner are
+  supported. The JITs and AOT diagnose a mutable ARC capture when lowering
+  a shared or weak declaration into an ordinary mutable cell. Rebinding such
+  a capture is not portable. The interpreter may retain the original owner.
   Interpreter lambdas with unanalyzed expressions retain the full
   environment conservatively.
 * An ABI future has at most one active poller. Cancellation publishes a
