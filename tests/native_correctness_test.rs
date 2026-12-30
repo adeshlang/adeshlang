@@ -7662,3 +7662,17 @@ rejected
 weak <weak> true 7"#,
     );
 }
+
+#[test]
+fn empty_delimiter_preserves_unicode_boundaries() {
+    assert_prints(
+        r#"fn main() {
+    print("aé🐱".split("").length, "".split("").length, "a,,b,".split(",").length);
+    print("aé🐱".split(""));
+}
+main();
+"#,
+        r#"5 2 4
+["", "a", "é", "🐱", ""]"#,
+    );
+}

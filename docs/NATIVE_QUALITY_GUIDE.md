@@ -146,7 +146,7 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
    async runtime starts. A change here must show that no data race is possible.
 6. A pattern of several characters, a caught text longer than eight bytes, writing a
    dictionary field, and indexing an untyped array still copy through the handle table.
-   `"ab".split("")` differs on both JITs.
+   The empty delimiter regression covers both boundary parts and Unicode scalars.
 7. AArch64 has no `%` and no bit operations with a constant, which conversions
    between floats and narrow integers need; RISC-V rejects conditional branches
    farther than 4 KiB. Run floating-point source programs on both.
