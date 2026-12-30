@@ -7642,3 +7642,23 @@ fn mutable_arc_order() {
 fn mutable_arc_callback() {
     assert_prints(include_str!("fixtures/arc_callback.adesh"), "true\nfalse");
 }
+
+#[test]
+fn weak_instance_field_is_ordinary_data() {
+    assert_prints(
+        r#"class Node { fn init() { this.value = 7; } }
+fn main() {
+    let obj = {"__weak_instance": "abc"};
+    print(type(obj), obj.__weak_instance);
+    try { let bad = weak obj; print(bad.is_alive()); } catch (e) { print("rejected"); }
+    let n = new Node();
+    let ref1 = weak n;
+    print(type(ref1), ref1, ref1.is_alive(), ref1.upgrade().value);
+}
+main();
+"#,
+        r#"object abc
+rejected
+weak <weak> true 7"#,
+    );
+}

@@ -364,7 +364,7 @@ fn pretty_print_inner(
         }
 
         // Objects
-        Value::Object(obj) if crate::parsing::ast::is_weak_instance_object(obj) => {
+        Value::WeakInstance(_) => {
             output.push_str("<weak>");
         }
         Value::Object(obj) => {

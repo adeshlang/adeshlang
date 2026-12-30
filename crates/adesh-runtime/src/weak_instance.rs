@@ -1,13 +1,12 @@
 //! Weak references to class instances.
 //!
 //! `weak instance` gives a value that observes a class instance without being
-//! one of its owners. In compiled code that value is an object with one hidden
-//! field, which holds the handle of the instance. Handles are not used again,
-//! so an instance that is gone is found gone.
-//!
+//! one of its owners. The non-owning observer carries a handle in a distinct
+//! runtime variant. No object property can make an instance observer.
+//! Handles are not reused, so expired observers stay expired.
+
 //! The compiler calls these operations as methods of the names below.
 
-use crate::fields::FieldMap;
 use crate::{RuntimeValue, aot_store_value, fail_invalid_index, object_lifetime, with_value};
 
 /// `weak receiver`.
@@ -25,9 +24,6 @@ pub const WEAK_COUNT: &str = "__weak_instance_weak_count";
 pub const NEW_OR_ARC: &str = "__weak_instance_new_or_arc";
 /// [`UPGRADE`] in a program with `share`: the result may be an ARC reference.
 pub const UPGRADE_OR_ARC: &str = "__weak_instance_upgrade_or_arc";
-
-/// The hidden field of a weak reference.
-pub const KEY: &str = "__weak_instance";
 
 /// The error for `weak value` when `value` is no class instance.
 pub const NOT_AN_INSTANCE: &str = "Cannot create weak reference from non-shared value";
@@ -142,30 +138,16 @@ pub fn not_a_reference(method: &str) -> String {
     format!("Method '{method}' only available on shared objects")
 }
 
-/// The text kept in [`KEY`].
-pub fn encode(handle: u64) -> String {
-    format!("{handle:x}")
-}
-
-pub fn decode(text: &str) -> Option<u64> {
-    u64::from_str_radix(text, 16).ok()
-}
-
 /// The instance that `value` observes, if it is a weak reference.
 pub(crate) fn observed(value: &RuntimeValue) -> Option<u64> {
     match value {
-        RuntimeValue::Object(fields) if fields.len() == 1 => match fields.get(KEY) {
-            Some(RuntimeValue::String(text)) => decode(text),
-            _ => None,
-        },
+        RuntimeValue::WeakInstance(handle) => Some(*handle),
         _ => None,
     }
 }
 
 fn reference(handle: u64) -> u64 {
-    let mut fields = FieldMap::new();
-    fields.insert(KEY, RuntimeValue::String(encode(handle)));
-    aot_store_value(RuntimeValue::Object(fields.into()))
+    aot_store_value(RuntimeValue::WeakInstance(handle))
 }
 
 /// Run the operation `operation` on `receiver`. The caller owns the result.

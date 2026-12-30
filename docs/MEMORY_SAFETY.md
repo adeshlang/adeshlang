@@ -8215,6 +8215,10 @@ ordering of normal completion or competing polls of ABI future handles.
 
 ### Ownership and allocation checks on the P0 branch
 
+* Compiled instance observers are distinct non-owning values. A property
+  named `__weak_instance` is ordinary data. A dictionary containing it
+  cannot be upgraded or used to create a weak observer. The compiler
+  bridges preserve observer identity without retaining the referent.
 * Weak dispatch respects block shadowing. Native return inference examines
   branch-local weak declarations independently. Assignments and unsupported
   control flow prevent this inference. An escaping native closure records

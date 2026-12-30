@@ -53,7 +53,7 @@ pub fn format_value_type(val: &Value) -> &'static str {
         Value::Ref(_, _) => "reference",
         Value::ArcBinding(cell) => cell.kind(),
         Value::Share(_) => "share",
-        Value::Weak(_) => "weak",
+        Value::Weak(_) | Value::WeakInstance(_) => "weak",
     }
 }
 
@@ -142,9 +142,7 @@ pub fn value_to_display_string(val: &Value) -> String {
             s.push(']');
             s
         }
-        Value::Object(obj) if crate::parsing::ast::is_weak_instance_object(obj) => {
-            "<weak>".to_string()
-        }
+        Value::WeakInstance(_) => "<weak>".to_string(),
         Value::Object(obj) => {
             let fields = adesh_runtime::fields::in_print_order(obj.iter());
             let mut s = String::from("{");

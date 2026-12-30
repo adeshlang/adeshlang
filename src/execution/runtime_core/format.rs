@@ -66,7 +66,7 @@ fn fmt_with_depth_inner(v: &Value, max_depth: usize, depth: usize) -> String {
                 format!("[{}]", items.join(", "))
             }
         }
-        Value::Object(m) if crate::parsing::ast::is_weak_instance_object(m) => "<weak>".to_string(),
+        Value::WeakInstance(_) => "<weak>".to_string(),
         Value::Object(m) => {
             if m.is_empty() {
                 "{}".to_string()
@@ -339,9 +339,7 @@ pub fn ast_value_to_format_value(v: &Value) -> adesh_format::FormatValue {
         Value::Tuple(items) => {
             FormatValue::Tuple(items.iter().map(ast_value_to_format_value).collect())
         }
-        Value::Object(m) if crate::parsing::ast::is_weak_instance_object(m) => {
-            FormatValue::Other("<weak>".to_string())
-        }
+        Value::WeakInstance(_) => FormatValue::Other("<weak>".to_string()),
         Value::Object(m) => FormatValue::Object(
             m.iter()
                 .map(|(k, val)| (k.clone(), ast_value_to_format_value(val)))

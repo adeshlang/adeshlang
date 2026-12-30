@@ -298,9 +298,7 @@ pub fn value_to_string(value: &Value) -> String {
             let elements: Vec<String> = s.iter().map(value_to_string).collect();
             format!("{{{}}}", elements.join(", "))
         }
-        Value::Object(obj) if crate::parsing::ast::is_weak_instance_object(obj) => {
-            "<weak>".to_string()
-        }
+        Value::WeakInstance(_) => "<weak>".to_string(),
         Value::Object(obj) => {
             let fields = adesh_runtime::fields::in_print_order(obj.iter());
             let pairs: Vec<String> = fields

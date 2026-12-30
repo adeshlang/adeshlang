@@ -1814,6 +1814,7 @@ fn pretty_format(value: &RuntimeValue, mode: i64, depth: usize) -> String {
     }
 
     match value {
+        RuntimeValue::WeakInstance(_) => "<weak>".into(),
         RuntimeValue::Instance(instance) => pretty_format(&instance.read(), mode, depth + 1),
         RuntimeValue::Null => format!("{}null{}", null_color, reset),
         RuntimeValue::Bool(b) => {
@@ -2083,9 +2084,6 @@ fn format_object(
     type_hint_color: &str,
 ) -> String {
     use std::fmt::Write;
-    if obj.len() == 1 && obj.contains_key(adesh_runtime::weak_instance::KEY) {
-        return "<weak>".to_string();
-    }
     if let Some(text) = crate::backends::common::builtins::instance_text(obj) {
         return text;
     }
@@ -2174,6 +2172,7 @@ pub extern "C" fn jit_print_value(handle: u64, mode: i64) -> u64 {
     fn runtime_value_to_value(v: &RuntimeValue, expand: bool) -> Value {
         let runtime_value_to_value = |v: &RuntimeValue| runtime_value_to_value(v, expand);
         match v {
+            RuntimeValue::WeakInstance(h) => Value::WeakInstance(*h),
             RuntimeValue::Instance(instance) => instance.convert(runtime_value_to_value),
             RuntimeValue::Int(n) => infer_int_value_type(*n),
             RuntimeValue::Float(n) => Value::F64(*n),
@@ -2925,6 +2924,7 @@ pub extern "C" fn jit_print_value_pretty(handle: u64, mode_ptr: i64) -> u64 {
     // Helper to convert RuntimeValue to Value
     fn runtime_value_to_value(v: &RuntimeValue) -> Value {
         match v {
+            RuntimeValue::WeakInstance(h) => Value::WeakInstance(*h),
             RuntimeValue::Instance(instance) => instance.convert(runtime_value_to_value),
             RuntimeValue::Int(n) => infer_int_value_type(*n),
             RuntimeValue::Float(n) => Value::F64(*n),
@@ -3223,6 +3223,7 @@ pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
                     crate::parsing::ast::Value::U64(n) => RuntimeValue::Int(*n as i64),
                     crate::parsing::ast::Value::Str(s) => RuntimeValue::String(s.clone()),
                     crate::parsing::ast::Value::Bool(b) => RuntimeValue::Bool(*b),
+                    crate::parsing::ast::Value::WeakInstance(h) => RuntimeValue::WeakInstance(*h),
                     crate::parsing::ast::Value::Object(m) => {
                         let mut map = crate::utils::collections::ObjectMap::default();
                         for (k, val_inner) in m.iter() {
@@ -4368,6 +4369,7 @@ fn runtime_value_to_ast_value(rv: &RuntimeValue) -> crate::parsing::ast::Value {
     use crate::parsing::ast::Value;
 
     match rv {
+        RuntimeValue::WeakInstance(h) => Value::WeakInstance(*h),
         RuntimeValue::Instance(instance) => instance.convert(runtime_value_to_ast_value),
         RuntimeValue::Int(i) => infer_int_value_type(*i),
         RuntimeValue::Float(f) => Value::F64(*f),
@@ -4853,6 +4855,7 @@ pub fn ast_value_to_runtime_value(v: &crate::parsing::ast::Value) -> RuntimeValu
         Value::BigInt(bi) => RuntimeValue::BigInt(bi.clone()),
         Value::Tuple(t) => RuntimeValue::Tuple(t.iter().map(ast_value_to_runtime_value).collect()),
         Value::Set(s) => RuntimeValue::Set(s.iter().map(ast_value_to_runtime_value).collect()),
+        Value::WeakInstance(h) => RuntimeValue::WeakInstance(*h),
         Value::Object(m) => {
             let mut map: crate::utils::collections::ObjectMap<RuntimeValue> =
                 crate::utils::collections::ObjectMap::default();

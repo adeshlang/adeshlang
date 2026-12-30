@@ -119,7 +119,7 @@ fn builtin_type(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, St
         Value::Error(le) => le.kind.label(),
         Value::ArcBinding(cell) => cell.kind(),
         Value::Share(_) => "share",
-        Value::Weak(_) => "weak",
+        Value::Weak(_) | Value::WeakInstance(_) => "weak",
         Value::LazyRange(..) => "range",
     };
     Ok(Value::Str(t.to_string()))

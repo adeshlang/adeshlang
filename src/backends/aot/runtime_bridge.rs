@@ -432,6 +432,7 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
         adesh_runtime::RuntimeValue::Tuple(arr) => {
             RuntimeValue::Tuple(arr.iter().map(adesh_rv_to_bridge_rv).collect())
         }
+        adesh_runtime::RuntimeValue::WeakInstance(h) => RuntimeValue::WeakInstance(*h),
         adesh_runtime::RuntimeValue::Instance(instance) => {
             adesh_rv_to_bridge_rv(&instance.fields())
         }
@@ -462,6 +463,7 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
 
 pub(crate) fn bridge_rv_to_adesh_rv(v: &RuntimeValue) -> adesh_runtime::RuntimeValue {
     match v {
+        RuntimeValue::WeakInstance(h) => adesh_runtime::RuntimeValue::WeakInstance(*h),
         RuntimeValue::Instance(instance) => instance.convert(bridge_rv_to_adesh_rv),
         RuntimeValue::Int(n) => adesh_runtime::RuntimeValue::Int(*n),
         RuntimeValue::Float(f) => adesh_runtime::RuntimeValue::Float(*f),
@@ -537,6 +539,7 @@ pub(super) fn ast_value_to_runtime_value(v: &Value) -> RuntimeValue {
         Value::I32(n) => RuntimeValue::Int(*n as i64),
         Value::F32(n) => RuntimeValue::F32(*n),
         Value::F64(n) => RuntimeValue::F64(*n),
+        Value::WeakInstance(h) => RuntimeValue::WeakInstance(*h),
         Value::Object(m) => {
             // NativeFn method tables must not be flattened to empty Objects —
             // callers that need dispatch use `store_nativefn_namespace` instead.
@@ -868,6 +871,7 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
     }
 
     match rv {
+        RuntimeValue::WeakInstance(h) => Value::WeakInstance(*h),
         RuntimeValue::Instance(instance) => {
             instance.convert(|value| runtime_value_to_ast_value_impl(value, depth, max_depth))
         }

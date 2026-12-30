@@ -140,7 +140,7 @@ impl Exec {
                     Value::F64(_) => "f64",
                     Value::ArcBinding(cell) => cell.kind(),
                     Value::Share(_) => "share",
-                    Value::Weak(_) => "weak",
+                    Value::Weak(_) | Value::WeakInstance(_) => "weak",
                     Value::LazyRange(..) => "range",
                 };
                 Ok(Value::Str(t.to_string()))

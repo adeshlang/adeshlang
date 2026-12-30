@@ -200,6 +200,8 @@ pub enum RuntimeValue {
     Function(CallableFunction),
     /// A class instance in a container
     Instance(InstanceRef),
+    /// Non-owning instance handle. Copying it never retains the referent.
+    WeakInstance(u64),
     /// Arbitrary precision integer for large numbers
     BigInt(BigInt),
     // Fixed-width integer types (unsigned)
@@ -462,6 +464,7 @@ impl RuntimeValue {
         }
 
         match self {
+            RuntimeValue::WeakInstance(_) => "<weak>".into(),
             RuntimeValue::Instance(instance) => instance.read().as_string_with_depth(depth + 1),
             RuntimeValue::Int(n) => {
                 // Fast path for integers using itoa
@@ -535,9 +538,6 @@ impl RuntimeValue {
                 }
             }
             RuntimeValue::Object(obj) => {
-                if weak_instance::observed(self).is_some() {
-                    return "<weak>".to_string();
-                }
                 if let Some(text) = instance_text(obj) {
                     return text;
                 }

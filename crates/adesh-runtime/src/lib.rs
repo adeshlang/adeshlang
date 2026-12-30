@@ -225,6 +225,8 @@ pub enum RuntimeValue {
     Object(SharedMap),
     /// A class instance that is a field, an element or part of another value.
     Instance(instance::InstanceRef),
+    /// Non-owning instance handle. Copying it never retains the referent.
+    WeakInstance(u64),
     Enum(std::sync::Arc<enum_value::EnumValue>),
     Ref(Box<RuntimeValue>),
     Function(usize),
@@ -342,6 +344,7 @@ impl PartialEq for RuntimeValue {
             (RuntimeValue::Tuple(a), RuntimeValue::Tuple(b)) => a == b,
             (RuntimeValue::Set(a), RuntimeValue::Set(b)) => a == b,
             (RuntimeValue::Object(a), RuntimeValue::Object(b)) => a == b,
+            (RuntimeValue::WeakInstance(a), RuntimeValue::WeakInstance(b)) => a == b,
             (RuntimeValue::Instance(a), RuntimeValue::Instance(b)) => a == b,
             (RuntimeValue::Enum(a), RuntimeValue::Enum(b)) => a.equals(b, |a, b| a == b),
             (RuntimeValue::Function(a), RuntimeValue::Function(b)) => a == b,
@@ -444,6 +447,7 @@ fn variant_index(v: &RuntimeValue) -> u8 {
         RuntimeValue::Instance(_) => 31,
         RuntimeValue::Enum(_) => 32,
         RuntimeValue::ArcCell(_) => 33,
+        RuntimeValue::WeakInstance(_) => 34,
     }
 }
 
@@ -616,9 +620,6 @@ impl RuntimeValue {
             }
             RuntimeValue::Enum(value) => value.to_string(),
             RuntimeValue::Object(obj) => {
-                if weak_instance::observed(self).is_some() {
-                    return "<weak>".to_string();
-                }
                 if let Some(RuntimeValue::String(class_name)) = obj.get(CLASS_TAG_KEY) {
                     let message = native_abi::is_error_class(class_name)
                         .then(|| error_message(self))
@@ -644,6 +645,7 @@ impl RuntimeValue {
             }
             RuntimeValue::Ref(inner) => inner.as_string(),
             RuntimeValue::Function(_) => "<fn>".to_string(),
+            RuntimeValue::WeakInstance(_) => "<weak>".into(),
             RuntimeValue::ArcCell(_) => "<arc binding>".into(),
             RuntimeValue::Closure(closure) => format!("{closure:?}"),
             RuntimeValue::VecDeque(d) => {
@@ -736,6 +738,7 @@ impl RuntimeValue {
             RuntimeValue::Object(_) | RuntimeValue::Instance(_) | RuntimeValue::Enum(_) => "object",
             RuntimeValue::Ref(inner) => inner.type_name(),
             RuntimeValue::ArcCell(_) => "arc binding",
+            RuntimeValue::WeakInstance(_) => "weak",
             RuntimeValue::Function(_) | RuntimeValue::Closure(_) => "function",
             RuntimeValue::VecDeque(_) => "VecDeque",
             RuntimeValue::HashSet(_) => "HashSet",
@@ -796,7 +799,7 @@ impl RuntimeValue {
                     .sum::<usize>()
             }
             RuntimeValue::Ref(inner) => 8 + inner.size_of_value(),
-            RuntimeValue::Instance(_) => 8,
+            RuntimeValue::Instance(_) | RuntimeValue::WeakInstance(_) => 8,
             RuntimeValue::Enum(value) => value.payload_size(),
             RuntimeValue::VecDeque(d) => 24 + d.iter().map(|v| v.size_of_value()).sum::<usize>(),
             RuntimeValue::HashSet(s) => 32 + s.iter().map(|k| k.len()).sum::<usize>(),
@@ -2401,7 +2404,7 @@ fn pretty_print_inner(
                 );
             }
         }
-        RuntimeValue::Object(obj) if obj.len() == 1 && obj.contains_key(weak_instance::KEY) => {
+        RuntimeValue::WeakInstance(_) => {
             output.push_str("<weak>");
         }
         RuntimeValue::Object(obj) => {

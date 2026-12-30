@@ -37,7 +37,7 @@ pub(crate) fn serde_json_to_runtime(v: &serde_json::Value) -> RuntimeValue {
 pub(crate) fn runtime_to_serde_json(v: &RuntimeValue) -> serde_json::Value {
     use serde_json::Value as JV;
     match v {
-        RuntimeValue::Null => JV::Null,
+        RuntimeValue::Null | RuntimeValue::WeakInstance(_) => JV::Null,
         RuntimeValue::Instance(instance) => instance.convert(runtime_to_serde_json),
         RuntimeValue::Bool(b) => JV::Bool(*b),
         RuntimeValue::Int(n) => JV::Number((*n).into()),

@@ -1121,13 +1121,10 @@ pub enum Value {
     ArcBinding(ArcBinding),
     /// Weak reference counting pointer
     Weak(WeakRef),
+    /// Non-owning compiled instance observer preserved by the formatting bridge.
+    WeakInstance(u64),
     /// Lazy range iterator (start, end, step) — avoids allocating a full Vec
     LazyRange(f64, f64, f64),
-}
-
-/// Whether `map` holds a weak reference to an instance made by compiled code.
-pub(crate) fn is_weak_instance_object(map: &crate::utils::collections::ObjectMap<Value>) -> bool {
-    map.len() == 1 && map.contains_key(adesh_runtime::weak_instance::KEY)
 }
 
 impl fmt::Debug for Value {
@@ -1238,7 +1235,7 @@ impl Value {
                     write!(f, ")")
                 }
             }
-            Object(map) if is_weak_instance_object(map) => write!(f, "<weak>"),
+            WeakInstance(_) => write!(f, "<weak>"),
             Object(map) => {
                 let is_method_instance = !map.is_empty()
                     && map
