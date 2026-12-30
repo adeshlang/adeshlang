@@ -7566,3 +7566,11 @@ fn compiled_arc_capture_rebinding_is_diagnosed_before_execution() {
         }
     }
 }
+
+#[test]
+fn mutable_arc_binding_counts_agree() {
+    assert_prints(
+        include_str!("fixtures/arc_rebinding.adesh"),
+        "false true\nfalse true\ntrue\ntrue 0 2",
+    );
+}

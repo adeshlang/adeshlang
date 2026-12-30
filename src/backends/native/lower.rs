@@ -4643,7 +4643,6 @@ impl<'a> FunctionLoweringContext<'a> {
             || self.is_arm_name(name)
     }
 
-    /// Static type of a variable: a local binding wins over a module global.
     pub(super) fn is_arc_cell(&self, name: &str) -> bool {
         self.boxed_vars.contains(name)
             && matches!(
@@ -4676,6 +4675,7 @@ impl<'a> FunctionLoweringContext<'a> {
         self.call_for_word("aot_arc_cell_store", &[cell, word])
     }
 
+    /// Static type of a variable: a local binding wins over a module global.
     fn var_type(&self, name: &str) -> Option<HirType> {
         if let Some((_, ty)) = self.arm_names.borrow().iter().rfind(|(n, _)| n == name) {
             return ty.clone();
@@ -22776,7 +22776,7 @@ fn collect_free_var_refs_expr(
 /// argument, stored into a field/collection/alias, or assigned to a non-local).
 /// Variables absent from this set can safely allocate closures/enums under the
 /// active `adesh_rt_scope_enter` token and be reclaimed at block/loop exit.
-fn compute_escaping_vars(stmts: &[HirStmt]) -> HashSet<String> {
+pub(crate) fn compute_escaping_vars(stmts: &[HirStmt]) -> HashSet<String> {
     compute_escaping_closures(stmts, &[], &HashMap::new())
 }
 
