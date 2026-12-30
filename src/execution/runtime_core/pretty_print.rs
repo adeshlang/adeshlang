@@ -491,6 +491,13 @@ fn pretty_print_inner(
             }
             pretty_print_inner(inner, options, output, depth, current_indent);
         }
+        Value::ArcBinding(_) => pretty_print_inner(
+            &value.read_binding(),
+            options,
+            output,
+            depth + 1,
+            current_indent,
+        ),
         Value::Share(strong_ref) => {
             let _ = write!(
                 output,

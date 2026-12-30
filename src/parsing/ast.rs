@@ -1083,6 +1083,9 @@ pub enum Value {
     Ref(Box<Value>, crate::types::value_optimized::BorrowHandle),
     /// Strong reference counting pointer
     Share(StrongRef),
+    /// Internal lexical binding shared by a frame and closure snapshots.
+    /// Only Share and Weak values may be stored in this cell.
+    ArcBinding(std::sync::Arc<std::sync::Mutex<Value>>),
     /// Weak reference counting pointer
     Weak(WeakRef),
     /// Lazy range iterator (start, end, step) — avoids allocating a full Vec
@@ -1103,6 +1106,16 @@ impl fmt::Debug for Value {
 }
 
 impl Value {
+    pub(crate) fn read_binding(&self) -> Self {
+        match self {
+            Self::ArcBinding(cell) => cell
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+            _ => self.clone(),
+        }
+    }
+
     /// Format with a maximum nesting depth to prevent stack overflow
     pub fn fmt_with_depth(&self, f: &mut fmt::Formatter<'_>, max_depth: usize) -> fmt::Result {
         self.fmt_depth_impl(f, max_depth, 0)
@@ -1242,6 +1255,9 @@ impl Value {
             EnumCtor(e, v) => write!(f, "{{tag: \"{}\", __enum: \"{}\"}}", v, e.name),
             Error(le) => f.write_str(&le.message),
             Promise(id) => write!(f, "<promise {}>", id),
+            ArcBinding(_) => self
+                .read_binding()
+                .fmt_depth_impl(f, max_depth, current_depth + 1),
             Share(sr) => {
                 let strong = sr.strong_count();
                 let weak = sr.weak_count();

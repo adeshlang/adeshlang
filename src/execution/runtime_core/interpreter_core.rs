@@ -2427,8 +2427,10 @@ impl Interpreter {
                 let frame = &mut self.envs[idx];
                 if let Some(names) = &frame.captured_names {
                     frame.values.retain(|name, value| {
-                        !matches!(value, Value::Share(_) | Value::Instance(_))
-                            || names.contains(name)
+                        !matches!(
+                            value,
+                            Value::Share(_) | Value::ArcBinding(_) | Value::Instance(_)
+                        ) || names.contains(name)
                     });
                 }
             }
@@ -3609,6 +3611,18 @@ impl Interpreter {
                 Value::I128(_) => "i128",
                 Value::F32(_) => "f32",
                 Value::F64(_) => "f64",
+                Value::ArcBinding(cell) => {
+                    if matches!(
+                        &*cell
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                        Value::Weak(_)
+                    ) {
+                        "weak"
+                    } else {
+                        "share"
+                    }
+                }
                 Value::Share(_) => "share",
                 Value::Weak(_) => "weak",
             };
@@ -5177,6 +5191,26 @@ impl Interpreter {
                     }
                 } else {
                     v = untyped_integer(v);
+                }
+                if let Some(Value::ArcBinding(cell)) = self.envs[id].values.get(name) {
+                    let mut current = cell
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !matches!(
+                        (&*current, &v),
+                        (Value::Share(_), Value::Share(_)) | (Value::Weak(_), Value::Weak(_))
+                    ) {
+                        LAST_ASSIGN_ERROR.with(|error| {
+                            *error.borrow_mut() = Some(format!(
+                                "incompatible assignment to mutable ARC capture '{name}'"
+                            ))
+                        });
+                        return false;
+                    }
+                    let old = std::mem::replace(&mut *current, v);
+                    drop(current);
+                    drop(old);
+                    return true;
                 }
                 // Update the existing binding in place without allocating a key.
                 *self.envs[id].values.get_mut(name).expect("binding exists") = v;
@@ -9711,6 +9745,18 @@ impl Interpreter {
                     Value::I128(_) => "i128",
                     Value::F32(_) => "f32",
                     Value::F64(_) => "f64",
+                    Value::ArcBinding(cell) => {
+                        if matches!(
+                            &*cell
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                            Value::Weak(_)
+                        ) {
+                            "weak"
+                        } else {
+                            "share"
+                        }
+                    }
                     Value::Share(_) => "share",
                     Value::Weak(_) => "weak",
                     Value::LazyRange(..) => "range",
@@ -11012,7 +11058,10 @@ impl Interpreter {
             crate::execution::runtime_core::interpreter::env::closure_names(params, body)
         {
             captured.retain(|name, value| {
-                !matches!(value, Value::Share(_) | Value::Instance(_)) || names.contains(name)
+                !matches!(
+                    value,
+                    Value::Share(_) | Value::ArcBinding(_) | Value::Instance(_)
+                ) || names.contains(name)
             });
             let mut scope = Some(env);
             while let Some(id) = scope {
@@ -11031,6 +11080,19 @@ impl Interpreter {
             }
         } else {
             self.mark_env_captured(env);
+        }
+        // Snapshot the binding itself, not a second owner of its old value.
+        // This also keeps callbacks moved to a separate interpreter in sync.
+        for (name, value) in &mut captured {
+            if matches!(value, Value::Share(_) | Value::Weak(_))
+                && let Some(binding) = statement_helpers::binding_of(&self.envs, env, name)
+                && let Some(slot @ (Value::Share(_) | Value::Weak(_))) =
+                    self.envs[binding.env].values.get_mut(&binding.name)
+            {
+                let original = std::mem::replace(slot, Value::Null);
+                *slot = Value::ArcBinding(Arc::new(std::sync::Mutex::new(original)));
+                *value = slot.clone();
+            }
         }
         Ok(Value::UserFunction(UserFn {
             name: "<anon>".into(),

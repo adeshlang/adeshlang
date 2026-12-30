@@ -51,6 +51,18 @@ pub fn format_value_type(val: &Value) -> &'static str {
         Value::Promise(_) => "promise",
         Value::Error(_) => "error",
         Value::Ref(_, _) => "reference",
+        Value::ArcBinding(cell) => {
+            if matches!(
+                &*cell
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                Value::Weak(_)
+            ) {
+                "weak"
+            } else {
+                "share"
+            }
+        }
         Value::Share(_) => "share",
         Value::Weak(_) => "weak",
     }

@@ -190,7 +190,7 @@ pub fn get_fast(envs: &mut Vec<Env>, env: usize, name: &str) -> Option<Value> {
     const MAX_LOOKUP_DEPTH: usize = 100;
     while let Some(id) = c {
         if let Some(vref) = value_in(envs, id, name) {
-            return Some(vref.clone());
+            return Some(vref.read_binding());
         }
         c = envs[id].enclosing;
         depth += 1;
@@ -228,7 +228,7 @@ pub fn get_checked(envs: &[Env], env: usize, name: &str) -> Result<Option<Value>
         }
         current = scope.enclosing;
     }
-    Ok(value.cloned())
+    Ok(value.map(Value::read_binding))
 }
 
 /// Optimized variable lookup with depth limit for safety
@@ -245,7 +245,7 @@ pub fn get(envs: &[Env], env: usize, name: &str) -> Option<Value> {
 
     while let Some(id) = c {
         if let Some(v) = value_in(envs, id, name) {
-            return Some(v.clone());
+            return Some(v.read_binding());
         }
         c = envs[id].enclosing;
         depth += 1;
@@ -294,7 +294,7 @@ pub fn get_with_env(envs: &[Env], env: usize, name: &str) -> Option<(usize, Valu
 
     while let Some(id) = c {
         if let Some(v) = value_in(envs, id, name) {
-            return Some((id, v.clone()));
+            return Some((id, v.read_binding()));
         }
         c = envs[id].enclosing;
         depth += 1;

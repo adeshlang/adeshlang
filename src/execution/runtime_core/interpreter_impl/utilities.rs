@@ -326,6 +326,7 @@ pub fn value_to_string(value: &Value) -> String {
         Value::BoundNative(_, _) => "<bound native>".to_string(),
         Value::Ref(inner, _) => format!("&{}", value_to_string(inner)),
         Value::Error(e) => format!("Error: {}", e.message),
+        Value::ArcBinding(_) => value_to_string(&value.read_binding()),
         Value::Share(strong_ref) => {
             format!(
                 "<share strong_count={} weak_count={} value={}>",
