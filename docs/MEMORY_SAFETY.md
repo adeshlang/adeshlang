@@ -8212,3 +8212,35 @@ counters before notifying the join waiter. The callback runs outside its
 callback mutex. The test `join_wake_observes_failure_and_cancellation_accounting`
 samples the counters synchronously at wake. This test does not establish the
 ordering of normal completion or competing polls of ABI future handles.
+
+### Ownership and allocation checks on the P0 branch
+
+* Weak dispatch respects block shadowing. Native return inference examines
+  branch-local weak declarations independently. Assignments and unsupported
+  control flow prevent this inference. An escaping native closure records
+  strong, weak and ordinary owned captures separately. The ownership masks
+  cover positions 0 through 63. An owned capture outside this range is
+  rejected. Interpreter lambdas with unanalyzed expressions retain the full
+  environment conservatively.
+* An ABI future has at most one active poller. Cancellation publishes a
+  terminal state once. If a poll is in progress it keeps the frame until it
+  returns. A pending poll then performs cancellation cleanup. A premature
+  result read returns zero without consuming the entry. Check the poll
+  status to distinguish pending from a completed zero result.
+* Dynamic writes to declared integer fields must preserve the previous
+  value on failure. The host JITs box unsigned field values above the signed
+  word range at dynamic boundaries. An unsigned maximum must print as
+  18446744073709551615.
+* Checked allocation validates element-count multiplication. The interpreter
+  and Cranelift heap releases byte storage on free and retains metadata for
+  stale-access diagnostics. A live byte equal to the debug poison pattern is
+  valid. The retained metadata still costs memory per historical allocation.
+* Ring pop transfers its element. Explicit cycle detection and breaking
+  visit live ring slots, binary heaps and priority queues. Breaking an edge
+  replaces the value with null and restores heap ordering. This operation
+  requires an explicit request and does not collect arbitrary cycles.
+
+The regression cases are in `tests/native_correctness_test.rs`,
+`crates/adesh-runtime/tests/phase20_runtime_tests.rs`, the runtime closure
+and container tests, and the common heap unit tests. Host execution results
+do not certify every target or every coroutine interleaving.
