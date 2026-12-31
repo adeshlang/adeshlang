@@ -6,7 +6,7 @@ This guide covers the architecture, dataset collection, compiler validation, tra
 
 ## Overview & Objective
 
-The `ai/` project builds a small, lightweight, highly accurate language model specialized exclusively for **AdeshLang v0.3.0**.
+The `ai/` project builds a small, lightweight, highly accurate language model specialized exclusively for **AdeshLang v0.4.0**.
 
 Key capabilities:
 - **Understanding AdeshLang syntax & semantics**

@@ -17,7 +17,7 @@
 //! ```json
 //! {
 //!   "schema": 2,
-//!   "adeshVersion": "0.3.0",
+//!   "adeshVersion": "0.4.0",
 //!   "defaultComponents": ["llvm", "mlir"],
 //!   "components": {
 //!     "llvm": { "version": "18.1.8", "required": true,  "description": "..." },
@@ -227,7 +227,7 @@ mod tests {
 
     const SAMPLE: &str = r#"{
       "schema": 2,
-      "adeshVersion": "0.3.0",
+      "adeshVersion": "0.4.0",
       "defaultComponents": ["llvm"],
       "components": {
         "llvm": { "version": "18.1.8", "required": true, "description": "AOT" },
@@ -244,7 +244,7 @@ mod tests {
     fn parses_and_validates_schema() {
         let m = parse_manifest(SAMPLE).expect("valid manifest");
         assert_eq!(m.schema, 2);
-        assert_eq!(m.adesh_version, "0.3.0");
+        assert_eq!(m.adesh_version, "0.4.0");
     }
 
     #[test]

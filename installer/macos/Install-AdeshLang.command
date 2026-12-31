@@ -19,7 +19,7 @@
 # install.sh. The .pkg distribution is notarized and needs no such step.
 set -euo pipefail
 
-VERSION="0.3.0"
+VERSION="0.4.0"
 
 # This file lives in the "AdeshLang" folder at the root of the DMG, next to
 # bin/, std/, config/ and licenses/.

@@ -291,7 +291,7 @@ class _SplashScreenState extends State<SplashScreen>
                   child: FadeTransition(
                     opacity: _fadeAnimation,
                     child: Text(
-                      'v0.1.0 (AdeshLang v0.3.0) • Tap anywhere to start',
+                      'v0.1.0 (AdeshLang v0.4.0) • Tap anywhere to start',
                       style: TextStyle(
                         fontSize: 11,
                         color: AppTheme.textSecondary.withValues(alpha: 0.6),

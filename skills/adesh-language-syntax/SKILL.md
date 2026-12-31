@@ -1,6 +1,6 @@
 ---
 name: adesh-language-syntax
-description: Exact AdeshLang 0.3.0 syntax, lexer keywords, operators, literals, template formatting, type aliases, and common syntax traps vs Rust/TypeScript/Python.
+description: Exact AdeshLang 0.4.0 syntax, lexer keywords, operators, literals, template formatting, type aliases, and common syntax traps vs Rust/TypeScript/Python.
 ---
 
 # AdeshLang Language Syntax & Traps

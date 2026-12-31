@@ -21,7 +21,7 @@ fn inc(x: number): number { return x + 1; }
  * @example
  * let g = new Greeter("Anita");
  * g.say();
- * @since 0.3.0
+ * @since 0.4.0
  */
 class Greeter {
   fn init(name) { this.name = name; }

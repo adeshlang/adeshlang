@@ -1,6 +1,6 @@
 # AdeshLang Memory Safety Analysis Report
 
-> Generated: 2026-08-25 · Interpreter `dev` profile · AdeshLang v0.3.0
+> Generated: 2026-08-25 · Interpreter `dev` profile · AdeshLang v0.4.0
 
 ---
 

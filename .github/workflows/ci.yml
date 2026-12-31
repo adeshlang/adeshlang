@@ -203,7 +203,7 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-  # Part 2 of docs/NATIVE_QUALITY_GUIDE.md. These suites take long enough that
+  # Part 2 of docs/compiler-and-runtime/NATIVE_QUALITY_GUIDE.md. These suites take long enough that
   # they belong here rather than on a development machine. `cargo test
   # --workspace` above also builds them; this job is the one that names them
   # and runs the instruction-count gate.

@@ -6,7 +6,7 @@ usage() {
 }
 
 arch="${1:-}"
-version="${2:-0.3.0}"
+version="${2:-0.4.0}"
 case "$arch" in
   amd64) stage_arch="x86_64" ;;
   arm64) stage_arch="aarch64" ;;

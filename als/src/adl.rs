@@ -257,14 +257,14 @@ static LOCKFILE_FIELDS: &[AdlField] = &[
         "Version of the Adesh compiler that generated this lockfile.",
     )
     .semver()
-    .snippet("compiler-version = \"${1:0.3.0}\""),
+    .snippet("compiler-version = \"${1:0.4.0}\""),
     AdlField::new(
         "adl-version",
         "semver string",
         "Version of the ADL package manager that generated this lockfile.",
     )
     .semver()
-    .snippet("adl-version = \"${1:0.3.0}\""),
+    .snippet("adl-version = \"${1:0.4.0}\""),
     AdlField::new(
         "package-id",
         "string",
@@ -2995,7 +2995,7 @@ mod tests {
 
     #[test]
     fn test_diagnostics_lockfile_valid() {
-        let content = "lock {\n  version = \"1\"\n  generated-at = \"2026-01-01T00:00:00Z\"\n  compiler-version = \"0.3.0\"\n  adl-version = \"0.3.0\"\n  package-id = \"test\"\n  dependencies = []\n  signature = \"abc123\"\n}\n";
+        let content = "lock {\n  version = \"1\"\n  generated-at = \"2026-01-01T00:00:00Z\"\n  compiler-version = \"0.4.0\"\n  adl-version = \"0.4.0\"\n  package-id = \"test\"\n  dependencies = []\n  signature = \"abc123\"\n}\n";
         let diags = compute_adl_diagnostics(content, &make_url("adesh.lock.adl"));
         assert!(
             diags.is_empty(),

@@ -4936,7 +4936,7 @@ For questions or issues:
 ## Version History
 
 - **v1.0** (Jan 18, 2026) - Initial migration guide
-- Covers AdeshLang v0.3.0+
+- Covers AdeshLang v0.4.0+
 - Applies to all backends
 
 **Status:** ✅ Complete and Ready for Use
@@ -5537,7 +5537,7 @@ Run benchmarks:
 ## Version History
 
 - **v1.0** (Jan 18, 2026) - Initial benchmarks
-- All measurements with AdeshLang v0.3.0
+- All measurements with AdeshLang v0.4.0
 - Results may vary by hardware
 
 **Status:** ✅ Complete and Verified
@@ -8319,7 +8319,7 @@ Successfully completed comprehensive generic naming transformation, replacing "A
 **File:** `Readme.md`
 
 **Replacements (9 instances):**
-1. Title: `# AdeshLang v0.3.0` → `# MyLang v0.3.0`
+1. Title: `# AdeshLang v0.4.0` → `# MyLang v0.4.0`
 2. Overview: "AdeshLang is..." → "MyLang is..."
 3. Section: "Why AdeshLang?" → "Why MyLang?"
 4. Example: `print("Hello, AdeshLang!")` → `print("Hello, World!")`

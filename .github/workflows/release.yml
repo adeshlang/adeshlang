@@ -945,7 +945,7 @@ jobs:
             tag="${REF#refs/tags/}"
           else
             version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-            tag="v${version:-0.3.0}"
+            tag="v${version:-0.4.0}"
           fi
 
           echo "tag=$tag" >> "$GITHUB_OUTPUT"

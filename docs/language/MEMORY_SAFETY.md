@@ -1058,7 +1058,7 @@ Implementation inspired by:
 ---
 
 *Implementation completed on January 2, 2026*  
-*AdeshLang v0.3.0*
+*AdeshLang v0.4.0*
 
 
 ---
@@ -3265,7 +3265,7 @@ The system is designed to prevent common memory safety issues while maintaining 
 
 # AdeshLang Memory Safety Comprehensive Audit Report
 **Date:** January 6, 2026  
-**Version:** v0.3.0  
+**Version:** v0.4.0  
 **Auditor:** AdeshLang Core Team  
 **Purpose:** Complete assessment for compile-time memory safety redesign
 
@@ -5659,7 +5659,7 @@ AdeshLang's memory safety implementation represents a significant achievement:
 
 **Remaining Work**: ~4-6 weeks to complete Phase 4-6 enhancements
 
-**Recommendation**: Ship v0.2.1 with current implementation + improved documentation, then iterate on advanced features in v0.3.0.
+**Recommendation**: Ship v0.2.1 with current implementation + improved documentation, then iterate on advanced features in v0.4.0.
 
 ---
 

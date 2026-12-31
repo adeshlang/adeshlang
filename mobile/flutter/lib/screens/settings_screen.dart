@@ -99,7 +99,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(fontSize: 13, height: 1.4),
               ),
               const SizedBox(height: 16),
-              _buildInfoRow('Language Version', 'AdeshLang v0.3.0'),
+              _buildInfoRow('Language Version', 'AdeshLang v0.4.0'),
               _buildInfoRow('Engine', 'Native Rust Interpreter'),
               _buildInfoRow('Backend', 'ExecutionBackend::Interpreter'),
               _buildInfoRow('Bridge', 'C-ABI FFI (Zero Overhead)'),

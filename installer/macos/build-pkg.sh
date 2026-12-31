@@ -29,7 +29,7 @@
 # convention; std/, config/, licenses/ are filled from repo sources when the
 # dist dir lacks them).
 #
-# Output: dist/AdeshLang-0.3.0-<arch>-macos.pkg  |  arch in {arm64, x86_64}
+# Output: dist/AdeshLang-0.4.0-<arch>-macos.pkg  |  arch in {arm64, x86_64}
 set -euo pipefail
 
 usage() {
@@ -44,7 +44,7 @@ Environment:
   ADESH_SIGNING_IDENTITY  Developer ID Installer identity -> productbuild --sign
   ADESH_NOTARY_PROFILE    notarytool keychain profile     -> notarize + staple
 
-Output: dist/AdeshLang-0.3.0-<arch>-macos.pkg
+Output: dist/AdeshLang-0.4.0-<arch>-macos.pkg
 EOF
 }
 
@@ -85,7 +85,7 @@ esac
 
 # Version: from the workspace Cargo.toml (like scripts/release/package_unix.sh).
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)"
-[[ -n "$VERSION" ]] || VERSION="0.3.0"
+[[ -n "$VERSION" ]] || VERSION="0.4.0"
 
 DIST_DIR="$ROOT/dist/macos-$ARCH"
 if [[ ! -d "$DIST_DIR/bin" ]]; then
@@ -232,7 +232,7 @@ pkgbuild \
 DIST_XML="$WORK/Distribution"
 cp "$SCRIPTS_DIR/choices.xml" "$DIST_XML"
 # Keep the committed XML's version attribute in sync with the build. The
-# pattern only matches version="0.3.0" (safe: nothing else in the file).
+# pattern only matches version="0.4.0" (safe: nothing else in the file).
 sed -i '' -e "s/version=\"0\.3\.0\"/version=\"$VERSION\"/g" "$DIST_XML"
 echo "==> using Distribution: $SCRIPTS_DIR/choices.xml"
 

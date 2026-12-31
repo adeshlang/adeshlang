@@ -475,7 +475,7 @@ mod stress_tests {
             "║                      Phase 7 Complete Backend Stress Test                      ║"
         );
         println!(
-            "║                           AdeshLang v0.3.0 - Feb 2026                          ║"
+            "║                           AdeshLang v0.4.0 - Feb 2026                          ║"
         );
         println!(
             "╚════════════════════════════════════════════════════════════════════════════════╝"

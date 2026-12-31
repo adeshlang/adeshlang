@@ -1,6 +1,6 @@
 # AdeshLang Overview
 
-AdeshLang (`v0.3.0`) is a statically-typed, zero-GC, multi-backend programming language with compile-time memory safety, deterministic ownership, and a self-contained native toolchain (`adesh-codegen`, ADOB object format, and `adeshlink`).
+AdeshLang (`v0.4.0`) is a statically-typed, zero-GC, multi-backend programming language with compile-time memory safety, deterministic ownership, and a self-contained native toolchain (`adesh-codegen`, ADOB object format, and `adeshlink`).
 
 Verified entry points:
 - Compiler CLI: `adesh` (`src/main.rs`)

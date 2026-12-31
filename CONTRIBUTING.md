@@ -207,17 +207,17 @@ during test runs.
 The documentation hub is [`docs/README.md`](docs/README.md). When you change behavior:
 
 - Update the relevant guide (e.g. [`docs/language-reference.md`](docs/language-reference.md),
-  [`docs/type-system-guide.md`](docs/type-system-guide.md),
-  [`docs/memory-safety-guide.md`](docs/memory-safety-guide.md)).
+  [`docs/language/type-system-guide.md`](docs/language/type-system-guide.md),
+  [`docs/language/memory-safety-guide.md`](docs/language/memory-safety-guide.md)).
 - Add or update a runnable example in [`examples/`](examples/) if your change introduces a
   user-facing capability.
 - **Truth policy (2026-10-05):** every capability claim must reference an
   execution test. A capability is "implemented" only when a produced
   artifact is executed and its behavior asserted in CI; emitting bytes is
-  "emission", not "support". `CURRENT_STATE.md` is the canonical status
+  "emission", not "support". `doc_status/CURRENT_STATE.md` is the canonical status
   document — update it and any dependent status docs
-  (`TARGET_MATRIX.md`, `ARCHITECTURE_GAPS.md`, `TOOLCHAIN_CAPABILITIES.md`,
-  `ABI_MATRIX.md`, `linker/docs/abi_v1.md`, and the docs-website compiler
+  (`doc_status/TARGET_MATRIX.md`, `doc_status/ARCHITECTURE_GAPS.md`, `doc_status/TOOLCHAIN_CAPABILITIES.md`,
+  `doc_status/ABI_MATRIX.md`, `linker/docs/abi_v1.md`, and the docs-website compiler
   pages) in the same PR.
 
 ## Reporting Issues

@@ -16,7 +16,7 @@ impl HttpClient {
     pub fn new(mode: AiMode, timeout_ms: u64) -> Result<Self> {
         let inner = Client::builder()
             .timeout(Duration::from_millis(timeout_ms.max(1_000)))
-            .user_agent("adesh-ai/0.3.0")
+            .user_agent("adesh-ai/0.4.0")
             .build()
             .map_err(|e| AiError::Http(e.to_string()))?;
         Ok(Self { inner, mode })

@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "adeshVersion": "0.3.0",
+  "adeshVersion": "0.4.0",
   "defaultComponents": ["llvm"],
   "components": {
     "llvm": {

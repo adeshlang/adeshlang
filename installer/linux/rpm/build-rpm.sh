@@ -8,7 +8,7 @@ usage() {
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 arch="${1:-}"
 version="${2:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n1)}"
-[[ -n "$version" ]] || version="0.3.0"
+[[ -n "$version" ]] || version="0.4.0"
 # Legacy note: --with-toolchain (third argument) is accepted and ignored.
 # The Adesh native toolchain now ships inside the package itself; external
 # LLVM is registered separately via `adesh toolchain --external install`.

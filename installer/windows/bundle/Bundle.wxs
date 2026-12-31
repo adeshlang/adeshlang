@@ -11,7 +11,7 @@
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
       xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
-  <?define ProductVersion = "0.3.0.0" ?>
+  <?define ProductVersion = "0.4.0.0" ?>
   <?define MsiPath = "$(var.MsiPath)" ?>
 
   <Bundle Name="AdeshLang"

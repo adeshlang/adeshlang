@@ -1,5 +1,5 @@
 Name:           adeshlang
-Version:        0.3.0
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        AdeshLang compiler, package manager, language server, and editor
 License:        AdeshLang License v2.0
@@ -82,7 +82,7 @@ fi
 %config(noreplace) %{_sysconfdir}/profile.d/adeshlang.sh
 
 %changelog
-* Thu Jan 01 2026 AdeshLang Team <team@adeshlang.org> - 0.3.0-1
+* Thu Jan 01 2026 AdeshLang Team <team@adeshlang.org> - 0.4.0-1
 - Initial AdeshLang Linux package
 - Bundle the self-contained native toolchain (codegen, adeshlink, ADOB,
   runtime); external LLVM is an opt-in bridge, not an install requirement

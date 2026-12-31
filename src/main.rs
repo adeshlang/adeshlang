@@ -62,7 +62,7 @@ use adeshlang::execution::runtime::Interpreter;
  *
  * @author: Ajay Tainwala
  * @github: https://github.com/adeshlang/adeshlang
- * @version: 0.3.0
+ * @version: 0.4.0
  */
 use colored::control;
 use std::time::Instant;

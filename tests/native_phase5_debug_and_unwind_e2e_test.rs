@@ -111,7 +111,7 @@ fn test_dwarf5_debug_line_state_machine_format() {
 #[test]
 fn test_dwarf5_debug_info_and_abbrev_generation() {
     let str_sec =
-        Dwarf5Generator::synthesize_debug_str(&["main.adesh", "adeshc 0.3.0", "calculate", "main"]);
+        Dwarf5Generator::synthesize_debug_str(&["main.adesh", "adeshc 0.4.0", "calculate", "main"]);
     assert_eq!(str_sec.name, ".debug_str");
 
     let abbrev_sec = Dwarf5Generator::synthesize_debug_abbrev();

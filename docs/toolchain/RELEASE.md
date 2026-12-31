@@ -126,10 +126,10 @@ What it does, in order:
    `adesh build` dies on `undefined reference to aot_*`. If the archive is
    genuinely absent, produce it with
    `scripts/build-runtime-archives.sh --profile release --targets "x86_64-pc-windows-msvc"`
-5. Writes `dist\AdeshLang-0.3.0-x86_64-windows-portable.zip`
+5. Writes `dist\AdeshLang-0.4.0-x86_64-windows-portable.zip`
 6. If `ISCC.exe` is available, compiles
    `installer\windows\installer.iss` →
-   `installer\windows\Output\AdeshLang-0.3.0-x86_64-windows-setup.exe`.
+   `installer\windows\Output\AdeshLang-0.4.0-x86_64-windows-setup.exe`.
    `VerifyNativeToolchain` accepts `lib\adesh_runtime.lib` or
    `lib\<triple>\adesh_runtime.lib`; the pre-split `adeshlang.lib` is no longer
    listed as "the runtime library" — it is the cdylib's DLL import library and
@@ -146,7 +146,7 @@ Requires the staged `dist\windows-x86_64\` from step 3.1:
 ```powershell
 $env:Path = "$env:USERPROFILE\.dotnet\tools;$env:Path"
 powershell -ExecutionPolicy Bypass -File installer\windows\msi\build-msi.ps1
-# -> dist\windows-x86_64\AdeshLang-0.3.0-x86_64-windows.msi
+# -> dist\windows-x86_64\AdeshLang-0.4.0-x86_64-windows.msi
 ```
 
 The MSI registers machine-wide `ADESH_HOME` and `PATH` only. The native
@@ -162,7 +162,7 @@ Requires the MSI from step 3.2:
 ```powershell
 $env:Path = "$env:USERPROFILE\.dotnet\tools;$env:Path"
 powershell -ExecutionPolicy Bypass -File installer\windows\bundle\build-bundle.ps1
-# -> dist\windows-x86_64\AdeshLang-0.3.0-x86_64-windows-bootstrapper.exe
+# -> dist\windows-x86_64\AdeshLang-0.4.0-x86_64-windows-bootstrapper.exe
 ```
 
 The bundle chains only the MSI: it downloads nothing at install time (no
@@ -190,7 +190,7 @@ Explicit arguments (useful for cross-builds):
 ```bash
 ./scripts/release/package_unix.sh <version> <arch> <os> <target-triple>
 # example:
-./scripts/release/package_unix.sh 0.3.0 aarch64 linux aarch64-unknown-linux-gnu
+./scripts/release/package_unix.sh 0.4.0 aarch64 linux aarch64-unknown-linux-gnu
 ```
 
 Cross-compiling requires the target's Rust std library:
@@ -230,7 +230,7 @@ triples and uploads them as artifacts.
 ```bash
 # Debian/Ubuntu (amd64 | arm64)
 bash installer/linux/deb/build-deb.sh amd64
-# -> dist/adeshlang_0.3.0_amd64.deb
+# -> dist/adeshlang_0.4.0_amd64.deb
 
 # RPM (x86_64 | aarch64)
 bash installer/linux/rpm/build-rpm.sh x86_64
@@ -249,7 +249,7 @@ bash installer/linux/rpm/build-rpm.sh x86_64 --with-toolchain
 # pinned LLVM toolchain download.
 curl -fsSL https://raw.githubusercontent.com/adeshlang/adeshlang/main/installer/linux/install.sh | bash
 # or offline/air-gapped with a pre-downloaded tarball:
-bash install.sh AdeshLang-0.3.0-x86_64-linux-gnu.tar.xz
+bash install.sh AdeshLang-0.4.0-x86_64-linux-gnu.tar.xz
 ```
 
 ---
@@ -259,8 +259,8 @@ bash install.sh AdeshLang-0.3.0-x86_64-linux-gnu.tar.xz
 ### 5.1 Stage + build the tarball (also feeds pkg/dmg)
 
 ```bash
-./scripts/release/package_unix.sh 0.3.0 arm64 macos aarch64-apple-darwin
-# -> dist/AdeshLang-0.3.0-macos-arm64.tar.xz  (staging: dist/macos-arm64/)
+./scripts/release/package_unix.sh 0.4.0 arm64 macos aarch64-apple-darwin
+# -> dist/AdeshLang-0.4.0-macos-arm64.tar.xz  (staging: dist/macos-arm64/)
 ```
 
 ### 5.2 .pkg installer
@@ -268,7 +268,7 @@ bash install.sh AdeshLang-0.3.0-x86_64-linux-gnu.tar.xz
 ```bash
 chmod +x installer/macos/build-pkg.sh
 ./installer/macos/build-pkg.sh arm64
-# -> dist/AdeshLang-0.3.0-arm64-macos.pkg
+# -> dist/AdeshLang-0.4.0-arm64-macos.pkg
 # (--with-toolchain is a deprecated no-op: the native toolchain is bundled)
 ```
 
@@ -283,7 +283,7 @@ external LLVM bridge is registered separately with
 ```bash
 chmod +x installer/macos/build-dmg.sh
 ./installer/macos/build-dmg.sh arm64
-# -> dist/AdeshLang-0.3.0-arm64-macos.dmg
+# -> dist/AdeshLang-0.4.0-arm64-macos.dmg
 ```
 
 The image contains an `AdeshLang/` folder (bin, std, config, licenses, ai)
@@ -346,7 +346,7 @@ The automated path builds all five host platforms from a tag.
    default to `github.com/adeshlang/adeshlang`; the `ADESH_REPO` env var
    overrides it everywhere if the migration destination changes.
 
-### 7.2 Version bump checklist (0.3.0 → 0.4.0 example)
+### 7.2 Version bump checklist (0.4.0 → 0.4.0 example)
 
 | File | What changes |
 |------|--------------|
@@ -396,7 +396,7 @@ gh release create v<version> dist/* \
 sha256sum dist/* > dist/SHA256SUMS.txt && gh release upload v<version> dist/SHA256SUMS.txt --repo adeshlang/adeshlang
 ```
 
-`<version>` is the version in `Cargo.toml` (currently `0.3.0`); the packaging
+`<version>` is the version in `Cargo.toml` (currently `0.4.0`); the packaging
 scripts in §3–§5 read it from there, so the artifact file names and the release
 tag must use the same value.
 

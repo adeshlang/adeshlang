@@ -249,7 +249,7 @@ The `decorator` keyword in AdeshLang is now **justified and valuable**:
 ---
 
 *Implemented: January 2026*
-*Version: AdeshLang v0.3.0*
+*Version: AdeshLang v0.4.0*
 
 
 ---

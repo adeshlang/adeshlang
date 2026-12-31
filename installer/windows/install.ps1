@@ -21,7 +21,7 @@ $Arch = if ([System.Environment]::Is64BitOperatingSystem) {
 
 # 2. Determine version
 if (-not $Version) {
-    $Version = "0.3.0"
+    $Version = "0.4.0"
 }
 
 $Repo = "adeshlang/adeshlang"

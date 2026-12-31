@@ -1891,7 +1891,7 @@ fn render_info_page(f: &mut Frame, app: &App, area: Rect) {
 
     let text = vec![
         Line::from("✨ AdeshLang Modern Production TUI Editor"),
-        Line::from("Version 0.3.0 | Cross-Platform"),
+        Line::from("Version 0.4.0 | Cross-Platform"),
         Line::from("Features: Multi-Pane Splits, Git & GitHub Integration,"),
         Line::from("          VSCode Smart Brackets & Overtyping,"),
         Line::from("          Adesh Compiler Tools (AST, Bytecode, Check),"),

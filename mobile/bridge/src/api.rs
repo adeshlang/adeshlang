@@ -141,5 +141,5 @@ pub unsafe extern "C" fn adesh_free_string(ptr: *mut c_char) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_get_version() -> *mut c_char {
-    string_to_c_str("AdeshLang v0.3.0 (Mobile Bridge)".to_string())
+    string_to_c_str("AdeshLang v0.4.0 (Mobile Bridge)".to_string())
 }

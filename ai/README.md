@@ -1,6 +1,6 @@
 # AdeshLang AI (`ai/`)
 
-Lightweight, specialized language model designed exclusively for **AdeshLang v0.3.0**.
+Lightweight, specialized language model designed exclusively for **AdeshLang v0.4.0**.
 
 ## Purpose
 

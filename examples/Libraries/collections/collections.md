@@ -169,7 +169,7 @@ import Collections;
 
 let map = Collections.HashMap();
 map.insert("language", "AdeshLang");
-map.insert("version", "0.3.0");
+map.insert("version", "0.4.0");
 
 print("Language: ", map.get("language"));
 print("Keys: ", map.keys());

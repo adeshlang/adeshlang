@@ -11,7 +11,7 @@
   and can be deployed separately after installation if desired.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <?define ProductVersion = "0.3.0" ?>
+  <?define ProductVersion = "0.4.0" ?>
   <?define UpgradeCode = "{4F58AA4C-3B54-4D7E-86B9-8B43F7C5E1B8}" ?>
 
   <Package Name="AdeshLang"

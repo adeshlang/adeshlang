@@ -3,12 +3,12 @@
 
 Traverses `examples/` recursively (not relying solely on the pre-generated
 manifest), cross-checks classifications against
-`docs/three-engine-audit/examples_inventory.json`, executes every eligible
+`doc_status/three-engine-audit/examples_inventory.json`, executes every eligible
 STANDALONE, MULTI_FILE (via entry file), and INTERACTIVE (via controlled stdin)
 program independently on the Interpreter and Adesh Native JIT,
 and produces:
-  - docs/three-engine-audit/full_audit_summary.json
-  - docs/three-engine-audit/FULL_AUDIT_REPORT.md
+  - doc_status/three-engine-audit/full_audit_summary.json
+  - doc_status/three-engine-audit/FULL_AUDIT_REPORT.md
 """
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ def main() -> int:
     examples_dir = root / "examples"
     discovered = sorted(examples_dir.rglob("*.adesh"))
 
-    inv_path = root / "docs" / "three-engine-audit" / "examples_inventory.json"
+    inv_path = root / "doc_status" / "three-engine-audit" / "examples_inventory.json"
     inv_data = json.loads(inv_path.read_text(encoding="utf-8"))
     inv_items = inv_data if isinstance(inv_data, list) else inv_data.get("examples", inv_data.get("items", []))
     class_map: dict[str, str] = {}
@@ -206,7 +206,7 @@ def main() -> int:
         "per_engine_exit0_identity_ok": dict(per_engine_ok),
     }
 
-    out_json = root / "docs" / "three-engine-audit" / "full_audit_summary.json"
+    out_json = root / "doc_status" / "three-engine-audit" / "full_audit_summary.json"
     out_json.write_text(json.dumps({"summary": summary, "records": records}, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
     return 0

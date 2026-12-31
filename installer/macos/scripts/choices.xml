@@ -19,7 +19,7 @@
       "/Library/Application Support/AdeshLang" and min OS 12 -> core.pkg
     - product archive: productbuild run with this Distribution, the package
       path set to the folder holding core.pkg, and an optional signing
-      identity -> AdeshLang-0.3.0-<arch>-macos.pkg
+      identity -> AdeshLang-0.4.0-<arch>-macos.pkg
 
   Identifiers are reverse-DNS: org.adeshlang.pkg.core.
 -->
@@ -34,14 +34,14 @@
         </allowed-os-versions>
     </volume-check>
 
-    <pkg-ref id="org.adeshlang.pkg.core" version="0.3.0">core.pkg</pkg-ref>
+    <pkg-ref id="org.adeshlang.pkg.core" version="0.4.0">core.pkg</pkg-ref>
 
     <choices-outline>
         <line choice="core"/>
     </choices-outline>
 
     <choice id="core"
-            title="AdeshLang 0.3.0 - compiler, package manager, LSP, editor"
+            title="AdeshLang 0.4.0 - compiler, package manager, LSP, editor"
             description="Installs AdeshLang with its bundled self-contained native toolchain (native codegen, ADOB object format, adeshlink linker, adeshlang runtime) to /Library/Application Support/AdeshLang and links adesh, adl, als, adeshlink and adesh-editor into /usr/local/bin. No external LLVM or MSVC is downloaded or required. Required - cannot be deselected."
             visible="false" start_selected="true">
         <pkg-ref id="org.adeshlang.pkg.core"/>

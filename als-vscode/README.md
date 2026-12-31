@@ -4,7 +4,7 @@
 
 **Official VS Code Extension for the [AdeshLang](https://adeshlang.org) Programming Language**
 
-[![Version](https://img.shields.io/badge/Version-v0.3.0-blue.svg)](https://adeshlang.org)
+[![Version](https://img.shields.io/badge/Version-v0.4.0-blue.svg)](https://adeshlang.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://github.com/ajaytainwala-dev/mylang/blob/main/LICENSE)
 [![Website](https://img.shields.io/badge/Website-adeshlang.org-purple.svg)](https://adeshlang.org)
 [![Author](https://img.shields.io/badge/Author-Ajay%20Tainwala-orange.svg)](https://adeshlang.org)

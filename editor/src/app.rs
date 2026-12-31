@@ -1296,7 +1296,7 @@ impl App {
             }
             "--dump-mlir" => {
                 lines.push("// Adesh Multi-Level IR (MLIR) Dialect Representation".to_string());
-                lines.push("module attributes {adesh.version = \"0.3.0\"} {".to_string());
+                lines.push("module attributes {adesh.version = \"0.4.0\"} {".to_string());
                 lines.push("  func.func @main() -> i32 {".to_string());
                 lines.push("    %c0 = arith.constant 0 : i32".to_string());
                 lines.push("    %scope = adesh.scope.create() : !adesh.scope".to_string());

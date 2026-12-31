@@ -3,11 +3,11 @@
 # DMG's Install-AdeshLang.command mirrors, minus the download step).
 #
 # Usage:
-#   curl -fsSL https://github.com/adeshlang/adeshlang/releases/download/v0.3.0/install-macos.sh | bash
+#   curl -fsSL https://github.com/adeshlang/adeshlang/releases/download/v0.4.0/install-macos.sh | bash
 #   bash install.sh [--user] [--yes] [--install-dir DIR]
 #
-# CI must publish THIS file as `install-macos.sh` on the v0.3.0 release, next
-# to the core tarball AdeshLang-0.3.0-macos-<arch>.tar.xz, for the one-liner
+# CI must publish THIS file as `install-macos.sh` on the v0.4.0 release, next
+# to the core tarball AdeshLang-0.4.0-macos-<arch>.tar.xz, for the one-liner
 # above to work.
 #
 # The Adesh native toolchain (native codegen, ADOB object format, adeshlink
@@ -38,7 +38,7 @@ set -euo pipefail
 # Mirrors OFFICIAL_REPO in src/toolchain/manifest.rs; ADESH_REPO overrides it
 # at runtime for pre-migration testing. Update both together.
 ADESH_REPO="${ADESH_REPO:-adeshlang/adeshlang}"
-VERSION="0.3.0"
+VERSION="0.4.0"
 RELEASE_TAG="v${VERSION}"
 
 MODE="system"

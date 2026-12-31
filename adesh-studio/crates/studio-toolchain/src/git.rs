@@ -556,12 +556,12 @@ mod tests {
 
     #[test]
     fn parses_log_records() {
-        let sample = "abc123\x1fabc\x1fAlice\x1f2 hours ago\x1fAdd parser\x1fdef456\x1fHEAD -> main, tag: v0.3.0\x1e\ndef456\x1fdef\x1fBob\x1f1 day ago\x1fInitial commit\x1f\x1f\x1e";
+        let sample = "abc123\x1fabc\x1fAlice\x1f2 hours ago\x1fAdd parser\x1fdef456\x1fHEAD -> main, tag: v0.4.0\x1e\ndef456\x1fdef\x1fBob\x1f1 day ago\x1fInitial commit\x1f\x1f\x1e";
         let commits = parse_log(sample);
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].short_hash, "abc");
         assert_eq!(commits[0].parents, vec!["def456"]);
-        assert_eq!(commits[0].refs, vec!["HEAD -> main", "tag: v0.3.0"]);
+        assert_eq!(commits[0].refs, vec!["HEAD -> main", "tag: v0.4.0"]);
         assert_eq!(commits[1].subject, "Initial commit");
         assert!(commits[1].parents.is_empty());
     }

@@ -20,7 +20,7 @@
 #define MyAppDocsURL "https://adeshlang.org/docs"
 #define MyAppRepoURL "https://github.com/adeshlang/adeshlang"
 #define MyAppName "AdeshLang"
-#define MyAppVersion "0.3.0"
+#define MyAppVersion "0.4.0"
 #define MyAppPublisher "AdeshLang"
 #define MyAppExeName "adesh.exe"
 
@@ -43,7 +43,7 @@ DefaultGroupName=AdeshLang Programming Language
 DisableProgramGroupPage=yes
 LicenseFile=..\..\LICENSE
 OutputDir=..\..\dist
-OutputBaseFilename=AdeshLang-0.3.0-x86_64-windows-setup
+OutputBaseFilename=AdeshLang-0.4.0-x86_64-windows-setup
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -569,7 +569,7 @@ begin
   begin
     InstallLogFilePath := ExpandConstant('{app}\install.log');
     LogMessage('====================================================');
-    LogMessage('AdeshLang v0.3.0 Installation Started');
+    LogMessage('AdeshLang v0.4.0 Installation Started');
     LogMessage('Target: ' + ExpandConstant('{app}'));
     LogMessage('Bundled native toolchain: codegen + adeshlink + ADOB + runtime');
     LogMessage('(no external LLVM, GCC, or MSVC downloads required)');
@@ -606,7 +606,7 @@ begin
   begin
     HasModel := FileExists(ExpandConstant('{app}\ai\models\adesh-coder-0.5b-q4_0.gguf'));
 
-    FinishText := 'AdeshLang v0.3.0 has been installed successfully!' + #13#10 + #13#10;
+    FinishText := 'AdeshLang v0.4.0 has been installed successfully!' + #13#10 + #13#10;
 
     FinishText := FinishText +
       '═══════════════════════════════════════════════════════' + #13#10 +

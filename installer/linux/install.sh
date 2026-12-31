@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.3.0"
+VERSION="0.4.0"
 # Project migration note: update this one line when the release organization changes.
-REPO_URL_BASE="https://github.com/adeshlang/adeshlang/releases/download/v0.3.0/"
+REPO_URL_BASE="https://github.com/adeshlang/adeshlang/releases/download/v0.4.0/"
 if [[ -n "${ADESH_REPO:-}" ]]; then
   REPO_URL_BASE="https://github.com/${ADESH_REPO}/releases/download/v${VERSION}/"
 fi

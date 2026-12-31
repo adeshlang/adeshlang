@@ -1,6 +1,6 @@
 # AdeshLang Agent Skills Index (`SKILLS.md`)
 
-This directory is the official, toolchain-bundled **Agent Skills** knowledge base for **AdeshLang 0.3.0**. It is designed to give any AI coding agent immediate, accurate, compiler-grounded mastery over writing AdeshLang programs, using the standard library and toolchain, and developing inside the AdeshLang compiler, runtime, and linker repository.
+This directory is the official, toolchain-bundled **Agent Skills** knowledge base for **AdeshLang 0.4.0**. It is designed to give any AI coding agent immediate, accurate, compiler-grounded mastery over writing AdeshLang programs, using the standard library and toolchain, and developing inside the AdeshLang compiler, runtime, and linker repository.
 
 > **Source of Truth:** Compiler diagnostics from the real `adesh` toolchain (`adesh check <file>`, `adesh run <file>`, `adesh test`) always take precedence over documentation. Distinguish **implemented**, **experimental**, and **planned** behavior before claiming support.
 

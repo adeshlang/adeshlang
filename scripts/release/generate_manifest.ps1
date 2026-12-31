@@ -8,7 +8,7 @@
     ready for hosting on the website or Cloudflare R2 / GitHub Pages.
 
 .PARAMETER Version
-    The release version (e.g. 0.3.0). Defaults to Cargo.toml version.
+    The release version (e.g. 0.4.0). Defaults to Cargo.toml version.
 
 .PARAMETER OutputDir
     Output directory for archives and manifest. Defaults to website/releases.
@@ -29,7 +29,7 @@ if (-not $Version) {
     if ($cargoToml -match 'version\s*=\s*"([^"]+)"') {
         $Version = $matches[1]
     } else {
-        $Version = "0.3.0"
+        $Version = "0.4.0"
     }
 }
 
@@ -175,7 +175,7 @@ $Manifest = @{
     version             = $Version
     channel             = "stable"
     released_at         = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-    min_updater_version = "0.3.0"
+    min_updater_version = "0.4.0"
     components          = $Components
 }
 

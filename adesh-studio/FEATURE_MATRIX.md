@@ -14,7 +14,7 @@ Documentation calling something stable does not upgrade S/P to O.
 
 | Capability | Toolchain evidence | Studio plan / gate |
 |---|---|---|
-| Version and CLI help | O, v0.3.0 existing debug artifact | Capability profile must include executable identity, not only version |
+| Version and CLI help | O, v0.4.0 existing debug artifact | Capability profile must include executable identity, not only version |
 | Interpreter run | S, main.rs run dispatcher | First vertical slice, saved file; real output and exit code required |
 | Cranelift Native JIT | S, `--njit` / `--jit-native` | Phase 4, separate backend entry |
 | Adesh Native JIT | S, `--adesh-njit` / `--adesh-jit` | Phase 4, separate backend entry |

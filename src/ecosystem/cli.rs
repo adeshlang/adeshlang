@@ -813,7 +813,7 @@ fn print_help() {
     let c_gray = if colors { "\x1b[90m" } else { "" };
     let c_white = if colors { "\x1b[1;37m" } else { "" };
 
-    println!("{c_bold}{c_cyan}📦 ADL — Adesh Package Manager & Toolchain (v0.3.0){c_reset}");
+    println!("{c_bold}{c_cyan}📦 ADL — Adesh Package Manager & Toolchain (v0.4.0){c_reset}");
     println!(
         "{c_gray}Official package manager, dependency resolver, and build orchestrator for Adesh.{c_reset}\n"
     );

@@ -345,7 +345,7 @@ $CargoToml = Get-Content "$RootDir\Cargo.toml" -Raw
 if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
     $Version = $Matches[1]
 } else {
-    $Version = "0.3.0"
+    $Version = "0.4.0"
 }
 Write-Host "[4/6] Packaging AdeshLang-$Version-$Arch-windows-portable.zip..." -ForegroundColor Yellow
 $ZipPath = "$RootDir\dist\AdeshLang-$Version-$Arch-windows-portable.zip"

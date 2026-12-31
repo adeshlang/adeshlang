@@ -409,7 +409,7 @@ mod backend_performance_benchmarks {
             "║                    Phase 7 Backend Performance Benchmarks                      ║"
         );
         println!(
-            "║                           AdeshLang v0.3.0 - Feb 2026                          ║"
+            "║                           AdeshLang v0.4.0 - Feb 2026                          ║"
         );
         println!(
             "╚════════════════════════════════════════════════════════════════════════════════╝"

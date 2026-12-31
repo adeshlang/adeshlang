@@ -1,7 +1,7 @@
 {
   "model_name": "adeshlang/adesh-coder-0.5b",
   "display_name": "AdeshLang Coder 0.5B (Official)",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "base_model": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
   "context_length": 32768,
   "pricing": {

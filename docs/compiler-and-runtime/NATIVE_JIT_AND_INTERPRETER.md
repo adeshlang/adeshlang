@@ -1482,7 +1482,7 @@ time adesh run --jit-native compute.adesh   # 7ms (232x faster!)
 **Action Items:**
 1. ✅ Merge PR to main branch
 2. ✅ Update CHANGELOG
-3. ✅ Tag release (v0.3.0)
+3. ✅ Tag release (v0.4.0)
 4. ✅ Announce to users
 5. ✅ Collect feedback
 6. ⏳ Iterate on P2 based on needs

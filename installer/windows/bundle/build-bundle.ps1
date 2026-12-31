@@ -17,7 +17,7 @@ $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..\..\..")).Path
 $DistDir = Join-Path $RootDir "dist\windows-$Arch"
 
 $cargoToml = Join-Path $RootDir "Cargo.toml"
-$Version = "0.3.0"
+$Version = "0.4.0"
 if (Test-Path -LiteralPath $cargoToml) {
     $versionLine = Get-Content -LiteralPath $cargoToml | Where-Object { $_ -match '^version\s*=\s*"([^"]+)"' } | Select-Object -First 1
     if ($versionLine -and $versionLine -match '^version\s*=\s*"([^"]+)"') {

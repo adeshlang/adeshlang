@@ -3,7 +3,7 @@
 
 Usage:
   python3 scripts/backend_diff.py path/to/example.adesh
-  python3 scripts/backend_diff.py --inventory docs/three-engine-audit/examples_inventory.json
+  python3 scripts/backend_diff.py --inventory doc_status/three-engine-audit/examples_inventory.json
 
 Records requested backend, engine identity line, exit code, stdout/stderr, and
 duration. A missing `[engine]` identity marker for JIT backends is a failure

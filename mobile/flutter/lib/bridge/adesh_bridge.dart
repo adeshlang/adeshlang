@@ -202,7 +202,7 @@ class AdeshNativeBridge {
 
   String getVersion() {
     if (!_isAvailable || _getVersion == null || _freeString == null) {
-      return 'AdeshLang v0.3.0 (Dart Service)';
+      return 'AdeshLang v0.4.0 (Dart Service)';
     }
 
     Pointer<Utf8>? resultPtr;
@@ -210,7 +210,7 @@ class AdeshNativeBridge {
       resultPtr = _getVersion!();
       return resultPtr.toDartString();
     } catch (_) {
-      return 'AdeshLang v0.3.0';
+      return 'AdeshLang v0.4.0';
     } finally {
       if (resultPtr != null && resultPtr != nullptr) {
         _freeString!(resultPtr);

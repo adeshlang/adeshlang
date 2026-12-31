@@ -1800,7 +1800,7 @@ fn multi_gpu_computation() {
 
 ---
 
-**Version**: AdeshLang v0.3.0  
+**Version**: AdeshLang v0.4.0  
 **Last Updated**: February 2026  
 **Status**: Production Ready (Phases 1-5 Complete)
 
@@ -2109,7 +2109,7 @@ When adding new GPU/IR documentation:
 
 ## Version History
 
-- **v0.3.0**: Phases 1-5 complete (GPU compilation pipeline production-ready)
+- **v0.4.0**: Phases 1-5 complete (GPU compilation pipeline production-ready)
 - **v0.2.x**: Initial VIR/MIR/MLIR implementations
 - **v0.1.x**: HIR and basic compilation
 
@@ -2365,7 +2365,7 @@ GPU-specific MLIR passes
 ### Build Status
 ```bash
 $ cargo build
-   Compiling adeshlang v0.3.0
+   Compiling adeshlang v0.4.0
    Finished `dev` profile in 8.2s
 ```
 - ✅ No compilation errors
@@ -3287,7 +3287,7 @@ Global Memory (DRAM)
 ### Build Status
 ```bash
 $ cargo build
-   Compiling adeshlang v0.3.0
+   Compiling adeshlang v0.4.0
    Finished `dev` profile in 9.4s
 ✅ No errors, 8 warnings (unused variables in analysis stubs)
 ```
@@ -3404,7 +3404,7 @@ Automatically determine optimal:
 All five phases of the AdeshLang production-readiness implementation are now **COMPLETE** and **PRODUCTION READY**.
 
 **Date**: February 23, 2026  
-**Project**: AdeshLang v0.3.0  
+**Project**: AdeshLang v0.4.0  
 **Backend**: MLIR-based (CPU + GPU)
 
 ---
@@ -3563,7 +3563,7 @@ llvm.store %val, %shared_ptr : i64, !llvm.ptr<3>
 
 ```bash
 $ cargo build
-   Compiling adeshlang v0.3.0
+   Compiling adeshlang v0.4.0
    Finished `dev` profile in 9.4s
 ```
 
@@ -3770,7 +3770,7 @@ Executable Binary
 ## License & Usage
 
 **Project**: AdeshLang Compiler  
-**Version**: 0.3.0  
+**Version**: 0.4.0  
 **Platform**: Windows (PowerShell), extensible to Linux/macOS  
 **Backends**: MLIR (CPU + GPU)  
 **GPU Targets**: CUDA, ROCm, OneAPI  
@@ -3947,7 +3947,7 @@ Interpreter    Bytecode VM    Compilation  JIT
 ## Build Status
 
 ```
-Compiling adeshlang v0.3.0
+Compiling adeshlang v0.4.0
  Finished `dev` profile [unoptimized + debuginfo]  
  Time: 41.48 seconds
  Exit Code: 0 ✓

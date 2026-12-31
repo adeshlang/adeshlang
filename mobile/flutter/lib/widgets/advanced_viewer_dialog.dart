@@ -55,7 +55,7 @@ class _AdvancedViewerDialogState extends State<AdvancedViewerDialog> with Single
     final buffer = StringBuffer();
     buffer.writeln('// ── Abstract Syntax Tree (AST) ──────────────────────');
     buffer.writeln('// Source: ${widget.filename}');
-    buffer.writeln('// Engine: AdeshLang Frontend Parser v0.3.0');
+    buffer.writeln('// Engine: AdeshLang Frontend Parser v0.4.0');
     buffer.writeln('// ───────────────────────────────────────────────────\n');
 
     final lines = code.split('\n');
@@ -247,7 +247,7 @@ class _AdvancedViewerDialogState extends State<AdvancedViewerDialog> with Single
     buffer.writeln('// Dialects: adesh, func, memref, scf, gpu');
     buffer.writeln('// ───────────────────────────────────────────────────\n');
 
-    buffer.writeln('module attributes {adesh.version = "0.3.0"} {');
+    buffer.writeln('module attributes {adesh.version = "0.4.0"} {');
     buffer.writeln('  func.func @main() -> i32 {');
 
     final lines = code.split('\n');

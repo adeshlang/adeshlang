@@ -236,7 +236,7 @@ A lexical highlighter is explicitly non-semantic. ALS optional capabilities
 ## 7. CLI and task integration
 
 Discovery records executable identity plus help/capability evidence, not just
-`0.3.0`: installed builds with the same version can differ. `--help` is not proof
+`0.4.0`: installed builds with the same version can differ. `--help` is not proof
 that a command works. Store tested adapter profiles and classify unknown output
 as raw output, never a successful structured result.
 

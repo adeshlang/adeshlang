@@ -2,7 +2,7 @@
   "name": "adesh-vscode",
   "displayName": "Adesh Language Support",
   "description": "Visual Studio Code extension for AdeshLang — ALS Language Server, CFG ownership & borrow checking, type inference, ADL manifests, and smart auto-completion.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "adesh-lang-org",
   "author": {
     "name": "Ajay Tainwala",
@@ -25,7 +25,7 @@
   },
   "badges": [
     {
-      "url": "https://img.shields.io/badge/AdeshLang-v0.3.0-blue.svg",
+      "url": "https://img.shields.io/badge/AdeshLang-v0.4.0-blue.svg",
       "href": "https://adeshlang.org",
       "description": "AdeshLang Official Website"
     },

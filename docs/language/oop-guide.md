@@ -2304,7 +2304,7 @@ fn processData() { ... }
 # AdeshLang OOP System Audit Report - January 2026
 
 **Date:** January 15, 2026  
-**Version:** v0.3.0  
+**Version:** v0.4.0  
 **Status:** Pre-Redesign Audit  
 
 ---

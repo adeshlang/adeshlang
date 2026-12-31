@@ -6,8 +6,8 @@ TIMEOUT record with full stdout/stderr capture, then clusters by normalized
 stderr / divergence signature for Stage-1 remediation planning.
 
 Outputs:
-  - docs/three-engine-audit/FAILURE_INVENTORY.json
-  - docs/three-engine-audit/FAILURE_INVENTORY.md
+  - doc_status/three-engine-audit/FAILURE_INVENTORY.json
+  - doc_status/three-engine-audit/FAILURE_INVENTORY.md
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ def main() -> int:
     args = ap.parse_args()
 
     root = Path(__file__).resolve().parents[1]
-    summary_path = root / "docs" / "three-engine-audit" / "full_audit_summary.json"
+    summary_path = root / "doc_status" / "three-engine-audit" / "full_audit_summary.json"
     data = json.loads(summary_path.read_text(encoding="utf-8"))
     fail_statuses = {
         "EXIT_MISMATCH",
@@ -179,7 +179,7 @@ def main() -> int:
         "top_clusters": cluster_summaries[:80],
         "records": inventory,
     }
-    out_json = root / "docs" / "three-engine-audit" / "FAILURE_INVENTORY.json"
+    out_json = root / "doc_status" / "three-engine-audit" / "FAILURE_INVENTORY.json"
     out_json.write_text(json.dumps(out, indent=2), encoding="utf-8")
 
     md = [
@@ -213,7 +213,7 @@ def main() -> int:
         md.append(c["cluster_key"][:500])
         md.append("```")
         md.append("")
-    out_md = root / "docs" / "three-engine-audit" / "FAILURE_INVENTORY.md"
+    out_md = root / "doc_status" / "three-engine-audit" / "FAILURE_INVENTORY.md"
     out_md.write_text("\n".join(md) + "\n", encoding="utf-8")
     print(json.dumps({
         "failure_count": len(inventory),

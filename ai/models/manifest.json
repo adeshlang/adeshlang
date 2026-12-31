@@ -1,10 +1,10 @@
 {
   "name": "adesh-coder-0.5b",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "base_model": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
   "architecture": "qwen2",
   "context_window": 32768,
-  "description": "Production fine-tuned AdeshLang v0.3.0 code generator and analyzer",
+  "description": "Production fine-tuned AdeshLang v0.4.0 code generator and analyzer",
   "created_at": "2026-09-14T09:05:00Z",
   "artifacts": [
     {

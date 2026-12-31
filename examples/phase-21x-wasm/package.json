@@ -1,7 +1,7 @@
 {
   "name": "adeshlang-phase-21x-wasm",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Phase 21.x Browser WASM host bridge + Playwright harnesses",
   "scripts": {
     "test:host": "NODE_PATH=./node_modules node host/host_selftest.mjs",

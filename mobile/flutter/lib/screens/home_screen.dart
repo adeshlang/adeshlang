@@ -473,7 +473,7 @@ class _HomeScreenState extends State<HomeScreen> {
             spacing: 8,
             runSpacing: 6,
             children: [
-              _buildBadge('v0.3.0', AppTheme.primary),
+              _buildBadge('v0.4.0', AppTheme.primary),
               _buildBadge('Interpreter Engine', AppTheme.secondary),
               _buildBadge('Zero-GC', AppTheme.accent),
             ],

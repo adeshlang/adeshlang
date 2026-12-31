@@ -21,10 +21,10 @@ describe('gitGraphLayout', () => {
   });
 
   it('classifies ref badges cleanly', () => {
-    expect(parseRefBadges(['HEAD -> main', 'origin/main', 'tag: v0.3.0', 'dev'])).toEqual([
+    expect(parseRefBadges(['HEAD -> main', 'origin/main', 'tag: v0.4.0', 'dev'])).toEqual([
       { label: 'main', kind: 'head' },
       { label: 'origin/main', kind: 'remote' },
-      { label: 'v0.3.0', kind: 'tag' },
+      { label: 'v0.4.0', kind: 'tag' },
       { label: 'dev', kind: 'branch' },
     ]);
   });

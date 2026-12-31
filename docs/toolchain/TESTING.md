@@ -2082,7 +2082,7 @@ adesh run --test app.adesh         # Test execution
 - Restored full help content from archive (359 lines vs previous 70)
 - Added ANSI color coding for better readability
 - Kept new TESTING section prominently featured
-- Updated with new commands and v0.3.0
+- Updated with new commands and v0.4.0
 
 **What's Included:**
 - TYPE SYSTEM (12 features explained)
@@ -2112,7 +2112,7 @@ adesh run --test app.adesh         # Test execution
 
 **Example Output:**
 ```
-AdeshLang v0.3.0 - Rust-inspired, high-performance language
+AdeshLang v0.4.0 - Rust-inspired, high-performance language
 Built with strong type inference, memory safety, and zero-cost abstractions
 
 USAGE:

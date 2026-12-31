@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "adeshVersion": "0.3.0",
+  "adeshVersion": "0.4.0",
   "defaultComponents": [],
   "note": "The Adesh native toolchain (native codegen + ADOB + adeshlink linker + runtime) ships inside the adesh binary and distribution packages; nothing here is required for it. This manifest only pins the OPTIONAL external LLVM bridge that users can register explicitly via `adesh toolchain --external install` / verify with `adesh gpu-check --external-linker`.",
   "components": {

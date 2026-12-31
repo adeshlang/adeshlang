@@ -597,7 +597,7 @@ adesh docs main.adesh ./project-docs
  * let total = add(2, 3);
  * print(total); // 5
  * ```
- * @since 0.3.0
+ * @since 0.4.0
  */
 export fn add(a: number, b: number): number {
     return a + b;
@@ -1914,7 +1914,7 @@ adesh --help
 ---
 
 **Last Updated:** January 14, 2026  
-**Version:** AdeshLang v0.3.0  
+**Version:** AdeshLang v0.4.0  
 **Note:** Some sections include planned capabilities; cross-check with `docs/CURRENT_STATE_AND_NEXT.md` for what is implemented in `src/`.
 
 ---
@@ -2811,8 +2811,8 @@ powershell -ExecutionPolicy Bypass -File scripts\release\build_windows_dist.ps1
 ```
 
 Generated artifacts:
-- **Portable Package**: `dist\AdeshLang-0.3.0-x86_64-windows-portable.zip`
-- **GUI Setup Installer**: `dist\AdeshLang-0.3.0-x86_64-windows-setup.exe` (requires [Inno Setup](https://jrsoftware.org/isinfo.php))
+- **Portable Package**: `dist\AdeshLang-0.4.0-x86_64-windows-portable.zip`
+- **GUI Setup Installer**: `dist\AdeshLang-0.4.0-x86_64-windows-setup.exe` (requires [Inno Setup](https://jrsoftware.org/isinfo.php))
 
 
 ---

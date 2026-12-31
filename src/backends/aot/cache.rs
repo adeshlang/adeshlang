@@ -104,7 +104,7 @@ impl AotCompilationCache {
         let mut hasher = DefaultHasher::new();
 
         // 1. Compiler version / build discriminator
-        "adeshlang_aot_v0.3.0".hash(&mut hasher);
+        "adeshlang_aot_v0.4.0".hash(&mut hasher);
         if let Ok(exe) = std::env::current_exe() {
             if let Ok(m) = fs::metadata(&exe) {
                 if let Ok(modified) = m.modified() {

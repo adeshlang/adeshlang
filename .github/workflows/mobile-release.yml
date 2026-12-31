@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag (e.g. v0.3.0 or mobile-v0.3.0). If left empty, uses current version from Cargo.toml."
+        description: "Release tag (e.g. v0.4.0 or mobile-v0.4.0). If left empty, uses current version from Cargo.toml."
         required: false
         default: ""
         type: string
@@ -197,7 +197,7 @@ jobs:
 
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           if [ -z "$version" ]; then
-            version="0.3.0"
+            version="0.4.0"
           fi
 
           input_tag="${{ inputs.tag_name }}"

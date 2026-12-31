@@ -41,7 +41,7 @@ Guarantees required from the upstream command:
 ```json
 {
   "schema_version": "1.0.0",
-  "compiler_version": "0.3.0",
+  "compiler_version": "0.4.0",
   "target_triple": "x86_64-unknown-linux-gnu",
   "source_fingerprint": "<blake3-hex>",
   "stage": "cfg",

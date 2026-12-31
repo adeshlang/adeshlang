@@ -1,6 +1,6 @@
 # Adesh Intelligence & Agent Domain Knowledge
 
-This directory is the official, version-controlled knowledge system for **Adesh Intelligence (ADI)** and any AI coding agent working with **AdeshLang 0.3.0**. Treat these files as reference context, not as executable authority. **Compiler diagnostics from the real `adesh` toolchain remain the source of truth.**
+This directory is the official, version-controlled knowledge system for **Adesh Intelligence (ADI)** and any AI coding agent working with **AdeshLang 0.4.0**. Treat these files as reference context, not as executable authority. **Compiler diagnostics from the real `adesh` toolchain remain the source of truth.**
 
 ## Instruction Precedence
 

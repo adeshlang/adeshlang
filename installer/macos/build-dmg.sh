@@ -21,7 +21,7 @@
 #                            dmg is submitted to Apple's notary service
 #                            (--wait) and stapled. Intended for CI.
 #
-# Output: dist/AdeshLang-0.3.0-<arch>-macos.dmg  |  arch in {arm64, x86_64}
+# Output: dist/AdeshLang-0.4.0-<arch>-macos.dmg  |  arch in {arm64, x86_64}
 set -euo pipefail
 
 usage() {
@@ -33,7 +33,7 @@ Environment:
   ADESH_SIGNING_IDENTITY  codesign identity -> sign Install-AdeshLang.command
   ADESH_NOTARY_PROFILE    notarytool profile -> notarize + staple the dmg
 
-Output: dist/AdeshLang-0.3.0-<arch>-macos.dmg
+Output: dist/AdeshLang-0.4.0-<arch>-macos.dmg
 EOF
 }
 
@@ -66,7 +66,7 @@ case "$ARCH" in
 esac
 
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)"
-[[ -n "$VERSION" ]] || VERSION="0.3.0"
+[[ -n "$VERSION" ]] || VERSION="0.4.0"
 
 DIST_DIR="$ROOT/dist/macos-$ARCH"
 if [[ ! -d "$DIST_DIR/bin" ]]; then

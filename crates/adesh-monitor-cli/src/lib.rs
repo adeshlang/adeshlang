@@ -471,7 +471,7 @@ fn cmd_doctor(_args: &[String]) -> Result<(), String> {
 fn cmd_version() -> Result<(), String> {
     println!("Adesh Runtime Observatory (ARO) v{}", PROTOCOL_VERSION);
     println!("Protocol Schema Version: {}", PROTOCOL_VERSION);
-    println!("Ecosystem: Adesh v0.3.0");
+    println!("Ecosystem: Adesh v0.4.0");
     Ok(())
 }
 

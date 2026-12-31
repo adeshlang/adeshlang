@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag to publish (default: 0.3.0)"
+        description: "Image tag to publish (default: 0.4.0)"
         required: false
-        default: "0.3.0"
+        default: "0.4.0"
         type: string
       push_latest:
         description: "Also tag and push as :latest"
@@ -73,7 +73,7 @@ jobs:
           # Extract version from Cargo.toml or git tag or input
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
           if [ -z "$version" ]; then
-            version="0.3.0"
+            version="0.4.0"
           fi
 
           input_tag="${{ inputs.tag }}"

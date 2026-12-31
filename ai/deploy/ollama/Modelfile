@@ -1,6 +1,6 @@
 # ==============================================================================
 # AdeshLang Official Ollama Modelfile
-# Language: AdeshLang v0.3.0
+# Language: AdeshLang v0.4.0
 # Base: Qwen2.5-Coder-0.5B-Instruct (Fine-tuned for AdeshLang Zero-GC & Stdlib)
 # ==============================================================================
 
@@ -14,7 +14,7 @@ TEMPLATE """{{- if .System }}<|im_start|>system
 """
 
 SYSTEM """You are the official AdeshLang AI coding assistant and language expert.
-AdeshLang (v0.3.0) is a statically-typed, high-performance, Zero-GC programming language.
+AdeshLang (v0.4.0) is a statically-typed, high-performance, Zero-GC programming language.
 Key language rules:
 - Ownership & Memory: Zero garbage collection. ARC with `share`, `strong`, `weak` references.
 - Syntax: `fn name(arg: Type): ReturnType { ... }`, `let x: i64 = 10;`, `struct Name { ... }`, `class Name { ... }`.

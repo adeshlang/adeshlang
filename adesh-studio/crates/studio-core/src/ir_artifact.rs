@@ -169,7 +169,7 @@ mod tests {
     fn sample_cfg_artifact() -> IrArtifact {
         IrArtifact {
             schema_version: IR_SCHEMA_VERSION.into(),
-            compiler_version: "0.3.0".into(),
+            compiler_version: "0.4.0".into(),
             target_triple: "x86_64-unknown-linux-gnu".into(),
             source_fingerprint: "abc123".into(),
             stage: IrStage::Cfg,

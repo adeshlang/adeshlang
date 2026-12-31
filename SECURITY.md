@@ -2,7 +2,7 @@
 
 Thank you for helping keep AdeshLang safe. This document describes which versions receive security fixes, what security properties the language provides (and does not provide), and exactly how to report a vulnerability in a way that gets it fixed and disclosed responsibly.
 
-- **Version of this policy applies to:** AdeshLang v0.3.0 (pre-1.0)
+- **Version of this policy applies to:** AdeshLang v0.4.0 (pre-1.0)
 - **Reporting channel:** GitHub Security Advisories (private) — see [Reporting a Vulnerability](#reporting-a-vulnerability)
 - **Last updated:** 2026-09-03
 

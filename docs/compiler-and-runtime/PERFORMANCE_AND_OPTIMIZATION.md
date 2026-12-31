@@ -3061,7 +3061,7 @@ All optimizations verified with:
 - **Issue Reporter**: Identified function registration hang
 - **Optimizer**: Implemented O(n) fix and Arc sharing
 - **Date**: January 2026
-- **Codebase**: AdeshLang v0.3.0
+- **Codebase**: AdeshLang v0.4.0
 
 ---
 

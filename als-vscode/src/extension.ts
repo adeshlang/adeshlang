@@ -331,8 +331,8 @@ export function activate(context: vscode.ExtensionContext) {
             const lockfileTemplate = `lock {
   version = "1"
   generated-at = "${new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')}"
-  compiler-version = "0.3.0"
-  adl-version = "0.3.0"
+  compiler-version = "0.4.0"
+  adl-version = "0.4.0"
   package-id = "${workspaceFolder.name}"
   dependencies = []
   signature = "0000000000000000"
