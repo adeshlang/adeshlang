@@ -33,6 +33,9 @@ fn function(name: &str, calls: &[String], value: u8) -> Vec<u8> {
     let mut sec = Section::new_code(".text", code, 16);
     sec.relocations = relocations;
     obj.add_section(sec);
+    // Exercise independent output sections, including padding between inputs.
+    obj.add_section(Section::new_data(".data", vec![value; 129], true, 32));
+    obj.add_section(Section::new_data(".rodata", vec![value; 63], false, 16));
     obj.add_symbol(Symbol::new_defined(
         name,
         SymbolBinding::Global,

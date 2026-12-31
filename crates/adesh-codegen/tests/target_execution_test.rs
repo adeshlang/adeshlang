@@ -1333,3 +1333,69 @@ fn riscv64_distant_condition_executes_both_paths() {
         assert_eq!(results, vec![Some(42), Some(17)]);
     }
 }
+
+#[test]
+fn riscv64_flags_cross_edges_and_survive_overwritten_operands() {
+    let mut programs = Vec::new();
+    for n in [0, 1] {
+        let mut f = MachineFunction::new(format!("flags_{n}"));
+        f.is_exported = true;
+        let b = f.entry_block_mut();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(n),
+        });
+        b.push(I::Compare {
+            lhs: Op::phys(10),
+            rhs: Op::Immediate(0),
+        });
+        b.push(I::BranchCc {
+            cc: Cc::Equal,
+            target: "left".into(),
+        });
+        f.create_block("right");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::Compare {
+            lhs: Op::phys(10),
+            rhs: Op::Immediate(2),
+        });
+        b.push(I::Branch {
+            target: "join".into(),
+        });
+        f.create_block("left");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(9),
+        });
+        f.create_block("join");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::SetCc {
+            dst: Op::phys(10),
+            cc: Cc::Equal,
+        });
+        f.create_block("repeat");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::SetCc {
+            dst: Op::phys(10),
+            cc: Cc::Equal,
+        });
+        b.push(I::BranchCc {
+            cc: Cc::LessThan,
+            target: "less".into(),
+        });
+        b.push(I::Return);
+        f.create_block("less");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(42),
+        });
+        b.push(I::Return);
+        f.rebuild_cfg();
+        programs.push(f);
+    }
+    if let Some(results) = execute(&riscv64_target(), &programs) {
+        assert_eq!(results, vec![Some(1), Some(42)]);
+    }
+}

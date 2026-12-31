@@ -4067,9 +4067,7 @@ pub unsafe extern "C" fn aot_get_index(container_handle: u64, index_handle: u64)
 /// Valid programs that already supply a numeric index never take this path.
 #[inline]
 pub(crate) fn fail_invalid_index(message: &str) -> u64 {
-    with_current_exception(|exc| {
-        *exc = Some(RuntimeValue::String(message.to_string()));
-    });
+    replace_current_exception(Some(RuntimeValue::String(message.to_string())));
     INDEX_ERROR_WORD
 }
 
@@ -5941,6 +5939,13 @@ pub(crate) fn with_current_exception<R>(f: impl FnOnce(&mut Option<RuntimeValue>
     result
 }
 
+/// Dropping a displaced exception can run a destructor that calls back into
+/// the exception machinery. Publish the new state and unlock first.
+pub(crate) fn replace_current_exception(next: Option<RuntimeValue>) {
+    let old = with_current_exception(|slot| std::mem::replace(slot, next));
+    drop(old);
+}
+
 /// How many threads have an exception pending, changed under the lock of
 /// `CURRENT_EXCEPTIONS`. A thread always sees its own: so zero means that it
 /// has none. Compiled code reads this symbol.
@@ -5970,18 +5975,18 @@ pub extern "C" fn aot_get_exception() -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_clear_exception() -> i64 {
-    with_current_exception(|exc| {
-        *exc = None;
-    });
+    replace_current_exception(None);
     0
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_throw_exception(val_handle: u64) -> i64 {
-    let val = thrown_value(val_handle);
-    with_current_exception(|exc| {
-        *exc = Some(val);
-    });
+    // A thrown instance keeps its identity while cleanup releases the
+    // source temporary. aot_get_exception transfers this owner to the catch.
+    let val = object_lifetime::share(val_handle)
+        .map(RuntimeValue::Instance)
+        .unwrap_or_else(|| thrown_value(val_handle));
+    replace_current_exception(Some(val));
     0
 }
 
@@ -6456,7 +6461,7 @@ pub extern "C" fn aot_parallel_for_each(start: i64, end: i64, callback: u64) -> 
         if thrown.is_none() {
             return 0;
         }
-        with_current_exception(|exc| *exc = thrown);
+        replace_current_exception(thrown);
         INDEX_ERROR_WORD
     })
 }

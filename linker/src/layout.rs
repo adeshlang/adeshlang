@@ -465,7 +465,7 @@ impl LayoutEngine {
                     input_pdata_sections.push((f_idx, s_idx));
                     continue;
                 } else if sec.name == ".adesh.meta" || sec.kind == SectionKind::AdeshMeta {
-                    let off = meta_merged.append_section(sec, f_idx, s_idx);
+                    let off = meta_merged.place_section(sec, f_idx, s_idx);
                     sec_placement.insert((f_idx, s_idx), (SectionCat::Meta, off));
                 } else if sec.kind == SectionKind::Debug || sec.name.starts_with(".debug") {
                     let debug_sec = debug_merged_map.entry(sec.name.clone()).or_insert_with(|| {
@@ -476,24 +476,63 @@ impl LayoutEngine {
                             sec.alignment.max(1),
                         )
                     });
-                    let off = debug_sec.append_section(sec, f_idx, s_idx);
+                    let off = debug_sec.place_section(sec, f_idx, s_idx);
                     sec_placement
                         .insert((f_idx, s_idx), (SectionCat::Debug(sec.name.clone()), off));
                 } else if sec.is_executable() {
-                    let off = text_merged.append_section(sec, f_idx, s_idx);
+                    let off = text_merged.place_section(sec, f_idx, s_idx);
                     sec_placement.insert((f_idx, s_idx), (SectionCat::Text, off));
                 } else if sec.kind == SectionKind::Bss {
-                    let off = bss_merged.append_section(sec, f_idx, s_idx);
+                    let off = bss_merged.place_section(sec, f_idx, s_idx);
                     sec_placement.insert((f_idx, s_idx), (SectionCat::Bss, off));
                 } else if sec.is_writable() {
-                    let off = data_merged.append_section(sec, f_idx, s_idx);
+                    let off = data_merged.place_section(sec, f_idx, s_idx);
                     sec_placement.insert((f_idx, s_idx), (SectionCat::Data, off));
                 } else {
-                    let off = rodata_merged.append_section(sec, f_idx, s_idx);
+                    let off = rodata_merged.place_section(sec, f_idx, s_idx);
                     sec_placement.insert((f_idx, s_idx), (SectionCat::Rodata, off));
                 }
             }
         }
+
+        // COMDAT selection and ICF aliases depend on input order. Once fixed,
+        // output sections can copy bytes and rebase relocations independently.
+        let mut outputs = [
+            &mut text_merged,
+            &mut rodata_merged,
+            &mut data_merged,
+            &mut bss_merged,
+            &mut meta_merged,
+        ]
+        .into_iter()
+        .chain(debug_merged_map.values_mut())
+        .filter(|out| !out.input_sections.is_empty())
+        .collect::<Vec<_>>();
+        let copy = |out: &&mut MergedSection| {
+            debug_assert!(out.data.is_empty() && out.relocations.is_empty());
+            let mut data = Vec::new();
+            let mut relocations = Vec::new();
+            for &(file, section, offset) in &out.input_sections {
+                MergedSection::copy_input(
+                    &objects[file].sections[section],
+                    file,
+                    offset,
+                    &mut data,
+                    &mut relocations,
+                );
+            }
+            (data, relocations)
+        };
+        let parts = if outputs.iter().any(|out| out.size >= 64 * 1024) {
+            crate::parallel::map(&outputs, copy)
+        } else {
+            outputs.iter().map(copy).collect()
+        };
+        for (out, (data, relocations)) in outputs.drain(..).zip(parts) {
+            out.data = data;
+            out.relocations = relocations;
+        }
+        drop(outputs);
 
         // TLS contribution order: initialized sections (`.tdata`-like) first
         // in stable lexical order (preserving COFF `.tls$AAA`... ordering

@@ -1440,7 +1440,7 @@ fn argument(handle: u64) -> RuntimeValue {
 fn fail_assertion(message_handle: u64, text: impl FnOnce(Option<&str>) -> String) -> i64 {
     let message = (message_handle != 0).then(|| argument(message_handle).as_string());
     let text = text(message.as_deref());
-    crate::with_current_exception(|exception| *exception = Some(RuntimeValue::String(text)));
+    crate::replace_current_exception(Some(RuntimeValue::String(text)));
     crate::INDEX_ERROR_WORD as i64
 }
 
@@ -1814,27 +1814,23 @@ pub extern "C" fn aot_str_slice_utf8(s_handle: u64, start: i64, end: i64) -> u64
     crate::ffi_guard(|| {
         let s = value_as_string(s_handle);
         if start < 0 || end < start {
-            crate::with_current_exception(|exc| {
-                *exc = Some(RuntimeValue::String(format!(
-                    "string slice bounds error: invalid range {}..{} for len {}",
-                    start,
-                    end,
-                    s.len()
-                )));
-            });
+            crate::replace_current_exception(Some(RuntimeValue::String(format!(
+                "string slice bounds error: invalid range {}..{} for len {}",
+                start,
+                end,
+                s.len()
+            ))));
             return aot_store_value(RuntimeValue::Null);
         }
         let start_u = start as usize;
         let end_u = end as usize;
         if end_u > s.len() || !s.is_char_boundary(start_u) || !s.is_char_boundary(end_u) {
-            crate::with_current_exception(|exc| {
-                *exc = Some(RuntimeValue::String(format!(
-                    "string slice UTF-8 boundary error: range {}..{} is not a valid UTF-8 boundary in string of {} bytes",
-                    start_u,
-                    end_u,
-                    s.len()
-                )));
-            });
+            crate::replace_current_exception(Some(RuntimeValue::String(format!(
+                "string slice UTF-8 boundary error: range {}..{} is not a valid UTF-8 boundary in string of {} bytes",
+                start_u,
+                end_u,
+                s.len()
+            ))));
             return aot_store_value(RuntimeValue::Null);
         }
         aot_store_value(RuntimeValue::String(s[start_u..end_u].to_string()))
@@ -1847,24 +1843,20 @@ pub extern "C" fn aot_str_char_at(s_handle: u64, idx: i64) -> u64 {
     crate::ffi_guard(|| {
         let s = value_as_string(s_handle);
         if idx < 0 {
-            crate::with_current_exception(|exc| {
-                *exc = Some(RuntimeValue::String(format!(
-                    "string index out of bounds: {}",
-                    idx
-                )));
-            });
+            crate::replace_current_exception(Some(RuntimeValue::String(format!(
+                "string index out of bounds: {}",
+                idx
+            ))));
             return aot_store_value(RuntimeValue::Null);
         }
         match s.chars().nth(idx as usize) {
             Some(ch) => aot_store_value(RuntimeValue::String(ch.to_string())),
             None => {
-                crate::with_current_exception(|exc| {
-                    *exc = Some(RuntimeValue::String(format!(
-                        "string index {} out of bounds for {} chars",
-                        idx,
-                        s.chars().count()
-                    )));
-                });
+                crate::replace_current_exception(Some(RuntimeValue::String(format!(
+                    "string index {} out of bounds for {} chars",
+                    idx,
+                    s.chars().count()
+                ))));
                 aot_store_value(RuntimeValue::Null)
             }
         }

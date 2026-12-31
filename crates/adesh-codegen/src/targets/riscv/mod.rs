@@ -2294,6 +2294,165 @@ impl RiscVBackend {
         })
     }
 
+    /// RV64 has no flags register. Materialize each condition needed across
+    /// an edge at its reaching comparisons, before allocation can reuse the
+    /// operand registers. Multiple definitions of the same predicate meet at
+    /// joins just like assignments to a mutable local.
+    fn carry_conditions(&self, func: &mut MachineFunction) -> Result<(), CodegenError> {
+        use MachineInstruction as I;
+        if func.blocks.len() < 2 {
+            return Ok(());
+        }
+        let labels: HashMap<_, _> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(b, block)| (block.label.as_str(), b))
+            .collect();
+        // An edge may leave in the middle of a block. Record its exact
+        // producer, or the block whose incoming flags it forwards.
+        #[derive(Clone, Copy)]
+        enum Source {
+            Incoming(usize),
+            Compare(usize, usize),
+            Missing,
+        }
+        let mut incoming = vec![vec![]; func.blocks.len()];
+        incoming[0].push(Source::Missing);
+        let mut readers = vec![];
+        for (b, block) in func.blocks.iter().enumerate() {
+            let mut src = Source::Incoming(b);
+            let mut falls = true;
+            for (i, inst) in block.instructions.iter().enumerate() {
+                if let I::SetCc { cc, .. } | I::BranchCc { cc, .. } = inst
+                    && matches!(src, Source::Incoming(_))
+                    && inst.reads_flags()
+                {
+                    readers.push((b, i, *cc));
+                }
+                match inst {
+                    I::Compare { .. } | I::FCmp { .. } => src = Source::Compare(b, i),
+                    I::BranchCc { target, .. } | I::Branch { target } => {
+                        if let Some(&dest) = labels.get(target.as_str()) {
+                            incoming[dest].push(src);
+                        }
+                        if matches!(inst, I::Branch { .. }) {
+                            falls = false;
+                            break;
+                        }
+                    }
+                    I::Return => {
+                        falls = false;
+                        break;
+                    }
+                    _ if !inst.preserves_flags() => src = Source::Missing,
+                    _ => {}
+                }
+            }
+            if falls && b + 1 < incoming.len() {
+                incoming[b + 1].push(src);
+            }
+        }
+        if readers.is_empty() {
+            return Ok(());
+        }
+        let mut writes: HashMap<(usize, usize), Vec<ConditionCode>> = HashMap::default();
+        let mut predicates = HashMap::default();
+        let mut verified = crate::fast_hash::HashSet::default();
+        for &(b, i, cc) in &readers {
+            predicates.entry(cc).or_insert_with(|| {
+                MachineOperand::Register(MachineRegister::Virtual(func.alloc_vreg()))
+            });
+            let mut work = vec![b];
+            let mut produced = false;
+            let mut visited = crate::fast_hash::HashSet::default();
+            while let Some(at) = work.pop() {
+                if verified.contains(&(at, cc)) {
+                    produced = true;
+                    continue;
+                }
+                if !visited.insert((at, cc)) {
+                    continue;
+                }
+                if incoming[at].is_empty() {
+                    return Err(self.unsupported(
+                        func,
+                        &func.blocks[b].instructions[i],
+                        "no predecessor supplies the flags",
+                    ));
+                }
+                for &source in &incoming[at] {
+                    match source {
+                        Source::Incoming(from) => work.push(from),
+                        Source::Compare(from, pos) => {
+                            let conditions = writes.entry((from, pos)).or_default();
+                            if !conditions.contains(&cc) {
+                                conditions.push(cc);
+                            }
+                            produced = true;
+                        }
+                        Source::Missing => {
+                            return Err(self.unsupported(
+                                func,
+                                &func.blocks[b].instructions[i],
+                                "no compare produced the flags on an incoming path",
+                            ));
+                        }
+                    }
+                }
+            }
+            verified.extend(visited);
+            if !produced {
+                return Err(self.unsupported(
+                    func,
+                    &func.blocks[b].instructions[i],
+                    "no compare produced the flags this block reads",
+                ));
+            }
+        }
+        let mut readers = readers.into_iter().peekable();
+        for (b, block) in func.blocks.iter_mut().enumerate() {
+            let mut out = Vec::with_capacity(block.instructions.len());
+            for (i, inst) in std::mem::take(&mut block.instructions)
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(&(rb, ri, cc)) = readers.peek()
+                    && (rb, ri) == (b, i)
+                {
+                    readers.next();
+                    let src = predicates[&cc].clone();
+                    match inst {
+                        I::SetCc { dst, .. } => out.push(I::Move { dst, src }),
+                        I::BranchCc { target, .. } => {
+                            out.push(I::Compare {
+                                lhs: src,
+                                rhs: MachineOperand::Immediate(0),
+                            });
+                            out.push(I::BranchCc {
+                                cc: ConditionCode::NotEqual,
+                                target,
+                            });
+                        }
+                        _ => unreachable!(),
+                    }
+                } else {
+                    out.push(inst);
+                }
+                if let Some(conditions) = writes.get(&(b, i)) {
+                    for &cc in conditions {
+                        out.push(I::SetCc {
+                            cc,
+                            dst: predicates[&cc].clone(),
+                        });
+                    }
+                }
+            }
+            block.instructions = out;
+        }
+        Ok(())
+    }
+
     /// Repeat a comparison right before each instruction that reads it, on copies
     /// of its operands if they change in between. RISC-V has no flags to keep the
     /// result in.
@@ -2408,6 +2567,7 @@ impl CodegenBackend for RiscVBackend {
         let reg_file = RiscVRegisterFile;
         let allocator = LinearScanAllocator::new(&reg_file);
         for func in &mut lowered.functions {
+            self.carry_conditions(func)?;
             Self::keep_compared_values(func);
             allocator.allocate(func).map_err(|e| {
                 CodegenError::new(self.target.triple_string(), e.to_string())

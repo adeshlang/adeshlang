@@ -150,7 +150,7 @@ and `floats_compile_for_aarch64_and_riscv`). AArch64 now encodes remainder and
 constant masks. RV64 expands distant conditional branches within JAL range.
 Both support stack word copies and independent argument register banks.
 QEMU executed generated integer and mixed float functions via an ABI harness.
-Full runtime execution and RV64 flags from another block remain open.
+RV64 now carries comparison results across control-flow edges. Full runtime execution on foreign targets remains open.
 Explicit float casts now saturate at the destination width. Verify full
 runtime execution on non-host targets separately from compilation.
 B5. Range checks for numbers in class fields declared `i8`, `i16`, `i32`, `u8`, `u16`
@@ -163,7 +163,7 @@ B6. Linker: each input is read once, inputs and archive members are parsed in
 parallel with the same output for any number of threads (`linker/src/parallel.rs`,
 `linker/tests/link_inputs_test.rs`), folding compares relocations and unwind
 information (`linker/src/icf.rs`), and `IncrementalState` keys a cache of linked
-output for `adeshlink --incremental`. Left: layout and relocation use one thread.
+output for `adeshlink --incremental`. Independent output sections copy data and rebase relocation offsets in parallel for large links. Placement and final relocation writes remain serial.
 B7. Release builds on Windows and macOS were never tested. Someone has to run them
 there; exceptions are the risk, see 1.4 of the guide.
 
