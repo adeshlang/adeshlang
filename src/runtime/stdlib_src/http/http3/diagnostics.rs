@@ -1,5 +1,4 @@
 use crate::parsing::ast::Value;
-use crate::utils::collections::FastMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -121,7 +120,7 @@ pub fn add_bytes_received(bytes: usize) {
 }
 
 pub fn get_http3_stats_value() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     let total_conn = TOTAL_CONNECTIONS.load(Ordering::SeqCst);
     let active_conn = ACTIVE_CONNECTIONS.load(Ordering::SeqCst);
 

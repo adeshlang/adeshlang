@@ -68,7 +68,7 @@ instructions, a `throw` with its `catch` about 1,700.
 | Linux x86-64 | Tested on all engines, with random programs, and in CI |
 | Windows x64 | CI |
 | macOS, Apple Silicon and Intel | CI |
-| Linux AArch64, RISC-V 64, i686 | Random Machine IR under QEMU, and CI; most floating-point source programs are still rejected on AArch64 and RISC-V |
+| Linux AArch64, RISC-V 64, i686 | Random Machine IR and float operations under QEMU, and CI; AArch64 and RV64 also execute floating-point source programs and debug runtime unit tests under Linux QEMU |
 | i8086, AVR, DSP56000 | Encoding tests and CI |
 | Release profile | Linux x86-64 only, see 1.4 |
 
@@ -136,18 +136,33 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
 2. Overloads: several functions or methods of one name are a compile error in
    compiled code; the interpreter chooses between methods by their arguments.
 3. The differences between engines in `CURRENT_STATE.md`: destructors
-   that do not run in some cases, and the order of dictionaries.
-4. Instances that refer to each other in a circle are never freed. Endless
+   that do not run in some cases.
+4. Instances that refer to each other in a circle are never freed unless one
+   link is a weak reference (`weak instance`). Test mixed ARC and instance
+   observers with overlapping local names. Endless
    recursion can be caught, but in executables only on Linux x86-64: elsewhere
    it still ends the process.
-5. Fast arrays and slots end when a program starts a thread. A change here must
-   show that no data race is possible.
-6. `split`, `throw` and `catch`, and untyped arrays and dictionaries are slow.
-7. Floating point on AArch64 and RISC-V.
-8. Compiled code does not check the range of numbers stored in class fields
-   with a narrow type.
-9. Linker: read each input once, work in parallel, fold sections by comparing
-   their relocations, and use or remove `IncrementalState`.
+5. Fast arrays and slots are off while other threads run, and for good once the
+   async runtime starts. A change here must show that no data race is possible.
+6. Cross-shard text operations reuse up to 4 KiB per thread. ARC field stores
+   move the incoming value. Array and tuple reads handle negative indices in
+   the fast path. Independently owned long strings can still require a copy.
+   The empty delimiter regression covers both boundary parts and Unicode scalars.
+7. AArch64 encodes integer remainders and constant bit operations. RV64
+   expands distant conditional edges to an inverted branch over JAL. The
+   JAL displacement must still fit. Run `bash scripts/test-foreign-runtime.sh`
+   with both GNU cross compilers, Rust target libraries, jq and QEMU user mode.
+   The Phase 14 and 15 source suites check normal and fast builds against
+   expected output and compare the corpus with x86-64. Stage both GNU runtime
+   archives first with `scripts/build-runtime-archives.sh --profile debug`
+   and the desired `--targets`. Check for skips and set `ADESH_REQUIRE_FOREIGN_EXEC=1`.
+8. `--njit` does not check the range of numbers stored in struct fields with a
+   narrow type, and compiled code stores values that are no numbers in narrow
+   class fields where the interpreter sometimes raises an error.
+9. Linker workers validate batches in input order and place independent output
+   sections. Static x86-64 ELF sections with at least 1,024 ordered disjoint
+   PC32 relocations can patch fields concurrently. TLS, overlapping writes,
+   paired relocations and loader metadata retain their required order.
 10. Not planned until a measurement asks for it: SSA form, splitting of live
    ranges, unrolling of short loops, a section for cold code.
 
@@ -214,6 +229,12 @@ cargo test --test phase29_ownership_execution --test phase29_ownership_stress --
 cargo test --test native_phase19_memory_lifetime_test --test native_phase19_runtime_bounds_test
 ```
 
+The job `native-quality` in `.github/workflows/ci.yml` runs
+`native_correctness_test`, `native_ownership_test`, `native_untyped_values_test`,
+`backend_parity_test`, `native_integer_semantics_test` and the gate on every pull
+request and on pushes to `main`. Run one of them locally to chase a failure of
+that job.
+
 Random programs, with seeds nobody used before. Add every seed that finds a
 difference to `REGRESSION_SEEDS`:
 
@@ -235,7 +256,7 @@ replace this: the first release build failed 107 tests that passed in debug.
 python3 examples/perf/native_core/run.py --adesh target/debug/adesh --gate
 ```
 
-It builds each program, compares its output with Rust's, counts instructions
+The gate builds each program, compares its output with Rust's, counts instructions
 and measures time, and exits with 1 if a limit is exceeded. It needs `rustc` and
 `valgrind`. The limits are in `GATE` in that file; these are for Linux x86-64:
 
@@ -249,6 +270,12 @@ and measures time, and exits with 1 if a limit is exceeded. It needs `rustc` and
 | struct_update | 2,000,000 | 20.44 | 1.4 |
 | calls | 32 | 78.26 | 1.5 |
 | binary_trees | 14 | 41.31 | 1.7 |
+
+For a separate C and Rust comparison, run
+`python3 examples/perf/native_core/compare.py --adesh target/debug/adesh`.
+It checks outputs and reports interleaved median process times, including
+startup. Small differences can be noise. C uses the system compiler at
+`-O2` with FP contraction disabled. The comparison has no effect on the gate.
 
 The count of `calls` went up from 74.62 to 78.26 on 2026-12-27, on purpose: a
 function that can call itself compares the stack pointer with a limit (two
@@ -318,3 +345,58 @@ log and name the cause. "Flaky" is not a cause.
 A change is **done** when its test failed before and passes now, the checks in
 2.3 pass, the gate passes, all engines agree or the difference is documented,
 and the report is written.
+
+## Release binary compaction
+
+For native Adesh executables, optimized builds compact ELF and Mach-O
+symbols unless debug information is requested. Shared libraries keep their
+exports. PE images can use loader zero fill for trailing zeros in .data.
+
+After validation, a program consisting solely of one or more single ASCII
+literal print or println calls can use a runtime-free executable on Linux
+x86-64, AArch64 and RV64 and Windows x64. The payload limit is 4000 bytes
+(2047 on RV64). Debug builds requested with `-g`, custom libraries and
+programs with other operations use the ordinary pipeline. The small path
+writes directly to stdout and returns failure on an output error. Windows
+also treats a short write as failure. Linux retries interrupted and partial
+writes. Run `cargo test --test compact_output` to check size and execution.
+The 5000-byte test applies only to the small fixture on these targets.
+
+### Full runtime measurements
+
+ELF and Mach-O executable links with section GC give each imported function
+its own stub. The linker removes unused imports before assigning GOT slots.
+An indirect reference through a live GOT relocation keeps its import.
+Shared libraries retain their existing export and import policy.
+
+Linux x86-64, debug compiler and runtime, native AOT at O2, compared with
+3c12b703. Sizes are bytes. Stdout matched at arguments 10, 12 and 15.
+
+| Program | Before | After |
+| --- | ---: | ---: |
+| array_fill_sum | 1139120 | 1115656 |
+| calls | 962992 | 943888 |
+| binary_trees | 1032624 | 1009608 |
+| string_scan | 1053104 | 1029640 |
+
+Recheck with `cargo test -p adesh-linker --test link_pipeline_test` and
+the native dynamic ELF, unwind and foreign execution suites. These numbers
+do not establish Mach-O sizes or verify macOS execution.
+
+## Adjacent array accesses on x86-64
+
+After register allocation, an LEA can produce an index that differs from a
+live register by a constant. The encoder can use the original register and
+a signed byte displacement for a subsequent load or store. The LEA remains
+available to other users. Control-flow joins, landing pads, unknown effects,
+overwritten registers and unrepresentable displacements stop reuse. No
+bounds check, arithmetic check or conditional store is removed.
+
+On Linux x86-64, the native core bubble sort at size 2,000 produced checksum
+19509. With a debug compiler and runtime and AOT at O2, 101 timed runs per
+executable in shuffled order after four warmups gave medians of 3.02 ms at
+791820f8 and 1.75 ms after the addressing change. The Rust reference took
+2.19 ms. Callgrind reported 18.42 million instructions before and after.
+This is a timing improvement on one host. Keep the existing gate limits.
+The regression is
+`adjacent_indexes_use_displacements_only_while_the_source_is_live`.

@@ -177,6 +177,15 @@ pub trait RegisterFile: Send + Sync {
         }
     }
 
+    /// A post-call reload must not overwrite the ABI result before its
+    /// first use. Physical register numbers differ between targets.
+    fn scalar_result_register(&self, class: RegisterClass) -> PhysicalRegister {
+        match class {
+            RegisterClass::Gpr => PhysicalRegister::gpr(0),
+            RegisterClass::Float => PhysicalRegister::xmm(0),
+        }
+    }
+
     fn call_clobbers_for_class(&self, class: RegisterClass) -> &[PhysicalRegister] {
         self.caller_saved_for_class(class)
     }
@@ -2294,7 +2303,11 @@ impl<'a> LinearScanAllocator<'a> {
     ) -> Result<AllocationResult, VerificationError> {
         let initial_liveness = LivenessAnalysis::compute(func);
         let split_constraints = if self.enable_local_call_splitting {
-            let constraints = Self::split_local_call_intervals(func, &initial_liveness);
+            let constraints = Self::split_local_call_intervals(
+                func,
+                &initial_liveness,
+                self.reg_file.scalar_result_register(RegisterClass::Gpr),
+            );
             Self::save_unread_results_directly(func);
             constraints
         } else {
@@ -2412,6 +2425,7 @@ impl<'a> LinearScanAllocator<'a> {
                 is_word
                     && !live_on_unwind
                     && self.reg_file.caller_saved_for_class(class).contains(&reg)
+                    && reg != self.reg_file.scalar_result_register(class)
                     && !call_result_registers.contains(&reg)
             };
             let conflicting = explicit_conflicts.get(&current.vreg);
@@ -2911,6 +2925,7 @@ impl<'a> LinearScanAllocator<'a> {
     fn split_local_call_intervals(
         func: &mut MachineFunction,
         liveness: &LivenessAnalysis,
+        result_reg: PhysicalRegister,
     ) -> HashMap<VirtualRegister, RegisterConstraint> {
         #[derive(Clone, Copy)]
         struct SplitEvent {
@@ -3123,7 +3138,7 @@ impl<'a> LinearScanAllocator<'a> {
             // return value before its first use.
             constraints.insert(
                 post_call_vreg,
-                RegisterConstraint::DifferentFrom(PhysicalRegister::gpr(0)),
+                RegisterConstraint::DifferentFrom(result_reg),
             );
         }
 
@@ -4429,7 +4444,11 @@ mod tests {
         func.blocks[join_id as usize].push(MachineInstruction::Return);
 
         let liveness = LivenessAnalysis::compute(&mut func);
-        let constraints = LinearScanAllocator::split_local_call_intervals(&mut func, &liveness);
+        let constraints = LinearScanAllocator::split_local_call_intervals(
+            &mut func,
+            &liveness,
+            PhysicalRegister::gpr(0),
+        );
 
         assert!(constraints.is_empty());
         assert_eq!(

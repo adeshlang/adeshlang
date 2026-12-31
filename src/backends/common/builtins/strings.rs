@@ -68,17 +68,12 @@ pub(crate) fn runtime_split(args: &[RuntimeValue]) -> RuntimeValue {
         ",".to_string()
     };
 
-    let parts: Vec<RuntimeValue> = if delimiter.is_empty() {
-        // Empty delimiter means split into individual characters
-        s.chars()
-            .map(|c| RuntimeValue::String(c.to_string()))
-            .collect()
-    } else {
-        s.split(&delimiter)
-            .map(|part| RuntimeValue::String(part.to_string()))
-            .collect()
-    };
-
+    // Empty patterns match every UTF-8 character boundary, including
+    // both ends, just as in the interpreter and the linked runtime.
+    let parts = s
+        .split(&delimiter)
+        .map(|part| RuntimeValue::String(part.to_owned()))
+        .collect();
     RuntimeValue::Array(parts)
 }
 

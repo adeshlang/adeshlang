@@ -432,12 +432,13 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
         adesh_runtime::RuntimeValue::Tuple(arr) => {
             RuntimeValue::Tuple(arr.iter().map(adesh_rv_to_bridge_rv).collect())
         }
+        adesh_runtime::RuntimeValue::WeakInstance(h) => RuntimeValue::WeakInstance(*h),
         adesh_runtime::RuntimeValue::Instance(instance) => {
             adesh_rv_to_bridge_rv(&instance.fields())
         }
         adesh_runtime::RuntimeValue::Enum(value) => adesh_rv_to_bridge_rv(&value.to_object()),
         adesh_runtime::RuntimeValue::Object(map) => {
-            let mut out = FastMap::default();
+            let mut out = crate::utils::collections::ObjectMap::default();
             for (k, val) in map {
                 out.insert(k.to_string(), adesh_rv_to_bridge_rv(val));
             }
@@ -462,6 +463,7 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
 
 pub(crate) fn bridge_rv_to_adesh_rv(v: &RuntimeValue) -> adesh_runtime::RuntimeValue {
     match v {
+        RuntimeValue::WeakInstance(h) => adesh_runtime::RuntimeValue::WeakInstance(*h),
         RuntimeValue::Instance(instance) => instance.convert(bridge_rv_to_adesh_rv),
         RuntimeValue::Int(n) => adesh_runtime::RuntimeValue::Int(*n),
         RuntimeValue::Float(f) => adesh_runtime::RuntimeValue::Float(*f),
@@ -537,13 +539,14 @@ pub(super) fn ast_value_to_runtime_value(v: &Value) -> RuntimeValue {
         Value::I32(n) => RuntimeValue::Int(*n as i64),
         Value::F32(n) => RuntimeValue::F32(*n),
         Value::F64(n) => RuntimeValue::F64(*n),
+        Value::WeakInstance(h) => RuntimeValue::WeakInstance(*h),
         Value::Object(m) => {
             // NativeFn method tables must not be flattened to empty Objects —
             // callers that need dispatch use `store_nativefn_namespace` instead.
             if m.values().any(|v| matches!(v, Value::Function(_))) {
-                return RuntimeValue::Object(FxHashMap::default());
+                return RuntimeValue::Object(crate::utils::collections::ObjectMap::default());
             }
-            let mut map = FxHashMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, val) in m.iter() {
                 map.insert(k.clone(), ast_value_to_runtime_value(val));
             }
@@ -614,7 +617,7 @@ fn try_unpack_packed_enum(raw: u64) -> Option<RuntimeValue> {
     let tag_h = adesh_runtime::packed_enum_field(raw, "tag")?;
     let enum_name = adesh_runtime::get_string_val(enum_h).or_else(|| get_string_value(enum_h))?;
     let tag_name = adesh_runtime::get_string_val(tag_h).or_else(|| get_string_value(tag_h))?;
-    let mut map = crate::utils::collections::FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("tag".to_string(), RuntimeValue::String(tag_name));
     map.insert("__enum".to_string(), RuntimeValue::String(enum_name));
     if let Some(val_raw) = adesh_runtime::packed_enum_field(raw, "value") {
@@ -648,6 +651,7 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
         return RuntimeValue::Int(0);
     }
     // A pointer to memory of the program is no text, and is shown as a number.
+    // A closure is allocated in a tracked block, so it is recognised first.
     if crate::backends::unsafe_heap::is_allocation(raw) {
         return RuntimeValue::U64(raw);
     }
@@ -656,6 +660,9 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     }
     if adesh_runtime::native_abi::is_native_closure(raw) {
         return function_value(raw);
+    }
+    if adesh_runtime::raw_memory::is_tracked_pointer(raw) {
+        return RuntimeValue::U64(raw);
     }
     if let Some(enum_obj) = try_unpack_packed_enum(raw) {
         return enum_obj;
@@ -864,6 +871,7 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
     }
 
     match rv {
+        RuntimeValue::WeakInstance(h) => Value::WeakInstance(*h),
         RuntimeValue::Instance(instance) => {
             instance.convert(|value| runtime_value_to_ast_value_impl(value, depth, max_depth))
         }
@@ -909,7 +917,7 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
                 return crate::backends::jit::native::runtime_bridge::shown_instance(text);
             }
 
-            let mut map = FxHashMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, v) in obj.iter() {
                 map.insert(
                     k.clone(),
@@ -929,10 +937,10 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
 /// args: [key1_handle, value1_handle, key2_handle, value2_handle, ...]
 /// Returns handle to the created object
 pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize) -> u64 {
-    use crate::utils::collections::FastMap;
-
     if arg_count == 0 {
-        return aot_store_value(RuntimeValue::Object(FastMap::default()));
+        return aot_store_value(RuntimeValue::Object(
+            crate::utils::collections::ObjectMap::default(),
+        ));
     }
 
     if args_ptr.is_null() || arg_count % 2 != 0 {
@@ -941,7 +949,7 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
 
     let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
 
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
 
     // Process key-value pairs
     for chunk in args.chunks(2) {
@@ -968,15 +976,13 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
 /// Merge all properties from `source_handle` into `target_handle` (overwriting
 /// existing keys on collision) and return the resulting object handle.
 pub extern "C" fn aot_object_spread(target_handle: u64, source_handle: u64) -> u64 {
-    use crate::utils::collections::FastMap;
-
     if adesh_runtime::is_adesh_runtime_handle(target_handle) {
         return unsafe { adesh_runtime::aot_object_spread(target_handle, source_handle) };
     }
 
     let source_map = match aot_get_value(source_handle) {
         Some(RuntimeValue::Object(obj)) => obj,
-        _ => FastMap::default(),
+        _ => crate::utils::collections::ObjectMap::default(),
     };
 
     let mut updated_in_place = false;
@@ -992,7 +998,7 @@ pub extern "C" fn aot_object_spread(target_handle: u64, source_handle: u64) -> u
 
     let mut target_map = match aot_get_value(target_handle) {
         Some(RuntimeValue::Object(obj)) => obj,
-        _ => FastMap::default(),
+        _ => crate::utils::collections::ObjectMap::default(),
     };
     target_map.extend(source_map);
     aot_store_value(RuntimeValue::Object(target_map))
@@ -1690,8 +1696,26 @@ pub unsafe extern "C" fn aot_call_method(
     args_ptr: *const u64,
     arg_count: usize,
 ) -> u64 {
+    let named = get_string_val(method_name_ptr_or_handle);
+    if let Some(method_name) = named.as_deref()
+        && adesh_runtime::weak_instance::is_operation(method_name)
+    {
+        use crate::backends::common::builtins::weak_instance::{Outcome, call};
+        let is_live = |handle: u64| {
+            let mut is_unowned = false;
+            BRIDGE_INSTANCES.with_owners(&mut |owners| is_unowned = owners.is_unowned(handle));
+            !is_unowned
+                && aot_with_value_ref(handle, is_class_instance) == Some(true)
+                && !with_bridge_destroying(|set| set.contains(&handle))
+        };
+        return match call(obj_handle, method_name, &BRIDGE_INSTANCES, is_live) {
+            Outcome::Value(value) => aot_store_value(value),
+            Outcome::Word(word) => word,
+            Outcome::Error(message) => raise_index_error(&message),
+        };
+    }
     if obj_handle == adesh_runtime::immediate::NULL_WORD
-        && let Some(method) = get_string_val(method_name_ptr_or_handle)
+        && let Some(method) = named.as_deref()
         && method != "toString"
     {
         return raise_index_error(&format!("Unknown method: '{method}'"));
@@ -1706,7 +1730,7 @@ pub unsafe extern "C" fn aot_call_method(
             )
         };
     }
-    let method_name = if let Some(s) = get_string_val(method_name_ptr_or_handle) {
+    let method_name = if let Some(s) = named {
         s
     } else {
         return aot_store_value(RuntimeValue::Null);
@@ -1720,7 +1744,7 @@ pub unsafe extern "C" fn aot_call_method(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i128)
             .unwrap_or(0);
-        let mut m = FastMap::default();
+        let mut m = crate::utils::collections::ObjectMap::default();
         m.insert(
             "__date_ts".into(),
             RuntimeValue::BigInt(num_bigint::BigInt::from(ts_ms)),
@@ -1868,7 +1892,9 @@ pub unsafe extern "C" fn aot_collections_new(
                 constructors.get(&type_name)
             {
                 if let Ok(inst) = ctor(&mut env, ast_args) {
-                    let handle = aot_store_value(RuntimeValue::Object(FastMap::default()));
+                    let handle = aot_store_value(RuntimeValue::Object(
+                        crate::utils::collections::ObjectMap::default(),
+                    ));
                     with_aot_collection_instances(|map| {
                         map.insert(handle, inst);
                     });
@@ -1887,7 +1913,9 @@ pub unsafe extern "C" fn aot_collections_new(
 fn store_nativefn_namespace(obj: Value) -> u64 {
     // Placeholder RuntimeValue so handle tagging / wrap_ptr identity works.
     // Field reads prefer the NativeFn map below.
-    let handle = aot_store_value(RuntimeValue::Object(FastMap::default()));
+    let handle = aot_store_value(RuntimeValue::Object(
+        crate::utils::collections::ObjectMap::default(),
+    ));
     with_aot_collection_instances(|map| {
         map.insert(handle, obj);
     });
@@ -1905,7 +1933,8 @@ fn build_stdlib_namespace_object(name: &str) -> Option<Value> {
     // Fall back: assemble `{ method: NativeFn }` from `Name.method` registry entries
     // (used for JSON, which is registered as `JSON.parse` etc., not as a factory).
     let prefix = format!("{name}.");
-    let mut methods: rustc_hash::FxHashMap<String, Value> = rustc_hash::FxHashMap::default();
+    let mut methods: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     for full in registry.all_names() {
         if let Some(method) = full.strip_prefix(&prefix) {
             if let Some(func) = registry.get(full) {
@@ -2047,7 +2076,7 @@ pub extern "C" fn jit_file_open(path: u64, flags: i64, mode: i64) -> u64 {
     if fd < 0 {
         return 0;
     }
-    let mut fields = crate::utils::collections::FastMap::default();
+    let mut fields = crate::utils::collections::ObjectMap::default();
     fields.insert("fd".to_string(), RuntimeValue::Int(fd));
     aot_store_value(RuntimeValue::Object(fields))
 }
@@ -2117,7 +2146,16 @@ unsafe fn invoke_closure(cb_ptr: u64, [arg0, arg1, arg2]: [u64; 3]) -> u64 {
         }
         ret
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    {
+        // SAFETY: the checked cell remains live throughout this call.
+        unsafe { adesh_runtime::native_abi::call_native_closure(cb_ptr, [arg0, arg1, arg2, 0]) }
+    }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )))]
     {
         // SAFETY: guaranteed by the caller.
         let func: extern "C" fn(u64, u64, u64) -> u64 = unsafe { std::mem::transmute(code_ptr) };
@@ -3208,7 +3246,7 @@ pub unsafe extern "C" fn aot_print_with_options(
         Some((r, g, b))
     }
 
-    fn build_style_prefix(opts: &FastMap<String, RuntimeValue>) -> String {
+    fn build_style_prefix(opts: &crate::utils::collections::ObjectMap<RuntimeValue>) -> String {
         let mut codes: Vec<String> = Vec::new();
         let get_bool = |name: &str| -> bool {
             opts.iter()
@@ -3474,6 +3512,26 @@ pub extern "C" fn aot_retain_instance(value: u64) {
 /// Undo [`aot_retain_instance`].
 pub extern "C" fn aot_release_instance(value: u64) {
     if aot_with_value_ref(value, is_class_instance) == Some(true) {
+        aot_free_handle(value);
+    }
+}
+
+/// Release what [`adesh_runtime::weak_instance::UPGRADE_OR_ARC`] gave.
+pub extern "C" fn aot_release_upgraded(value: u64) {
+    use crate::execution::arc_bridge;
+    if arc_bridge::is_arc_handle(value) {
+        arc_bridge::adesh_rt_arc_drop(value);
+    } else {
+        aot_free_handle(value);
+    }
+}
+
+/// Release what [`adesh_runtime::weak_instance::NEW_OR_ARC`] gave.
+pub extern "C" fn aot_release_weak(value: u64) {
+    use crate::execution::arc_bridge;
+    if arc_bridge::is_arc_handle(value) {
+        arc_bridge::adesh_rt_weak_drop(value);
+    } else {
         aot_free_handle(value);
     }
 }
@@ -4063,6 +4121,88 @@ pub(crate) fn bigint_word(number: &num_bigint::BigInt, kind: u64) -> Result<u64,
     match number.to_i128() {
         Some(n) => adesh_runtime::words::to_declared(&adesh_runtime::RuntimeValue::I128(n), kind),
         None => Err(format!("Value {number} is out of range")),
+    }
+}
+
+/// Untyped JIT field loads interpret raw integers as signed words.
+/// Keep the upper half of u64 boxed so it cannot alias a negative word.
+pub(crate) fn unsigned_field(value: u64) -> RuntimeValue {
+    if value > i64::MAX as u64 {
+        RuntimeValue::BigInt(value.into())
+    } else {
+        RuntimeValue::U64(value)
+    }
+}
+
+/// What [`adesh_runtime::words::narrow_field_value`] is to executables, for the
+/// values of the JITs.
+pub(crate) fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Option<u64>, String> {
+    use adesh_runtime::RuntimeValue as Value;
+    let number = match value {
+        RuntimeValue::Float(n) | RuntimeValue::F64(n) => Value::F64(*n),
+        RuntimeValue::F32(n) => Value::F32(*n),
+        RuntimeValue::U128(n) => Value::U128(*n),
+        RuntimeValue::BigInt(n) => return bigint_word(n, kind).map(Some),
+        RuntimeValue::Bool(_) => return Err(adesh_runtime::words::narrow_type_error(kind)),
+        other => match crate::backends::common::builtins::comparison::whole_number(other) {
+            Some(n) => Value::I128(n),
+            None => return Err(adesh_runtime::words::narrow_type_error(kind)),
+        },
+    };
+    adesh_runtime::words::narrow_field_value(&number, kind)
+}
+
+/// What [`adesh_runtime::words::aot_store_narrow_field`] is to executables, for
+/// the values of the Adesh JIT.
+pub extern "C" fn aot_store_narrow_field(object: u64, table: u64, word: u64, kind: u64) -> u64 {
+    use adesh_runtime::words::{self, kind as kinds};
+    if table == 0 {
+        return 0;
+    }
+    // SAFETY: the compiler passes a NUL-terminated table in read-only data.
+    let Ok(table) = (unsafe { std::ffi::CStr::from_ptr(table as *const c_char) }).to_str() else {
+        return 0;
+    };
+    let (classes, field) = words::read_narrow_field_table(table);
+    let name = field.as_ptr() as *const c_char;
+    let class = if crate::execution::arc_bridge::is_arc_handle(object)
+        || adesh_runtime::is_adesh_runtime_handle(object)
+    {
+        match unpack_aot_arg(object) {
+            RuntimeValue::Object(fields) => {
+                match fields.get("__class").or_else(|| fields.get("__class__")) {
+                    Some(RuntimeValue::String(class)) => Some(class.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    } else {
+        bridge_class_name(object)
+    };
+    let number = class.and_then(|class| words::narrow_kind_of(classes, &class));
+    let value = match kind {
+        kinds::U64 => RuntimeValue::U64(word),
+        kinds::F64 => RuntimeValue::F64(f64::from_bits(word)),
+        kinds::F32 => RuntimeValue::F32(f32::from_bits(word as u32)),
+        kinds::INT..=kinds::U8 => RuntimeValue::I64(word as i64),
+        _ => unpack_aot_arg(word),
+    };
+    let checked = match number {
+        Some(number) => narrow_field_value(&value, number),
+        None => Ok(None),
+    };
+    match checked {
+        Ok(Some(integer)) if number == Some(kinds::U64) => {
+            aot_set_field_str(object, name, aot_store_value(unsigned_field(integer)))
+        }
+        Ok(Some(integer)) => aot_set_field_i64(object, name, integer as i64),
+        Ok(None) if kind <= kinds::OWNED => aot_set_field_str(object, name, word),
+        Ok(None) => match value {
+            RuntimeValue::I64(n) => aot_set_field_i64(object, name, n),
+            value => aot_set_field_str(object, name, aot_store_value(value)),
+        },
+        Err(message) => raise_index_error(&format!("Type error for field '{field}': {message}")),
     }
 }
 
@@ -4758,7 +4898,7 @@ pub extern "C" fn aot_unbox_int(handle: u64) -> u64 {
 /// Construct an Error object with a `message` property
 pub extern "C" fn aot_make_error(msg_handle: u64) -> u64 {
     let msg_val = unpack_aot_arg(msg_handle);
-    let mut map = rustc_hash::FxHashMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("message".to_string(), msg_val);
     map.insert(
         "name".to_string(),
@@ -4780,7 +4920,7 @@ pub extern "C" fn aot_make_enum_object(
     else {
         return aot_store_value(RuntimeValue::Null);
     };
-    let mut map = rustc_hash::FxHashMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("__enum".to_string(), RuntimeValue::String(enum_name));
     map.insert("tag".to_string(), RuntimeValue::String(variant));
     if has_payload != 0 {
@@ -4793,7 +4933,7 @@ pub extern "C" fn aot_make_enum_object(
 /// that is none.
 fn with_enum_fields<T: Default>(
     word: u64,
-    ask: impl Fn(&crate::utils::collections::FastMap<String, RuntimeValue>) -> T,
+    ask: impl Fn(&crate::utils::collections::ObjectMap<RuntimeValue>) -> T,
 ) -> T {
     let ask = |value: &RuntimeValue| match value {
         RuntimeValue::Object(fields) => ask(fields),

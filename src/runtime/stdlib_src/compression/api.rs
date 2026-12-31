@@ -2,7 +2,6 @@
 
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::runtime::stdlib_src::registry::BuiltinRegistry;
-use crate::utils::collections::FastMap;
 use std::sync::Arc;
 
 use super::adaptive::{compress_adaptive, entropy_estimate};
@@ -282,7 +281,7 @@ fn builtin_compress_adaptive(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Res
     )?;
     let res = compress_adaptive(&data, None)?;
 
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "compressedData".to_string(),
         bytes_to_value(&res.compressed_data),
@@ -1103,7 +1102,7 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
 }
 
 pub fn build_compression_module_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     map.insert(
         "compress".to_string(),

@@ -31,6 +31,13 @@ fn try_invoke_arc_method_on_variable(
         let env = envs.get(id)?;
         if let Some(v) = env.values.get(name) {
             return match v {
+                Value::ArcBinding(binding) => {
+                    let owner = binding.owner()?;
+                    let value = owner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    Some(crate::memory::arc::invoke_arc_method(&value, method))
+                }
                 Value::Share(sr) => Some(sr.invoke_method(method)),
                 Value::Weak(wr) => Some(wr.invoke_method(method)),
                 _ => None,

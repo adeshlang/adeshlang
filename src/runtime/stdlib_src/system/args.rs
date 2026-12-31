@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// Shared NativeFn module for `import Env` / Cranelift stdlib lookup.
 pub fn build_env_module_object() -> Value {
-    let mut methods = HashMap::default();
+    let mut methods = crate::utils::collections::ObjectMap::default();
     methods.insert(
         "get".to_string(),
         Value::Function(NativeFn(Arc::new(builtin_env_get))),
@@ -254,7 +254,8 @@ fn builtin_args(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, S
 
 fn builtin_parse_args(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {
     let src = crate::execution::runtime::get_program_args();
-    let mut flags: HashMap<String, Value> = HashMap::default();
+    let mut flags: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     let mut positionals: Vec<Value> = Vec::new();
     let mut i = 0usize;
     while i < src.len() {
@@ -301,7 +302,8 @@ fn builtin_parse_args(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Va
         }
         i += 1;
     }
-    let mut out: HashMap<String, Value> = HashMap::default();
+    let mut out: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     out.insert("flags".into(), Value::Object(std::sync::Arc::new(flags)));
     out.insert("positionals".into(), Value::Array(positionals));
     Ok(Value::Object(std::sync::Arc::new(out)))
@@ -316,7 +318,8 @@ fn builtin_arg_get(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value,
         _ => return Err("name must be string".to_string()),
     };
     let src = crate::execution::runtime::get_program_args();
-    let mut flags: HashMap<String, Value> = HashMap::default();
+    let mut flags: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     let mut i = 0usize;
     while i < src.len() {
         let s = &src[i];
@@ -444,7 +447,8 @@ fn builtin_env_has(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value,
 }
 
 fn builtin_env_all(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {
-    let mut m: HashMap<String, Value> = HashMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     for (k, v) in crate::execution::runtime::runtime_env_all() {
         m.insert(k, Value::Str(v));
     }
@@ -533,7 +537,8 @@ fn builtin_env_runtime_has(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Resul
 }
 
 fn builtin_env_runtime_all(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {
-    let mut m: HashMap<String, Value> = HashMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     for (k, v) in crate::execution::runtime::runtime_env_all() {
         m.insert(k, Value::Str(v));
     }
@@ -554,34 +559,37 @@ fn builtin_env_runtime_load(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Resu
     };
     match &args[0] {
         Value::Object(o) => {
-            let mut map = HashMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, v) in o.iter() {
                 if let Value::Str(s) = v {
                     map.insert(k.clone(), s.clone());
                 }
             }
-            let n = crate::execution::runtime::runtime_env_load(map, overwrite);
+            let n =
+                crate::execution::runtime::runtime_env_load(map.into_iter().collect(), overwrite);
             Ok(Value::Number(n as f64))
         }
         Value::Str(path) => {
             let m = read_dotenv(path)?;
-            let mut map = HashMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, v) in m.into_iter() {
                 if let Value::Str(s) = v {
                     map.insert(k, s);
                 }
             }
-            let n = crate::execution::runtime::runtime_env_load(map, overwrite);
+            let n =
+                crate::execution::runtime::runtime_env_load(map.into_iter().collect(), overwrite);
             Ok(Value::Number(n as f64))
         }
         _ => Err("envRuntimeLoad expects object or string path".to_string()),
     }
 }
 
-fn read_dotenv(path: &str) -> Result<HashMap<String, Value>, String> {
+fn read_dotenv(path: &str) -> Result<crate::utils::collections::ObjectMap<Value>, String> {
     let s =
         std::fs::read_to_string(path).map_err(|_| format!("failed to read .env at {}", path))?;
-    let mut out: HashMap<String, Value> = HashMap::default();
+    let mut out: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     for raw_line in s.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -759,7 +767,7 @@ fn builtin_env_platform_info(
     _env: &mut dyn BuiltinEnv,
     _args: Vec<Value>,
 ) -> Result<Value, String> {
-    let mut map = HashMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     let os = if cfg!(target_os = "windows") {
         "windows"
@@ -1199,7 +1207,8 @@ fn builtin_env_system_info(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Resu
         .unwrap_or_default();
     let temp_dir = std::env::temp_dir().to_string_lossy().to_string();
 
-    let mut map: HashMap<String, Value> = HashMap::default();
+    let mut map: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     map.insert("os".to_string(), Value::Str(os.to_string()));
     map.insert("osType".to_string(), Value::Str(os_type));
     map.insert("osVersion".to_string(), Value::Str(os_version.clone()));
@@ -1286,9 +1295,14 @@ fn builtin_env_count(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Val
 fn builtin_env_filter(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     let prefix = match args.first() {
         Some(Value::Str(s)) => s.clone(),
-        _ => return Ok(Value::Object(std::sync::Arc::new(HashMap::default()))),
+        _ => {
+            return Ok(Value::Object(std::sync::Arc::new(
+                crate::utils::collections::ObjectMap::default(),
+            )));
+        }
     };
-    let mut m: HashMap<String, Value> = HashMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     for (k, v) in crate::execution::runtime::runtime_env_all() {
         if k.starts_with(&prefix) {
             m.insert(k, Value::Str(v));
@@ -1303,7 +1317,8 @@ fn builtin_env_filter(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Val
 }
 
 fn builtin_env_get_many(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
-    let mut m: HashMap<String, Value> = HashMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     let keys: Vec<Value> = match args.first() {
         Some(Value::Array(arr)) => arr.clone(),
         Some(Value::DynArray(da)) => da.data.clone(),
@@ -1345,7 +1360,8 @@ fn builtin_env_command_line(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Res
 }
 
 fn builtin_env_user_info(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {
-    let mut map: HashMap<String, Value> = HashMap::default();
+    let mut map: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     let username = std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
         .unwrap_or_else(|_| "user".to_string());

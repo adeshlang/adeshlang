@@ -140,6 +140,20 @@ fn phase15_riscv64_arrays_conformance() {
 }
 
 #[test]
+fn stack_arguments_execute() {
+    conformance_case("stack_arguments", b"55\n", 0);
+}
+
+#[test]
+fn floating_results_survive_following_calls() {
+    conformance_case(
+        "floats",
+        b"3.71875 -4.25 50\n3.0 4.0 3.0 1.25 2.5 1 2\nfalse 1.25\n1 3.75 11.25\n",
+        0,
+    );
+}
+
+#[test]
 fn phase15_differential_parity_x86_64_vs_riscv64() {
     let Some(tools) = LinuxTools::discover("riscv64-linux-gnu-as", "qemu-riscv64") else {
         eprintln!("SKIP: Linux foreign-exec tools not found");
@@ -156,7 +170,15 @@ fn phase15_differential_parity_x86_64_vs_riscv64() {
     }
 
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let cases = ["arithmetic", "branching", "loops", "functions", "arrays"];
+    let cases = [
+        "arithmetic",
+        "branching",
+        "loops",
+        "functions",
+        "arrays",
+        "floats",
+        "stack_arguments",
+    ];
 
     for case in cases {
         let source = repo.join(format!("tests/fixtures/phase14_aarch64/{case}.adesh"));

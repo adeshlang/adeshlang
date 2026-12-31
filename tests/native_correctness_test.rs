@@ -68,15 +68,17 @@ fn build_and_run(program: &Path, dir: &Path, opt: &str) -> Output {
 
 #[track_caller]
 fn assert_prints(source: &str, expected: &str) {
+    let mut failures = Vec::new();
     for (engine, output) in on_every_engine(source) {
-        assert_eq!(
-            text(&output.stdout),
-            expected,
-            "{engine} printed the wrong output; stderr:\n{}",
-            text(&output.stderr)
-        );
-        assert!(output.status.success(), "{engine}: {:?}", output.status);
+        let stdout = text(&output.stdout);
+        if !output.status.success() || stdout != expected {
+            failures.push(format!(
+                "{engine} exited with {} and printed {stdout:?}, expected {expected:?}; stderr:\n{}",
+                output.status, text(&output.stderr)
+            ));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// The program must stop with `message` after printing `before`.
@@ -1705,8 +1707,8 @@ b.t.push(3);
 print(b);
 print(Big { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }.g);
 "#,
-        "190 31.5\ntrue false\n4 s7\n{__struct: \"L\", a: {__struct: \"P\", n: 4, x: 1.5}, s: \"s7\"}\n\
-         8 3 3\n1\ncaught\n4\n{__struct: \"B\", flag: true, small: 200, t: [1, 2, 3]}\n7",
+        "190 31.5\ntrue false\n4 s7\n{a: {x: 1.5, n: 4, __struct: \"P\"}, s: \"s7\", __struct: \"L\"}\n\
+         8 3 3\n1\ncaught\n4\n{small: 200, flag: true, t: [1, 2, 3], __struct: \"B\"}\n7",
     );
 }
 
@@ -1718,8 +1720,8 @@ fn an_integer_in_a_float_field_of_a_struct_literal_is_a_float() {
          let p = P { x: 3, n: 2 }; print(p.x / 2, p);\n\
          let q = make(); print(q.x / 2, q);\n\
          q.x = 7; print(q.x / 2, q);",
-        "1.5 {__struct: \"P\", n: 2, x: 3.0}\n2.5 {__struct: \"P\", n: 1, x: 5.0}\n\
-         3.5 {__struct: \"P\", n: 1, x: 7.0}",
+        "1.5 {x: 3.0, n: 2, __struct: \"P\"}\n2.5 {x: 5.0, n: 1, __struct: \"P\"}\n\
+         3.5 {x: 7.0, n: 1, __struct: \"P\"}",
     );
 }
 
@@ -2230,6 +2232,47 @@ print(x_of(a), a.next.x);
         r#"6 5
 11 5"#,
     );
+}
+
+/// Fast arrays and slots come back once every thread has been joined.
+#[test]
+fn arrays_and_fields_work_after_threads_were_joined() {
+    let source = r#"
+class A { x: i64; constructor(x) { this.x = x; } }
+fn work(xs: [i64], a: A) {
+    for (i in 0..xs.length) { xs[i] = xs[i] + 1; a.x = a.x + xs[i]; }
+    xs.push(a.x);
+    return new A(a.x);
+}
+let xs: [i64] = [1, 2, 3];
+let a = work(xs, new A(0));
+print(xs, a.x);
+let t = spawn(fn() { let ys: [i64] = [4, 5]; let b = work(ys, new A(1)); return b.x + ys.length; });
+print(t.join());
+a = work(xs, a);
+print(xs, a.x);
+Parallel.forEach(0, 64, fn(i) { let zs: [i64] = [i, i]; work(zs, new A(0)); });
+a = work(xs, a);
+print(xs, a.x);
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    for opt in ["-O0", "-O2", "-O3", "--adesh-njit"] {
+        let output = if opt.starts_with("--") {
+            let mut run = adesh();
+            run.args(["run", "--quiet", opt]).arg(&program);
+            run.output().unwrap()
+        } else {
+            build_and_run(&program, dir.path(), opt)
+        };
+        assert!(output.status.success(), "{opt}: {}", text(&output.stderr));
+        assert_eq!(
+            text(&output.stdout),
+            "[2, 3, 4, 9] 9\n15\n[3, 4, 5, 10, 31] 31\n[4, 5, 6, 11, 32, 89] 89",
+            "{opt}"
+        );
+    }
 }
 
 /// `true` became `1` and a character its code where no type was known.
@@ -3909,7 +3952,7 @@ fn characters_are_texts_on_every_engine() {
     assert_prints(
         r#"struct T { c: char, n: int } let t = T { c: 'x', n: 1 }; print(t.c, t); let z = t.c; print(z); let h = fn(c: char): bool { return c > 'm'; }; print(h('z'), h('a')); for c in "hi" { let d: char = 'h'; print(c == d); }
 "#,
-        "x {__struct: \"T\", c: 'x', n: 1}\nx\ntrue false\ntrue\nfalse",
+        "x {c: 'x', n: 1, __struct: \"T\"}\nx\ntrue false\ntrue\nfalse",
     );
     assert_prints(
         r#"print('a' + "b", "a" + 'b', 'a' == 'a', 'a' == "a", "a" == 'a', 'a' != 'b'); let c = 'x'; print(c, c + "y", typeof(c)); let l = [c, 'y']; print(l, l.indexOf('y'), l.includes('x')); let d = {"k": 'z'}; print(d, d["k"] == 'z');
@@ -6189,7 +6232,7 @@ fn main() {
 main();
 "#,
         "{a: 9, b: \"x\", c: \"text that is long\", k1: 4} 9 null 4 9\n590\n\
-         {m: 1, n: 2} 4 14\n5 5\n{a: {b: 7, c: [1, 2]}} 2\n\
+         {n: 2, m: 1} 4 14\n5 5\n{a: {b: 7, c: [1, 2]}} 2\n\
          [6, 2, 4] [0.5, \"s\", null, true]\ncaught no",
     );
 }
@@ -6426,10 +6469,51 @@ fn texts_are_passed_on_to_untyped_parameters() {
 /// What is thrown belongs to the `catch`, together with a variable that still
 /// holds it: its destructor runs once, after the last use.
 #[test]
+fn replacement_releases_previous_instance_after_construction() {
+    assert_prints(
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        fn g() { let x = new D(1); x = new D(2); print("after", x.n); }
+        g();"#,
+        "drop 1\nafter 2\ndrop 2",
+    );
+    assert_prints(
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        fn g() { let x = new D(1); let a = [x]; x = new D(2); print("kept", a[0].n, x.n); }
+        g();"#,
+        "kept 1 2\ndrop 1\ndrop 2",
+    );
+    assert_prints(
+        r#"class D { n; constructor(n) { if (n == 2) { throw "no"; } this.n = n; } fn drop() { print("drop", this.n); } }
+        fn g() { let x = new D(1); try { x = new D(2); } catch(e) { print("kept", x.n); } }
+        g();"#,
+        "kept 1\ndrop 1",
+    );
+}
+
+#[test]
+fn moved_exception_is_released_by_its_last_binding() {
+    assert_prints(
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        fn g() { try { throw new D(4); } catch (e) { let x = e; print(x.n); } print("end"); }
+        g();"#,
+        "4\ndrop 4\nend",
+    );
+}
+
+#[test]
 fn a_thrown_instance_is_destroyed_once() {
     let class =
         r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }"#;
     let cases = [
+        (
+            r#"fn make(): D { return new D(1); }
+            fn g() { try { throw make(); } catch(e) { print("in",e.n); } print("end"); } g();"#,
+            "in 1\ndrop 1\nend",
+        ),
+        (
+            r#"fn g() { let a = [new D(2)]; try { throw a[0]; } catch(e) { print("in",e.n); } print("end",a[0].n); } g();"#,
+            "in 2\nend 2\ndrop 2",
+        ),
         // A variable of a function that ends.
         (
             r#"fn f() { let a = new D(1); let d = new D(2); throw d; }
@@ -6653,6 +6737,57 @@ fn a_function_can_return_raw_memory() {
     }
 }
 
+/// `*p` is the first element, `alloc<T>` keeps elements of `T`, a `*u8`
+/// parameter can be indexed, and printing a pointer shows its address.
+#[test]
+fn raw_pointers_agree_on_every_engine() {
+    assert_prints(
+        r#"unsafe {
+            let p = alloc(2);
+            p[0] = 7;
+            *p = 9;
+            print(*p, p[0]);
+            free(p);
+        }"#,
+        "9 9",
+    );
+    assert_prints(
+        r#"unsafe {
+            let p = alloc<i32>(2);
+            p[0] = 1000;
+            p[1] = -2;
+            print(p[0], p[1], *p);
+            free(p);
+        }"#,
+        "1000 -2 1000",
+    );
+    assert_prints(
+        r#"fn first(p: *u8): int { unsafe { return p[0]; } }
+        unsafe {
+            let p = alloc(1);
+            p[0] = 4;
+            print(first(p));
+            free(p);
+        }"#,
+        "4",
+    );
+    // The address is a number. An empty text was what `--adesh-njit` printed.
+    let source = r#"unsafe { let p = alloc(1); print(p); free(p); }"#;
+    for (engine, output) in on_every_engine(source) {
+        let printed = text(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{engine}: {:?}\n{}",
+            output.status,
+            text(&output.stderr)
+        );
+        assert!(
+            printed.parse::<u64>().is_ok_and(|address| address != 0),
+            "{engine} printed `{printed}` for a pointer"
+        );
+    }
+}
+
 /// Destructors of what a container holds run when it ends, the last one first.
 /// The interpreter ran none of them, and executables the first one first.
 #[test]
@@ -6679,19 +6814,1029 @@ fn a_container_destroys_its_instances() {
         fn f() { let kept = pick(); print("kept", kept.n); } f();"#,
         "drop 2\nkept 1\ndrop 1\nend",
     );
-    // `--njit` keeps what a loop puts in a container: see A2 in `prompt.md`.
-    let source = program(
+    run(
         r#"fn f() {
             let a = [new D(1)];
             for (i in 0..2) { let b = [a[0], new D(i + 5)]; print("in", b[0].n); }
             print("after", a[0].n);
         } f();"#,
+        "in 1\ndrop 5\nin 1\ndrop 6\nafter 1\ndrop 1\nend",
     );
-    for (engine, output) in on_every_engine(&source) {
-        let expected = match engine.as_str() {
-            "--njit" => "in 1\nin 1\nafter 1\nend",
-            _ => "in 1\ndrop 5\nin 1\ndrop 6\nafter 1\ndrop 1\nend",
-        };
-        assert_eq!(text(&output.stdout), expected, "{engine}");
+    run(
+        r#"fn f() { let a = [new D(1)]; let x = a[0]; print(x.n); } f();"#,
+        "1\ndrop 1\nend",
+    );
+    run(
+        r#"fn f() { let a = [new D(1), new D(2)]; a.pop(); print("after"); let x = a.pop(); print(x.n); } f();"#,
+        "drop 2\nafter\n1\ndrop 1\nend",
+    );
+    run(
+        r#"fn f() { let a = [new D(1)]; let x = a[0]; a.pop(); print("held", x.n); } f();"#,
+        "held 1\ndrop 1\nend",
+    );
+}
+
+/// Float operations have an encoding on AArch64 and RISC-V.
+#[test]
+fn floats_compile_for_aarch64_and_riscv() {
+    let source = include_str!("fixtures/phase14_aarch64/floats.adesh");
+    compile_for_aarch64_and_riscv(source);
+}
+
+#[test]
+fn stack_arguments_compile_for_aarch64_and_riscv() {
+    let source = include_str!("fixtures/phase14_aarch64/stack_arguments.adesh");
+    compile_for_aarch64_and_riscv(source);
+}
+
+fn compile_for_aarch64_and_riscv(source: &str) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    for target in ["aarch64-unknown-linux-gnu", "riscv64gc-unknown-linux-gnu"] {
+        for opt in ["-O0", "-O2", "-O3"] {
+            let build = adesh()
+                .args(["build", opt, "--emit=obj", "--target", target, "-o"])
+                .arg(dir.path().join("program.o"))
+                .arg(&program)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{target} {opt}: {}{}",
+                text(&build.stdout),
+                text(&build.stderr)
+            );
+        }
     }
+}
+
+#[test]
+fn weak_observer_and_class_method_can_share_a_name() {
+    assert_prints(
+        r#"
+        class N {
+            fn init() { this.n = 3; }
+            fn is_alive() { return 42; }
+        }
+        fn probe() {
+            let n = new N();
+            weak w = n;
+            share x = 3;
+            weak a = x;
+            print(n.is_alive());
+            print(w.is_alive());
+            print(a.is_alive());
+        }
+        probe();
+    "#,
+        "42\ntrue\ntrue",
+    );
+}
+
+#[test]
+fn weak_references_to_instances_do_not_keep_them() {
+    let program = |body: &str| {
+        format!(
+            r#"class N {{
+            fn init(n) {{ this.n = n; this.next = null; this.back = null; }}
+            fn me() {{ return weak this; }}
+            fn drop() {{ print("drop", this.n); }}
+        }}
+        fn alive(w) {{ return w.is_alive(); }}
+        {body}
+        print("end");"#
+        )
+    };
+    let run = |body: &str, expected: &str| assert_prints(&program(body), expected);
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let b = new N(2);
+            a.next = b;
+            b.back = weak a;
+            print(b.back.is_alive(), alive(b.back));
+            let up = b.back.upgrade();
+            print(up.n, b.back.upgrade().n);
+            weak w = b;
+            print(w.is_alive(), w == (weak b));
+        } f();"#,
+        "true true\n1 1\ntrue true\ndrop 1\ndrop 2\nend",
+    );
+    run(
+        r#"fn f() {
+            let holder = new N(9);
+            {
+                let c = new N(3);
+                holder.back = weak c;
+                print(holder.back.is_alive());
+            }
+            print(holder.back.is_alive(), holder.back.upgrade());
+        } f();"#,
+        "true\ndrop 3\nfalse null\ndrop 9\nend",
+    );
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let w = a.me();
+            let ws = [weak a];
+            print(w.upgrade().n, ws[0].is_alive(), ws[0].upgrade().n);
+            w.upgrade();
+            let u = w.upgrade();
+            if (u != null) { print(u.n); }
+        } f();
+        fn g() {
+            let list = [new N(2)];
+            let v = weak list[0];
+            print(v.is_alive());
+        } g();"#,
+        "1 true 1\n1\ndrop 1\ntrue\ndrop 2\nend",
+    );
+    run(
+        r#"fn f() {
+            try { print(weak 5); } catch (e) { print("not an instance"); }
+            let a = new N(1);
+            let w = weak a;
+            try { print(w.strong_count()); } catch (e) { print("no count"); }
+            let x = 3;
+            try { print(x.is_alive()); } catch (e) { print("no reference"); }
+            try { print(null.upgrade()); } catch (e) { print("null"); }
+        } f();"#,
+        "not an instance\nno count\nno reference\nnull\ndrop 1\nend",
+    );
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let w = weak a;
+            print(w);
+            print(typeof w);
+            print([w]);
+        } f();"#,
+        "<weak>\nweak\n[<weak>]\ndrop 1\nend",
+    );
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let w = weak a;
+            weak v = a;
+            print(alive(w), alive(w), alive(v), alive(v));
+            let u = w.upgrade();
+            print(u.n);
+        } f();"#,
+        "true true true true\n1\ndrop 1\nend",
+    );
+    // Shared references keep their meaning in the same program.
+    run(
+        r#"fn f() {
+            share s = 5;
+            weak sw = s;
+            print(sw.is_alive(), alive(sw));
+            let up = sw.upgrade();
+            print(up.strong_count());
+            let a = new N(1);
+            a.back = weak a;
+            print(a.back.is_alive(), alive(a.back), a.back.upgrade().n);
+        } f();"#,
+        "true true\n2\ntrue true 1\ndrop 1\nend",
+    );
+    // What such an upgrade gives is released like any other.
+    run(
+        r#"fn count(w) { let u = w.upgrade(); return u.strong_count(); }
+        fn observe(x) { let seen = weak x; return seen.is_alive(); }
+        fn f() {
+            share s = 5;
+            weak sw = s;
+            print(count(sw), s.strong_count());
+            { let u = (weak s).upgrade(); print(u.strong_count()); }
+            print(observe(sw), s.strong_count(), s.weak_count());
+            let a = new N(1);
+            let w = weak a;
+            let b = w.upgrade();
+            print(b.n, observe(a));
+        } f();"#,
+        "2 1\n2\ntrue 1 1\n1 true\ndrop 1\nend",
+    );
+}
+
+/// A class field declared as a narrow integer refuses a number that does not
+/// fit, whoever stores it.
+#[test]
+fn narrow_class_fields_check_their_range() {
+    assert_prints(
+        r#"
+class Byte {
+  v: u8 = 0;
+  w: i16;
+  constructor(x) { this.w = x; }
+  fn set(n) { this.v = n; }
+}
+class Sub extends Byte { constructor(x) { super(x); } }
+class Other { v: i64 = 0; }
+class Pair { p: u8; q: i8; constructor(p, q) { this.p = p; this.q = q; } }
+class Bad { z: u8 = id(256); }
+fn id(x) { return x; }
+fn put(o, n) { o.v = n; return o.v; }
+fn main() {
+  let b = new Byte(id(5));
+  print(b.w);
+  b.v = id(255);
+  try { b.v = id(256); print("no"); } catch (e) { print("range", b.v); }
+  try { b.v++; print("no"); } catch (e) { print("inc", b.v); }
+  try { b.v += 1; print("no"); } catch (e) { print("add", b.v); }
+  try { b.set(id(-1)); print("no"); } catch (e) { print("method", b.v); }
+  try { b.v = id(1.5); print("no"); } catch (e) { print("fraction", b.v); }
+  b.v = id(7.0); print(b.v);
+  try { print(put(new Sub(1), id(300))); } catch (e) { print("sub"); }
+  print(put(new Other(), id(300)));
+  let o = {v: 1}; o.v = id(300); print(o.v);
+  try { let p = new Pair(id(1), id(128)); print(p.q); } catch (e) { print("pair"); }
+  let p = new Pair(id(9), id(-128)); print(p.p, p.q);
+  try { let x = new Bad(); print(x.z); } catch (e) { print("default"); }
+  let n: i64 = 40000;
+  try { b.w = n; print("no"); } catch (e) { print("typed", b.w); }
+}
+main();
+"#,
+        "5\nrange 255\ninc 255\nadd 255\nmethod 255\nfraction 255\n7\nsub\n300\n300\n\
+         pair\n9 -128\ndefault\ntyped 5",
+    );
+    let types: [(&str, i64, i64); 6] = [
+        ("i8", -128, 127),
+        ("i16", -32768, 32767),
+        ("i32", -2147483648, 2147483647),
+        ("u8", 0, 255),
+        ("u16", 0, 65535),
+        ("u32", 0, 4294967295),
+    ];
+    let mut source = String::from("fn id(x) { return x; }\n");
+    let mut expected = Vec::new();
+    for (ty, lo, hi) in types {
+        source.push_str(&format!(
+            "class F{ty} {{ f: {ty} = 0; }}\n\
+             fn t{ty}() {{ let c = new F{ty}();\n\
+             for (n in [{lo}, {hi}, {}, {}]) {{\n\
+             try {{ c.f = id(n); print(c.f); }} catch (e) {{ print(\"error\", c.f); }} }} }}\n\
+             t{ty}();\n",
+            lo - 1,
+            hi + 1
+        ));
+        expected.push(format!("{lo}\n{hi}\nerror {hi}\nerror {hi}"));
+    }
+    assert_prints(&source, &expected.join("\n"));
+    assert_fails(
+        "class C { a: u8 = 0; }\nfn id(x) { return x; }\nlet c = new C(); print(\"start\");\n\
+         c.a = id(256); print(\"UNREACHABLE\");",
+        "start",
+        "out of range for u8",
+    );
+}
+
+#[test]
+fn dictionaries_keep_insertion_order() {
+    assert_prints(
+        r#"
+        let o = {b: 1, a: 2, c: 3};
+        println(o);
+        println(o.keys());
+        println(o.values());
+        o.a = 9;
+        println(o);
+        o.d = 4;
+        println(o.keys());
+        println({a: 1, b: 2} == {b: 2, a: 1});
+        "#,
+        "{b: 1, a: 2, c: 3}\n[\"b\", \"a\", \"c\"]\n[1, 2, 3]\n{b: 1, a: 9, c: 3}\n[\"b\", \"a\", \"c\", \"d\"]\ntrue",
+    );
+}
+
+#[test]
+fn json_keeps_object_key_order() {
+    let source = r#"
+        let o = {b: 1, a: 2};
+        println(JSON.stringify(o));
+        let parsed = JSON.parse("{\"z\":1,\"y\":2,\"x\":3}");
+        println(parsed.keys());
+    "#;
+    let expected = "{\"b\":1,\"a\":2}\n[\"z\", \"y\", \"x\"]";
+    for args in [
+        ["run", "--backend=interpreter", "--quiet"],
+        ["run", "--njit", "--quiet"],
+        ["run", "--adesh-njit", "--quiet"],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("program.adesh");
+        std::fs::write(&program, source).unwrap();
+        let output = adesh().args(args).arg(&program).output().unwrap();
+        assert_eq!(text(&output.stdout), expected, "{}", args[1]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+    }
+}
+
+/// `split`, `push` and `pop` of untyped arrays, keys of dictionaries and caught
+/// short texts.
+#[test]
+fn split_untyped_containers_and_caught_texts() {
+    assert_prints(
+        r#"fn id(x) { return x; }
+fn main() {
+  print("a b  c".split(" "));
+  print("a--b--".split("--"));
+  print("é,ü".split(","));
+  print("".split(","));
+  let a = id([1, "two"]);
+  a.push(3);
+  print(a.push("four"));
+  print(a.pop(), a.pop(), a);
+  a[0] = 9;
+  print(a[0]);
+  let d = id({ x: 1 });
+  d["x"] = 2;
+  d["y"] = "z";
+  print(d["x"], d["y"], d["q"]);
+  try { throw "x"; } catch (e) { print(e, e.len()); }
+  try { throw "é"; } catch (e) { print(e); }
+  try { throw true; } catch (e) { print(e); }
+  try { throw 5; } catch (e) { print(e + 1); }
+  let none = id([]);
+  try { none.pop(); } catch (e) { print(e); }
+}
+main();
+"#,
+        r#"["a", "b", "", "c"]
+["a", "b", ""]
+["é", "ü"]
+[""]
+[1, "two", 3, "four"]
+four 3 [1, "two"]
+9
+2 z null
+x 1
+é
+true
+6
+Cannot pop from empty array"#,
+    );
+}
+
+#[test]
+fn ordered_fields_survive_untyped_array_round_trip() {
+    assert_prints(
+        r#"
+        let items = [];
+        items.push({z: 7, a: 2});
+        let item = items.pop();
+        print(item.z, item.a);
+        "#,
+        "7 2",
+    );
+}
+
+#[test]
+fn weak_declarations_distinguish_instances_from_shared_values() {
+    assert_prints(
+        r#"class N {
+            fn init(n) { this.n = n; }
+            fn drop() { print("drop", this.n); }
+        }
+        fn other() {
+            share a = 42;
+            weak v = a;
+            print(v.is_alive());
+        }
+        fn f() {
+            share s = 5;
+            weak sw = s;
+            let a = new N(1);
+            weak v = a;
+            print(v.is_alive(), sw.is_alive(), v.upgrade().n);
+        }
+        other();
+        f();
+        print("end");"#,
+        "true\ntrue true 1\ndrop 1\nend",
+    );
+}
+
+#[test]
+fn returned_weak_survives_intervening_call() {
+    assert_prints(
+        r#"fn observe() {
+            share x = 5;
+            weak w = x;
+            print(w.is_alive());
+            return w;
+        }
+        fn main() {
+            weak dead = observe();
+            print(dead.is_alive());
+        }
+        main();"#,
+        "true\nfalse",
+    );
+}
+
+#[test]
+fn narrow_class_rejects_dynamic_strings_without_mutating() {
+    assert_prints(
+        r#"class B { v: u8 = 1; }
+        fn id(n) { return n; }
+        fn main() {
+            let q = new B();
+            try { q.v = id("bad"); print("accepted"); }
+            catch(e) { print("rejected", q.v); }
+            try { q.v = id(true); print("accepted"); }
+            catch(e) { print("rejected", q.v); }
+        }
+        main();"#,
+        "rejected 1\nrejected 1",
+    );
+}
+
+#[test]
+fn narrow_struct_rejects_dynamic_overflow_without_mutating() {
+    assert_prints(
+        r#"struct Q { a: i64; u: u8; };
+        fn id(n) { return n; }
+        fn main() {
+            let q = Q { a: 7, u: 1 };
+            try { q.u = id(300); print("accepted"); }
+            catch(e) { print("rejected", q.u); }
+        }
+        main();"#,
+        "rejected 1",
+    );
+}
+
+#[test]
+fn weak_return_is_transferred_on_each_branch() {
+    assert_prints(
+        r#"fn choose(flag) {
+ if flag { share x = 1; weak w = x; return w; }
+ share y = 2; weak v = y; return v;
+}
+fn main() {
+ weak a = choose(true);
+ weak b = choose(false);
+ print(a.is_alive(), b.is_alive());
+}
+main();
+ "#,
+        "false false",
+    );
+}
+
+#[test]
+fn weak_only_capture_does_not_retain_the_owner() {
+    assert_prints(
+        r#"
+    fn make() {
+        share x = 42;
+        weak w = x;
+        return fn() { return w.is_alive(); };
+    }
+    fn main() {
+        let check = make();
+        print(check());
+    }
+    main();"#,
+        "false",
+    );
+}
+
+#[test]
+fn strong_capture_survives_its_declaring_scope() {
+    assert_prints(
+        r#"
+    fn make() {
+        share x = 42;
+        return fn() { return x.strong_count() > 0; };
+    }
+    fn main() {
+        let check = make();
+        print(check());
+    }
+    main();"#,
+        "true",
+    );
+}
+
+#[test]
+fn inherited_narrow_field_checks_survive_moves() {
+    assert_prints(
+        r#"class Base { v: u8 = 1; }
+class D extends Base {}
+fn id(n) { return n; }
+fn main() {
+ let q = new D();
+ let r = q;
+ try { r.v=id(300); print("accepted",r.v); } catch(e) { print("range",r.v); }
+ try { r.v=id(1.25); print("accepted",r.v); } catch(e) { print("fraction",r.v); }
+ try { r.v=id(null); print("accepted",r.v); } catch(e) { print("null",r.v); }
+ try { r.v+=id(255); print("accepted",r.v); } catch(e) { print("compound",r.v); }
+}
+main();
+"#,
+        "range 1\nfraction 1\nnull 1\ncompound 1",
+    );
+}
+
+#[test]
+fn wide_integer_fields_reject_dynamic_type_changes() {
+    for ty in ["i64", "u64"] {
+        assert_prints(
+            &r#"class Base { v: i64 = 1; }
+class D extends Base {}
+fn id(n) { return n; }
+fn main() {
+ let q = new D();
+ let r = q;
+ try { r.v=id("bad"); print("accepted",r.v); } catch(e) { print("range",r.v); }
+ try { r.v=id(1.25); print("accepted",r.v); } catch(e) { print("fraction",r.v); }
+ try { r.v=id(null); print("accepted",r.v); } catch(e) { print("null",r.v); }
+}
+main();
+"#
+            .replace("i64", ty),
+            "range 1\nfraction 1\nnull 1",
+        );
+    }
+}
+
+#[test]
+fn invalid_allocation_counts_throw_before_the_pointer_escapes() {
+    assert_prints(
+        r#"
+    fn make(n: i64) {
+        unsafe {
+            try {
+                let p = alloc<i64>(n);
+                print("allocated");
+                free(p);
+            } catch (e) { print("rejected"); }
+        }
+    }
+    fn bytes(n: i64) {
+        unsafe {
+            try {
+                let p = alloc(n);
+                print("bytes");
+                free(p);
+            } catch (e) { print("rejected"); }
+        }
+    }
+    make(2305843009213693953);
+    make(-1);
+    make(0);
+    make(2);
+    bytes(-1);
+    bytes(0);
+    bytes(2);
+    "#,
+        "rejected\nrejected\nrejected\nallocated\nrejected\nrejected\nbytes",
+    );
+}
+
+#[test]
+fn weak_binding_restores_outer_instance_after_shadowing() {
+    assert_prints(
+        r#"class Item { fn drop() {print("drop");} }
+fn main() {
+ let x = new Item();
+ { share x = 2; weak inner = x; print(inner.is_alive()); }
+ weak outer = x;
+ print(outer.is_alive());
+}
+main();
+"#,
+        "true\ntrue\ndrop",
+    );
+}
+
+#[test]
+fn weak_closure_observes_exactly_one_instance_drop() {
+    assert_prints(
+        r#"class Item {
+ fn drop() {print("drop");}
+}
+fn make() {
+ let x = new Item();
+ weak w = x;
+ let f = fn() {return w.is_alive();};
+ print(f());
+ return f;
+}
+fn main() {
+ let check = make();
+ print(check());
+}
+main();
+"#,
+        "true\ndrop\nfalse",
+    );
+}
+
+#[test]
+fn wide_closure_retains_all_shared_captures() {
+    let mut source = String::from("fn make() {");
+    for i in 0..66 {
+        source.push_str(&format!("share x{i} = {i};"));
+    }
+    source.push_str("return fn() {");
+    for i in 0..66 {
+        source.push_str(&format!("if x{i}.strong_count() == 0 {{ return false; }}"));
+    }
+    source.push_str("return true; }; } fn main() { let check = make(); print(check()); } main();");
+    assert_prints(&source, "true");
+}
+
+#[test]
+fn nested_captures_outlive_intermediate_closures() {
+    assert_prints(
+        r#"fn make() {
+    share x = 42;
+    return fn() { return fn() { return x.strong_count() > 0; }; };
+}
+fn make_weak() {
+    share x = 42;
+    weak w = x;
+    return fn() { return fn() { return w.is_alive(); }; };
+}
+fn relay() { let f = make(); return f(); }
+fn relay_weak() { let f = make_weak(); return f(); }
+fn main() {
+    let g = relay();
+    let w = relay_weak();
+    print(g(), w());
+}
+main();
+"#,
+        "true false",
+    );
+}
+
+#[test]
+fn mutable_counter_with_strong_capture() {
+    assert_prints(
+        r#"fn make() {
+    share x = 42;
+    let n = 0;
+    return fn() { n = n + 1; if x.strong_count() > 0 { return n; } return 0; };
+}
+fn main() {
+    let f = make();
+    print(f());
+    print(f());
+}
+main();
+"#,
+        "1\n2",
+    );
+}
+
+#[test]
+fn uncaptured_arc_reassignment_transfers_ownership() {
+    assert_prints(
+        r#"fn main() {
+share x = 42;
+share y = 73;
+weak w = x;
+x = y;
+print(w.is_alive(), x.strong_count(), y.strong_count());
+}
+main();
+"#,
+        "false 2 2",
+    );
+}
+
+#[test]
+fn escaping_arc_rebinding_releases_the_previous_owner() {
+    assert_prints(
+        r#"fn make() {
+    share x = 42;
+    share y = 73;
+    weak w = x;
+    return fn() { x = x; x = y; print(w.is_alive(), x.strong_count() > 0); };
+}
+fn main() {
+    let f = make();
+    f();
+    f();
+}
+main();
+"#,
+        "false true\nfalse true",
+    );
+}
+
+#[test]
+fn sibling_closures_share_one_arc_binding() {
+    assert_prints(
+        r#"
+fn main() {
+    share x = 42;
+    share y = 73;
+    weak w = x;
+    let read = fn() { return w.is_alive(); };
+    let change = fn() { x = y; };
+    print(read());
+    change();
+    print(read());
+    print(x.strong_count() > 0);
+}
+main();"#,
+        "true\nfalse\ntrue",
+    );
+}
+
+#[test]
+fn mutable_weak_capture_never_owns_the_replacement() {
+    assert_prints(
+        r#"
+fn make() {
+    share x = 1;
+    share y = 2;
+    weak a = x;
+    weak b = y;
+    return fn() { a = a; a = b; return a.is_alive(); };
+}
+fn main() { let f = make(); print(f()); print(f()); }
+main();"#,
+        "false\nfalse",
+    );
+}
+
+#[test]
+fn incompatible_arc_capture_rebinding_is_diagnosed() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("rebind.adesh");
+    for declaration in ["share x = 42; weak y = x;", "share y = 42; weak x = y;"] {
+        let source = format!(
+            "fn make() {{ {declaration} return fn() {{ x = y; print(x); }}; }} fn main() {{ let f = make(); f(); }} main();"
+        );
+        std::fs::write(&program, source).unwrap();
+        for args in [
+            &["run", "--backend=interpreter"],
+            &["run", "--wasm"],
+            &["run", "--njit"],
+            &["run", "--adesh-njit"],
+            &["build", "-O2"],
+        ] {
+            let result = adesh()
+                .args(args)
+                .arg(&program)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            let stderr = text(&result.stderr);
+            assert!(
+                !result.status.success() && stderr.contains("mutable ARC capture"),
+                "{args:?}: {stderr}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mutable_arc_binding_counts_agree() {
+    assert_prints(
+        include_str!("fixtures/arc_rebinding.adesh"),
+        "false true\nfalse true\ntrue\ntrue 0 2",
+    );
+}
+
+#[test]
+fn mutable_capture_drops_at_frame_exit() {
+    assert_prints(include_str!("fixtures/arc_frame_exit.adesh"), "false");
+}
+
+#[test]
+fn mutable_capture_change_survives_throw() {
+    assert_prints(
+        r#"
+fn main() {
+    share x = 1;
+    share y = 2;
+    weak w = x;
+    let change = fn() { x = y; throw "caught"; };
+    try { change(); } catch (e) { print(e, w.is_alive(), x.strong_count() > 0); }
+}
+main();"#,
+        "caught false true",
+    );
+}
+
+#[test]
+fn mutable_arc_escaped() {
+    assert_prints(include_str!("fixtures/arc_escaped.adesh"), "false");
+}
+
+#[test]
+fn mutable_arc_table() {
+    assert_prints(include_str!("fixtures/arc_table.adesh"), "false");
+}
+
+#[test]
+fn mutable_arc_unwind() {
+    assert_prints(
+        include_str!("fixtures/arc_unwind.adesh"),
+        "caught true\nfalse",
+    );
+}
+
+#[test]
+fn mutable_arc_reselect() {
+    assert_prints(include_str!("fixtures/arc_reselect.adesh"), "false");
+}
+
+#[test]
+fn mutable_arc_mixed() {
+    assert_prints(include_str!("fixtures/arc_mixed.adesh"), "7\n2\nfalse");
+}
+
+#[test]
+fn mutable_arc_parameter() {
+    assert_prints(include_str!("fixtures/arc_parameter.adesh"), "true\nfalse");
+}
+
+#[test]
+fn mutable_arc_repeat() {
+    assert_prints(include_str!("fixtures/arc_repeat.adesh"), "false");
+}
+
+#[test]
+fn mutable_arc_dispatch() {
+    assert_prints(include_str!("fixtures/arc_dispatch.adesh"), "false\n2");
+}
+
+#[test]
+fn mutable_arc_conditional_binding() {
+    assert_prints(
+        include_str!("fixtures/arc_conditional.adesh"),
+        "true\nfalse\nfalse",
+    );
+}
+
+#[test]
+fn mutable_arc_nested_binding() {
+    assert_prints(include_str!("fixtures/arc_nested.adesh"), "false");
+}
+
+#[test]
+fn arc_capture_count_does_not_include_inspection_temporaries() {
+    assert_prints(
+        r#"fn make() {
+    share x = 42;
+    share y = 73;
+    weak w = x;
+    return fn() { x = y; print(w.is_alive(), x.strong_count(), y.strong_count()); };
+}
+fn main() {
+    let f = make();
+    f();
+    f();
+}
+main();
+"#,
+        "false 2 2\nfalse 2 2",
+    );
+}
+
+#[test]
+fn mutable_arc_order() {
+    assert_prints(include_str!("fixtures/arc_order.adesh"), "false\nfalse");
+}
+
+#[test]
+fn mutable_arc_callback() {
+    assert_prints(include_str!("fixtures/arc_callback.adesh"), "true\nfalse");
+}
+
+#[test]
+fn weak_instance_field_is_ordinary_data() {
+    assert_prints(
+        r#"class Node { fn init() { this.value = 7; } }
+fn main() {
+    let obj = {"__weak_instance": "abc"};
+    print(type(obj), obj.__weak_instance);
+    try { let bad = weak obj; print(bad.is_alive()); } catch (e) { print("rejected"); }
+    let n = new Node();
+    let ref1 = weak n;
+    print(type(ref1), ref1, ref1.is_alive(), ref1.upgrade().value);
+}
+main();
+"#,
+        r#"object abc
+rejected
+weak <weak> true 7"#,
+    );
+}
+
+#[test]
+fn empty_delimiter_preserves_unicode_boundaries() {
+    assert_prints(
+        r#"fn main() {
+    print("aé🐱".split("").length, "".split("").length, "a,,b,".split(",").length);
+    print("aé🐱".split(""));
+}
+main();
+"#,
+        r#"5 2 4
+["", "a", "é", "🐱", ""]"#,
+    );
+}
+
+#[test]
+fn explicit_float_casts_saturate_before_narrowing() {
+    assert_prints(
+        r#"
+        fn limits(x:f64) {
+            print(x as i64, x as u64, x as i32, x as u32, x as i16, x as u16, x as i8, x as u8);
+        }
+        fn signed(x:f64) -> i64 { return x as i64; }
+        fn main() {
+            limits(300.75);
+            limits(-300.75);
+            limits(1.0e30);
+            limits(-1.0e30);
+            print(signed(1.0e30),signed(-1.0e30));
+        }
+        main();"#,
+        "300 300 300 300 300 300 127 255\n\
+        -300 0 -300 0 -300 0 -128 0\n\
+        9223372036854775807 18446744073709551615 2147483647 4294967295 32767 65535 127 255\n\
+        -9223372036854775808 0 -2147483648 0 -32768 0 -128 0\n\
+        9223372036854775807 -9223372036854775808",
+    );
+}
+
+#[test]
+fn stored_string_patterns_preserve_unicode_and_aliases() {
+    assert_prints(
+        r#"
+        fn main() {
+            let p = "__delimiter__";
+            let s = "alpha__delimiter__beta__delimiter__gamma";
+            print(s.contains(p), s.split(p).length, s.indexOf(p));
+            print(s.startsWith(s), s.endsWith(s), s.split(s).length);
+            let unicode = "猫と犬と魚";
+            print("abc猫と犬と魚xyz".split(unicode));
+            let long = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789extra";
+            print(long.contains(long), long.split(long).length);
+        }
+        main();"#,
+        "true 3 5\ntrue true 2\n[\"abc\", \"xyz\"]\ntrue 2",
+    );
+}
+
+#[test]
+fn mutable_arc_release_with_class_code() {
+    assert_prints(
+        r#"class Item { fn show() { print("item"); } }
+fn make() {
+    share x = 1;
+    share y = 2;
+    weak w = y;
+    return fn() { x = y; return w; };
+}
+fn use_it() {
+    let f = make();
+    return f();
+}
+fn main() {
+    let obj = new Item();
+    obj.show();
+    let w = use_it();
+    print(w.is_alive());
+}
+main();
+ "#,
+        "item\nfalse",
+    );
+}
+
+#[test]
+fn mutable_arc_factory_release_between_class_calls() {
+    assert_prints(
+        r#"class Item { fn show() { print("item"); } }
+fn make() {
+    share x = 1;
+    share y = 2;
+    weak w = y;
+    return fn() { x = y; return w; };
+}
+fn use_it() {
+    let f = make();
+    return f();
+}
+fn main() {
+    let obj = new Item();
+    obj.show();
+    let w = use_it();
+    print(w.is_alive()); obj.show();
+}
+main();
+ "#,
+        "item\nfalse\nitem",
+    );
 }

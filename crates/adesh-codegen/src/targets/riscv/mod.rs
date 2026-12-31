@@ -248,6 +248,12 @@ const RISCV_RESERVED: [PhysicalRegister; 7] = [
 ];
 
 impl RegisterFile for RiscVRegisterFile {
+    fn scalar_result_register(&self, class: RegisterClass) -> PhysicalRegister {
+        match class {
+            RegisterClass::Gpr => PhysicalRegister(10),
+            RegisterClass::Float => PhysicalRegister(42),
+        }
+    }
     fn registers(&self) -> &[PhysicalRegister] {
         &RISCV_ALL_REGS
     }
@@ -735,6 +741,102 @@ impl RiscVBackend {
         }
     }
 
+    fn emit(code: &mut Vec<u8>, ins: u32) {
+        code.extend_from_slice(&ins.to_le_bytes());
+    }
+
+    /// The format bit of a float instruction of `size` bytes.
+    fn fp_format(
+        &self,
+        func: &MachineFunction,
+        inst: &MachineInstruction,
+        size: u8,
+    ) -> Result<u32, CodegenError> {
+        match size {
+            4 => Ok(0),
+            8 => Ok(1 << 25),
+            _ => Err(self.unsupported(
+                func,
+                inst,
+                "scalar FP size must be 4 (FP32) or 8 (FP64) bytes",
+            )),
+        }
+    }
+
+    /// Fill the upper half of `f` with ones, as single-precision instructions
+    /// require. Moves carry the bits of a float as they are, so the upper half
+    /// may hold anything.
+    fn box_single(code: &mut Vec<u8>, f: u32, scratch: u32) {
+        // fmv.x.d scratch, f; fmv.w.x f, scratch
+        Self::emit(code, 0xE200_0053 | (f << 15) | (scratch << 7));
+        Self::emit(code, 0xF000_0053 | (scratch << 15) | (f << 7));
+    }
+
+    /// `rd = cc` of the float comparison `a` with `b`, meaning what `cc` means
+    /// after x86's `ucomisd`. `scratch` must differ from `rd`.
+    fn emit_float_condition(
+        code: &mut Vec<u8>,
+        rd: u32,
+        cc: ConditionCode,
+        (a, b, format): (u32, u32, u32),
+        scratch: u32,
+    ) {
+        let compare = |funct3: u32, to: u32, x: u32, y: u32| {
+            0xA000_0053 | format | (y << 20) | (x << 15) | (funct3 << 12) | (to << 7)
+        };
+        let (le, lt, eq) = (0, 1, 2);
+        let invert = |code: &mut Vec<u8>, r: u32| {
+            Self::emit(code, 0x0010_4013 | (r << 15) | (r << 7));
+        };
+        let ordered = |code: &mut Vec<u8>, to: u32, other: u32| {
+            Self::emit(code, compare(eq, to, a, a));
+            if a != b {
+                Self::emit(code, compare(eq, other, b, b));
+                Self::emit(code, 0x0000_7033 | (other << 20) | (to << 15) | (to << 7));
+            }
+        };
+        match cc {
+            ConditionCode::Above => Self::emit(code, compare(lt, rd, b, a)),
+            ConditionCode::BelowOrEqual => {
+                Self::emit(code, compare(lt, rd, b, a));
+                invert(code, rd);
+            }
+            ConditionCode::AboveOrEqual => Self::emit(code, compare(le, rd, b, a)),
+            ConditionCode::Below => {
+                Self::emit(code, compare(le, rd, b, a));
+                invert(code, rd);
+            }
+            ConditionCode::NotParity => ordered(code, rd, scratch),
+            ConditionCode::Parity => {
+                ordered(code, rd, scratch);
+                invert(code, rd);
+            }
+            ConditionCode::Equal
+            | ConditionCode::Zero
+            | ConditionCode::LessOrEqual
+            | ConditionCode::NotEqual
+            | ConditionCode::NotZero
+            | ConditionCode::GreaterThan => {
+                // Ordered is in `rd` while `scratch` holds the second half.
+                ordered(code, rd, scratch);
+                invert(code, rd);
+                Self::emit(code, compare(eq, scratch, a, b));
+                Self::emit(code, 0x0000_6033 | (scratch << 20) | (rd << 15) | (rd << 7));
+                if matches!(
+                    cc,
+                    ConditionCode::NotEqual | ConditionCode::NotZero | ConditionCode::GreaterThan
+                ) {
+                    invert(code, rd);
+                }
+            }
+            ConditionCode::LessThan => Self::emit_li64(code, rd as u8, 0),
+            ConditionCode::GreaterOrEqual => Self::emit_li64(code, rd as u8, 1),
+            ConditionCode::Overflow | ConditionCode::NoOverflow => {
+                unreachable!("overflow is rejected before encoding")
+            }
+        }
+    }
+
     /// `t1` or `t2`, whichever `busy` does not name. A spilled operand arrives in
     /// one of them.
     fn scratch(
@@ -819,6 +921,18 @@ impl RiscVBackend {
         &mut self,
         func: &MachineFunction,
     ) -> Result<FunctionCodeWithRelocs, CodegenError> {
+        self.encode_branches(func, false)
+    }
+
+    // Keep short branches on the normal path. If any conditional edge
+    // overflows, re-emit the function once with inverted branches over JAL.
+    // Re-emission recomputes labels and relocations together.
+    fn encode_branches(
+        &mut self,
+        original: &MachineFunction,
+        long: bool,
+    ) -> Result<FunctionCodeWithRelocs, CodegenError> {
+        let func = original;
         if !self.target.architecture.is_64bit() {
             return Err(CodegenError::new(
                 self.target.triple_string(),
@@ -959,13 +1073,29 @@ impl RiscVBackend {
         // real branch on values nothing compared, so the absence is kept explicit and
         // reported.
         let mut last_cmp_regs: Option<(u32, Result<u32, i64>)> = None;
+        // The operands and format of the last float comparison.
+        let mut last_fcmp: Option<(u32, u32, u32)> = None;
 
         for block in &func.blocks {
             label_offsets.insert(block.label.clone(), code.len());
             // Flags from a previous block do not survive the jump into this one.
             last_cmp_regs = None;
+            last_fcmp = None;
 
             for (index, inst) in block.instructions.iter().enumerate() {
+                if let (Some((a, b, _)), Some(previous)) = (
+                    last_fcmp,
+                    index.checked_sub(1).map(|i| &block.instructions[i]),
+                ) && (!matches!(previous, MachineInstruction::FCmp { .. })
+                    && !previous.preserves_flags()
+                    || previous
+                        .defs()
+                        .iter()
+                        .filter_map(|r| r.physical())
+                        .any(|p| u32::from(p.0) == a + 32 || u32::from(p.0) == b + 32))
+                {
+                    last_fcmp = None;
+                }
                 // `lower_module` keeps copies of operands that change before the
                 // comparison is read. Without them the reader below reports it.
                 if let (Some((r1, r2)), Some(previous)) = (
@@ -1016,6 +1146,37 @@ impl RiscVBackend {
                             (get_gpr(dst), src)
                         {
                             Self::emit_li64(&mut code, d_reg, *val);
+                        } else if let (Some(d_reg), MachineOperand::FloatImmediate(val)) =
+                            (get_gpr(dst), src)
+                        {
+                            Self::emit_li64(&mut code, d_reg, val.to_bits() as i64);
+                        } else if let (
+                            Some(d_reg),
+                            MachineOperand::Immediate(_) | MachineOperand::FloatImmediate(_),
+                        ) = (get_fpr(dst), src)
+                        {
+                            let bits = match src {
+                                MachineOperand::FloatImmediate(val) => val.to_bits() as i64,
+                                MachineOperand::Immediate(val) => *val,
+                                _ => unreachable!(),
+                            };
+                            let from = if bits == 0 {
+                                0
+                            } else {
+                                Self::emit_li64(&mut code, 6, bits);
+                                6
+                            };
+                            // fmv.d.x fd, from
+                            Self::emit(
+                                &mut code,
+                                0xF200_0053 | (from << 15) | (u32::from(d_reg - 32) << 7),
+                            );
+                        } else if let (Some((base, _)), MachineOperand::FloatImmediate(val)) =
+                            (Self::slot_operand(dst), src)
+                        {
+                            let tmp = if base == 7 { 6 } else { 7 };
+                            Self::emit_li64(&mut code, tmp, val.to_bits() as i64);
+                            self.emit_slot_store(&mut code, func, inst, tmp, dst, 8)?;
                         } else if let (Some(d_reg), MachineOperand::Symbol(sym)) =
                             (get_gpr(dst), src)
                         {
@@ -1069,12 +1230,6 @@ impl RiscVBackend {
                             self.emit_slot_store(&mut code, func, inst, tmp, dst, 8)?;
                         } else {
                             let detail = match (dst, src) {
-                                (
-                                    MachineOperand::Register(_),
-                                    MachineOperand::FloatImmediate(_),
-                                ) => "no `fmv` form takes a float immediate; the constant has to \
-                                      reach a general-purpose register first"
-                                    .to_string(),
                                 (MachineOperand::Register(_), other)
                                 | (other, MachineOperand::Register(_)) => {
                                     format!("no move form covers a register and {:?}", other)
@@ -1459,6 +1614,7 @@ impl RiscVBackend {
                         }
                     }
                     MachineInstruction::Compare { lhs, rhs } => {
+                        last_fcmp = None;
                         let (d, s) = (get_gpr(lhs), get_gpr(rhs));
                         if let (Some(d_reg), Some(s_reg)) = (d, s) {
                             last_cmp_regs = Some((d_reg as u32, Ok(s_reg as u32)));
@@ -1474,6 +1630,25 @@ impl RiscVBackend {
                                  setcc or branchcc reads, so nothing can stand in for it",
                             ));
                         }
+                    }
+                    MachineInstruction::SetCc { dst, cc }
+                        if last_fcmp.is_some()
+                            && !matches!(
+                                cc,
+                                ConditionCode::Overflow | ConditionCode::NoOverflow
+                            ) =>
+                    {
+                        let Some(d_reg) = get_gpr(dst) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "setcc destination must be a general-purpose register",
+                            ));
+                        };
+                        let rd = u32::from(d_reg);
+                        let scratch = self.scratch(func, inst, &[rd])?;
+                        let compared = last_fcmp.expect("checked above");
+                        Self::emit_float_condition(&mut code, rd, *cc, compared, scratch);
                     }
                     MachineInstruction::SetCc { dst, cc } => {
                         if let Some(d_reg) = get_gpr(dst) {
@@ -1593,6 +1768,33 @@ impl RiscVBackend {
                         ));
                         code.extend_from_slice(&0x0000006Fu32.to_le_bytes()); // JAL x0, #0
                     }
+                    MachineInstruction::BranchCc { cc, target }
+                        if last_fcmp.is_some()
+                            && !matches!(
+                                cc,
+                                ConditionCode::Overflow | ConditionCode::NoOverflow
+                            ) =>
+                    {
+                        let compared = last_fcmp.expect("checked above");
+                        Self::emit_float_condition(&mut code, 6, *cc, compared, 7);
+                        if long {
+                            // Skip the JAL when the computed predicate is false.
+                            Self::emit(
+                                &mut code,
+                                Self::encode_branch(ConditionCode::Equal, 6, 0, 8)
+                                    .expect("equality has a branch form"),
+                            );
+                        }
+                        branch_fixups.push((
+                            code.len(),
+                            target.clone(),
+                            !long,
+                            ConditionCode::NotEqual,
+                            6,
+                            0,
+                        ));
+                        Self::emit(&mut code, if long { 0x6f } else { 0x63 });
+                    }
                     MachineInstruction::BranchCc { cc, target } => {
                         let (r1, r2) = match last_cmp_regs {
                             Some(pair) => pair,
@@ -1618,9 +1820,16 @@ impl RiscVBackend {
                             ));
                         }
                         let r2 = Self::compared_register(&mut code, r2);
-                        let offset = code.len();
-                        branch_fixups.push((offset, target.clone(), true, *cc, r1, r2));
-                        code.extend_from_slice(&0x00000063u32.to_le_bytes()); // BEQ placeholder
+                        if long {
+                            // All supported B-type predicates come in inverse
+                            // pairs differing in bit 0 of funct3 (bit 12).
+                            let branch = Self::encode_branch(*cc, r1, r2, 8).ok_or_else(|| {
+                                self.unsupported(func, inst, "no inverse branch for this condition")
+                            })?;
+                            Self::emit(&mut code, branch ^ (1 << 12));
+                        }
+                        branch_fixups.push((code.len(), target.clone(), !long, *cc, r1, r2));
+                        Self::emit(&mut code, if long { 0x6f } else { 0x63 });
                     }
                     MachineInstruction::Call { target, .. } => {
                         if let Some(r) = get_gpr(target) {
@@ -1718,7 +1927,10 @@ impl RiscVBackend {
                         }
                     }
                     // Floating-Point (F0..F31)
-                    MachineInstruction::FAdd { dst, src, size } => {
+                    MachineInstruction::FAdd { dst, src, size }
+                    | MachineInstruction::FSub { dst, src, size }
+                    | MachineInstruction::FMul { dst, src, size }
+                    | MachineInstruction::FDiv { dst, src, size } => {
                         let (Some(d_reg), Some(s_reg)) = (get_fpr(dst), get_fpr(src)) else {
                             return Err(self.unsupported(
                                 func,
@@ -1726,69 +1938,25 @@ impl RiscVBackend {
                                 "both operands must be F registers",
                             ));
                         };
-                        let fd = (d_reg - 32) as u32;
-                        let fs = (s_reg - 32) as u32;
-                        let opcode_prefix = if *size == 4 {
-                            0x00000053u32
-                        } else {
-                            0x02000053u32
+                        let format = self.fp_format(func, inst, *size)?;
+                        let fd = u32::from(d_reg - 32);
+                        let fs = u32::from(s_reg - 32);
+                        if format == 0 {
+                            Self::box_single(&mut code, fd, 6);
+                            if fs != fd {
+                                Self::box_single(&mut code, fs, 6);
+                            }
+                        }
+                        let opcode = match inst {
+                            MachineInstruction::FAdd { .. } => 0x0000_0053u32,
+                            MachineInstruction::FSub { .. } => 0x0800_0053,
+                            MachineInstruction::FMul { .. } => 0x1000_0053,
+                            _ => 0x1800_0053,
                         };
-                        let ins = opcode_prefix | (fs << 20) | (fd << 15) | (7 << 12) | (fd << 7);
-                        code.extend_from_slice(&ins.to_le_bytes());
-                    }
-                    MachineInstruction::FSub { dst, src, size } => {
-                        let (Some(d_reg), Some(s_reg)) = (get_fpr(dst), get_fpr(src)) else {
-                            return Err(self.unsupported(
-                                func,
-                                inst,
-                                "both operands must be F registers",
-                            ));
-                        };
-                        let fd = (d_reg - 32) as u32;
-                        let fs = (s_reg - 32) as u32;
-                        let opcode_prefix = if *size == 4 {
-                            0x08000053u32
-                        } else {
-                            0x0A000053u32
-                        };
-                        let ins = opcode_prefix | (fs << 20) | (fd << 15) | (7 << 12) | (fd << 7);
-                        code.extend_from_slice(&ins.to_le_bytes());
-                    }
-                    MachineInstruction::FMul { dst, src, size } => {
-                        let (Some(d_reg), Some(s_reg)) = (get_fpr(dst), get_fpr(src)) else {
-                            return Err(self.unsupported(
-                                func,
-                                inst,
-                                "both operands must be F registers",
-                            ));
-                        };
-                        let fd = (d_reg - 32) as u32;
-                        let fs = (s_reg - 32) as u32;
-                        let opcode_prefix = if *size == 4 {
-                            0x10000053u32
-                        } else {
-                            0x12000053u32
-                        };
-                        let ins = opcode_prefix | (fs << 20) | (fd << 15) | (7 << 12) | (fd << 7);
-                        code.extend_from_slice(&ins.to_le_bytes());
-                    }
-                    MachineInstruction::FDiv { dst, src, size } => {
-                        let (Some(d_reg), Some(s_reg)) = (get_fpr(dst), get_fpr(src)) else {
-                            return Err(self.unsupported(
-                                func,
-                                inst,
-                                "both operands must be F registers",
-                            ));
-                        };
-                        let fd = (d_reg - 32) as u32;
-                        let fs = (s_reg - 32) as u32;
-                        let opcode_prefix = if *size == 4 {
-                            0x18000053u32
-                        } else {
-                            0x1A000053u32
-                        };
-                        let ins = opcode_prefix | (fs << 20) | (fd << 15) | (7 << 12) | (fd << 7);
-                        code.extend_from_slice(&ins.to_le_bytes());
+                        Self::emit(
+                            &mut code,
+                            opcode | format | (fs << 20) | (fd << 15) | (7 << 12) | (fd << 7),
+                        );
                     }
                     MachineInstruction::FNeg { dst, size } => {
                         let Some(d_reg) = get_fpr(dst) else {
@@ -1798,17 +1966,42 @@ impl RiscVBackend {
                                 "fneg operand must be an F register",
                             ));
                         };
-                        let fd = (d_reg - 32) as u32;
-                        // fsgnjn.d fd, fd, fd
-                        let funct7 = if *size == 4 {
-                            0x20000053u32
-                        } else {
-                            0x22000053u32
-                        };
-                        let ins = funct7 | (fd << 20) | (fd << 15) | (1 << 12) | (fd << 7);
-                        code.extend_from_slice(&ins.to_le_bytes());
+                        let format = self.fp_format(func, inst, *size)?;
+                        let fd = u32::from(d_reg - 32);
+                        if format == 0 {
+                            Self::box_single(&mut code, fd, 6);
+                        }
+                        // fsgnjn fd, fd, fd
+                        Self::emit(
+                            &mut code,
+                            0x2000_0053 | format | (fd << 20) | (fd << 15) | (1 << 12) | (fd << 7),
+                        );
                     }
-                    MachineInstruction::FCvtIntToFloat { dst, src, .. } => {
+                    MachineInstruction::FCmp { lhs, rhs, size } => {
+                        let (Some(l_reg), Some(r_reg)) = (get_fpr(lhs), get_fpr(rhs)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "both operands must be F registers",
+                            ));
+                        };
+                        let format = self.fp_format(func, inst, *size)?;
+                        let (a, b) = (u32::from(l_reg - 32), u32::from(r_reg - 32));
+                        if format == 0 {
+                            Self::box_single(&mut code, a, 6);
+                            if a != b {
+                                Self::box_single(&mut code, b, 6);
+                            }
+                        }
+                        last_cmp_regs = None;
+                        last_fcmp = Some((a, b, format));
+                    }
+                    MachineInstruction::FCvtIntToFloat {
+                        dst,
+                        src,
+                        is_f64,
+                        is_signed,
+                    } => {
                         let (Some(d_reg), Some(s_reg)) = (get_fpr(dst), get_gpr(src)) else {
                             return Err(self.unsupported(
                                 func,
@@ -1817,13 +2010,25 @@ impl RiscVBackend {
                                  purpose register",
                             ));
                         };
-                        let fd = (d_reg - 32) as u32;
-                        let rs = s_reg as u32;
-                        // fcvt.d.l fd, rs
-                        let ins = 0xD2200053u32 | (2 << 20) | (rs << 15) | (7 << 12) | (fd << 7);
-                        code.extend_from_slice(&ins.to_le_bytes());
+                        // fcvt.{s,d}.{l,lu} fd, rs
+                        let format = if *is_f64 { 1 << 25 } else { 0 };
+                        let kind = if *is_signed { 2 } else { 3 };
+                        Self::emit(
+                            &mut code,
+                            0xD000_0053
+                                | format
+                                | (kind << 20)
+                                | (u32::from(s_reg) << 15)
+                                | (7 << 12)
+                                | (u32::from(d_reg - 32) << 7),
+                        );
                     }
-                    MachineInstruction::FCvtFloatToInt { dst, src, .. } => {
+                    MachineInstruction::FCvtFloatToInt {
+                        dst,
+                        src,
+                        is_f64,
+                        is_signed,
+                    } => {
                         let (Some(d_reg), Some(s_reg)) = (get_gpr(dst), get_fpr(src)) else {
                             return Err(self.unsupported(
                                 func,
@@ -1832,11 +2037,45 @@ impl RiscVBackend {
                                  source an F register",
                             ));
                         };
-                        let rd = d_reg as u32;
-                        let fs = (s_reg - 32) as u32;
-                        // fcvt.l.d rd, fs
-                        let ins = 0xC2200053u32 | (2 << 20) | (fs << 15) | (7 << 12) | (rd << 7);
-                        code.extend_from_slice(&ins.to_le_bytes());
+                        let rd = u32::from(d_reg);
+                        let fs = u32::from(s_reg - 32);
+                        let format = if *is_f64 {
+                            1 << 25
+                        } else {
+                            Self::box_single(&mut code, fs, if rd == 0 { 6 } else { rd });
+                            0
+                        };
+                        // fcvt.{l,lu}.{s,d} rd, fs, rtz
+                        let kind = if *is_signed { 2 } else { 3 };
+                        Self::emit(
+                            &mut code,
+                            0xC000_0053
+                                | format
+                                | (kind << 20)
+                                | (fs << 15)
+                                | (1 << 12)
+                                | (rd << 7),
+                        );
+                    }
+                    MachineInstruction::FCvtFloatToFloat { dst, src, to_f64 } => {
+                        let (Some(d_reg), Some(s_reg)) = (get_fpr(dst), get_fpr(src)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "both operands must be F registers",
+                            ));
+                        };
+                        let fs = u32::from(s_reg - 32);
+                        let opcode = if *to_f64 {
+                            Self::box_single(&mut code, fs, 6);
+                            0x4200_0053 // fcvt.d.s
+                        } else {
+                            0x4010_0053 | (7 << 12) // fcvt.s.d
+                        };
+                        Self::emit(
+                            &mut code,
+                            opcode | (fs << 15) | (u32::from(d_reg - 32) << 7),
+                        );
                     }
                     // RISC-V Vector Extension (RVV 1.0)
                     MachineInstruction::VectorAdd { dst, src, .. } => {
@@ -2014,16 +2253,7 @@ impl RiscVBackend {
             let disp = target_offset as i64 - offset as i64;
             let ins = if is_cond {
                 if !(-4096..=4095).contains(&disp) {
-                    return Err(CodegenError::new(
-                        self.target.triple_string(),
-                        format!(
-                            "conditional branch displacement {disp} to '{target_label}' does not \
-                             fit the B-type immediate (+-4096 bytes); masking it would branch to \
-                             a different label"
-                        ),
-                    )
-                    .with_arch("riscv64")
-                    .with_function(func.name.clone()));
+                    return self.encode_branches(original, true);
                 }
                 Self::encode_branch(cc, r1, r2, disp as i32).ok_or_else(|| {
                     CodegenError::new(
@@ -2070,6 +2300,165 @@ impl RiscVBackend {
         })
     }
 
+    /// RV64 has no flags register. Materialize each condition needed across
+    /// an edge at its reaching comparisons, before allocation can reuse the
+    /// operand registers. Multiple definitions of the same predicate meet at
+    /// joins just like assignments to a mutable local.
+    fn carry_conditions(&self, func: &mut MachineFunction) -> Result<(), CodegenError> {
+        use MachineInstruction as I;
+        if func.blocks.len() < 2 {
+            return Ok(());
+        }
+        let labels: HashMap<_, _> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(b, block)| (block.label.as_str(), b))
+            .collect();
+        // An edge may leave in the middle of a block. Record its exact
+        // producer, or the block whose incoming flags it forwards.
+        #[derive(Clone, Copy)]
+        enum Source {
+            Incoming(usize),
+            Compare(usize, usize),
+            Missing,
+        }
+        let mut incoming = vec![vec![]; func.blocks.len()];
+        incoming[0].push(Source::Missing);
+        let mut readers = vec![];
+        for (b, block) in func.blocks.iter().enumerate() {
+            let mut src = Source::Incoming(b);
+            let mut falls = true;
+            for (i, inst) in block.instructions.iter().enumerate() {
+                if let I::SetCc { cc, .. } | I::BranchCc { cc, .. } = inst
+                    && matches!(src, Source::Incoming(_))
+                    && inst.reads_flags()
+                {
+                    readers.push((b, i, *cc));
+                }
+                match inst {
+                    I::Compare { .. } | I::FCmp { .. } => src = Source::Compare(b, i),
+                    I::BranchCc { target, .. } | I::Branch { target } => {
+                        if let Some(&dest) = labels.get(target.as_str()) {
+                            incoming[dest].push(src);
+                        }
+                        if matches!(inst, I::Branch { .. }) {
+                            falls = false;
+                            break;
+                        }
+                    }
+                    I::Return => {
+                        falls = false;
+                        break;
+                    }
+                    _ if !inst.preserves_flags() => src = Source::Missing,
+                    _ => {}
+                }
+            }
+            if falls && b + 1 < incoming.len() {
+                incoming[b + 1].push(src);
+            }
+        }
+        if readers.is_empty() {
+            return Ok(());
+        }
+        let mut writes: HashMap<(usize, usize), Vec<ConditionCode>> = HashMap::default();
+        let mut predicates = HashMap::default();
+        let mut verified = crate::fast_hash::HashSet::default();
+        for &(b, i, cc) in &readers {
+            predicates.entry(cc).or_insert_with(|| {
+                MachineOperand::Register(MachineRegister::Virtual(func.alloc_vreg()))
+            });
+            let mut work = vec![b];
+            let mut produced = false;
+            let mut visited = crate::fast_hash::HashSet::default();
+            while let Some(at) = work.pop() {
+                if verified.contains(&(at, cc)) {
+                    produced = true;
+                    continue;
+                }
+                if !visited.insert((at, cc)) {
+                    continue;
+                }
+                if incoming[at].is_empty() {
+                    return Err(self.unsupported(
+                        func,
+                        &func.blocks[b].instructions[i],
+                        "no predecessor supplies the flags",
+                    ));
+                }
+                for &source in &incoming[at] {
+                    match source {
+                        Source::Incoming(from) => work.push(from),
+                        Source::Compare(from, pos) => {
+                            let conditions = writes.entry((from, pos)).or_default();
+                            if !conditions.contains(&cc) {
+                                conditions.push(cc);
+                            }
+                            produced = true;
+                        }
+                        Source::Missing => {
+                            return Err(self.unsupported(
+                                func,
+                                &func.blocks[b].instructions[i],
+                                "no compare produced the flags on an incoming path",
+                            ));
+                        }
+                    }
+                }
+            }
+            verified.extend(visited);
+            if !produced {
+                return Err(self.unsupported(
+                    func,
+                    &func.blocks[b].instructions[i],
+                    "no compare produced the flags this block reads",
+                ));
+            }
+        }
+        let mut readers = readers.into_iter().peekable();
+        for (b, block) in func.blocks.iter_mut().enumerate() {
+            let mut out = Vec::with_capacity(block.instructions.len());
+            for (i, inst) in std::mem::take(&mut block.instructions)
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(&(rb, ri, cc)) = readers.peek()
+                    && (rb, ri) == (b, i)
+                {
+                    readers.next();
+                    let src = predicates[&cc].clone();
+                    match inst {
+                        I::SetCc { dst, .. } => out.push(I::Move { dst, src }),
+                        I::BranchCc { target, .. } => {
+                            out.push(I::Compare {
+                                lhs: src,
+                                rhs: MachineOperand::Immediate(0),
+                            });
+                            out.push(I::BranchCc {
+                                cc: ConditionCode::NotEqual,
+                                target,
+                            });
+                        }
+                        _ => unreachable!(),
+                    }
+                } else {
+                    out.push(inst);
+                }
+                if let Some(conditions) = writes.get(&(b, i)) {
+                    for &cc in conditions {
+                        out.push(I::SetCc {
+                            cc,
+                            dst: predicates[&cc].clone(),
+                        });
+                    }
+                }
+            }
+            block.instructions = out;
+        }
+        Ok(())
+    }
+
     /// Repeat a comparison right before each instruction that reads it, on copies
     /// of its operands if they change in between. RISC-V has no flags to keep the
     /// result in.
@@ -2085,13 +2474,22 @@ impl RiscVBackend {
                 if inst.reads_flags()
                     && let Some((at, changed)) = compare
                     && at + 1 != out.len()
-                    && let MachineInstruction::Compare { mut lhs, mut rhs } = out[at].clone()
+                    && let MachineInstruction::Compare { mut lhs, mut rhs }
+                    | MachineInstruction::FCmp {
+                        mut lhs, mut rhs, ..
+                    } = out[at].clone()
                 {
+                    let original = out[at].clone();
+                    let float = matches!(original, MachineInstruction::FCmp { .. });
                     let mut keep = |operand: MachineOperand, out: &mut Vec<_>, at| {
                         let MachineOperand::Register(reg) = operand else {
                             return operand;
                         };
-                        let copy = func.alloc_vreg();
+                        let copy = if float {
+                            func.alloc_fp_vreg()
+                        } else {
+                            func.alloc_vreg()
+                        };
                         if let MachineRegister::Virtual(v) = reg
                             && let Some(&width) = func.vreg_widths.get(&v)
                         {
@@ -2112,10 +2510,17 @@ impl RiscVBackend {
                         rhs = keep(rhs, &mut out, at);
                     }
                     compare = Some((out.len(), false));
-                    out.push(MachineInstruction::Compare { lhs, rhs });
+                    out.push(match original {
+                        MachineInstruction::FCmp { size, .. } => {
+                            MachineInstruction::FCmp { lhs, rhs, size }
+                        }
+                        _ => MachineInstruction::Compare { lhs, rhs },
+                    });
                 }
                 match &inst {
-                    MachineInstruction::Compare { .. } => compare = Some((out.len(), false)),
+                    MachineInstruction::Compare { .. } | MachineInstruction::FCmp { .. } => {
+                        compare = Some((out.len(), false))
+                    }
                     _ if !inst.preserves_flags() => compare = None,
                     _ => {}
                 }
@@ -2168,6 +2573,7 @@ impl CodegenBackend for RiscVBackend {
         let reg_file = RiscVRegisterFile;
         let allocator = LinearScanAllocator::new(&reg_file);
         for func in &mut lowered.functions {
+            self.carry_conditions(func)?;
             Self::keep_compared_values(func);
             allocator.allocate(func).map_err(|e| {
                 CodegenError::new(self.target.triple_string(), e.to_string())
@@ -2195,7 +2601,7 @@ impl CodegenBackend for RiscVBackend {
         let mut text_relocs = Vec::new();
 
         for func in &module.functions {
-            crate::opt::verifier::MachineIRVerifier::verify(func)?;
+            crate::opt::verifier::MachineIRVerifier::verify_with_32_gprs(func)?;
             let func_offset = text_bytes.len() as u64;
             let (code, func_relocs) = self.generate_function_with_relocs(func)?;
             let size = code.len() as u64;

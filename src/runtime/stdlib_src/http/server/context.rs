@@ -54,7 +54,7 @@ impl RequestContext {
 
     pub fn build_req_res_tuple(&self) -> (Value, Value, Arc<std::sync::Mutex<Option<Response>>>) {
         // Build `req` object
-        let mut req_map = FastMap::default();
+        let mut req_map = crate::utils::collections::ObjectMap::default();
         req_map.insert(
             "method".to_string(),
             Value::Str(self.request.method.as_str().to_string()),
@@ -220,7 +220,7 @@ impl RequestContext {
                         Ok(crate::runtime::stdlib_src::http::api::serde_json_to_adesh_val(&parsed))
                     }
                     Err(e) => {
-                        let mut err_map = FastMap::default();
+                        let mut err_map = crate::utils::collections::ObjectMap::default();
                         err_map.insert("message".to_string(), Value::Str(e.to_string()));
                         err_map.insert("line".to_string(), Value::I64(e.line() as i64));
                         err_map.insert("column".to_string(), Value::I64(e.column() as i64));
@@ -236,7 +236,7 @@ impl RequestContext {
         req_map.insert(
             "bodyStream".to_string(),
             Value::Function(NativeFn(Arc::new(move |_, _| {
-                let mut st_map = FastMap::default();
+                let mut st_map = crate::utils::collections::ObjectMap::default();
                 let c1 = stream_bytes.clone();
                 let c2 = stream_bytes.clone();
                 let c3 = stream_bytes.clone();
@@ -270,7 +270,7 @@ impl RequestContext {
         );
 
         // Headers & Cookies
-        let mut headers_map = FastMap::default();
+        let mut headers_map = crate::utils::collections::ObjectMap::default();
         for (k, v) in self.request.headers.to_map() {
             headers_map.insert(k.to_lowercase(), Value::Str(v));
         }
@@ -294,7 +294,7 @@ impl RequestContext {
 
         // Cookie Extraction
         let raw_cookie = self.request.headers.get("cookie").unwrap_or("").to_string();
-        let mut cookies_map = FastMap::default();
+        let mut cookies_map = crate::utils::collections::ObjectMap::default();
         for pair in raw_cookie.split(';') {
             let mut parts = pair.splitn(2, '=');
             if let (Some(k), Some(v)) = (parts.next(), parts.next()) {
@@ -321,7 +321,7 @@ impl RequestContext {
 
         // Params & Typed Extraction
         let params_map = self.params.clone();
-        let mut p_obj = FastMap::default();
+        let mut p_obj = crate::utils::collections::ObjectMap::default();
         for (k, v) in &params_map {
             p_obj.insert(k.clone(), Value::Str(v.clone()));
         }
@@ -387,7 +387,7 @@ impl RequestContext {
 
         // Query params
         let query_params_map = self.request.uri.query_params();
-        let mut q_obj = FastMap::default();
+        let mut q_obj = crate::utils::collections::ObjectMap::default();
         for (k, v) in &query_params_map {
             q_obj.insert(k.clone(), Value::Str(v.clone()));
         }
@@ -451,7 +451,8 @@ impl RequestContext {
         let req_val = Value::Object(Arc::new(req_map));
 
         // Build `res` response builder object
-        let res_map = FastMap::default();
+        let res_map: crate::utils::collections::ObjectMap<Value> =
+            crate::utils::collections::ObjectMap::default();
         let status_code = Arc::new(std::sync::atomic::AtomicU16::new(200));
         let custom_headers = Arc::new(std::sync::Mutex::new(FastMap::default()));
         let response_slot: Arc<std::sync::Mutex<Option<Response>>> =
@@ -473,7 +474,9 @@ impl RequestContext {
                     status_clone.store(code, std::sync::atomic::Ordering::SeqCst);
                 }
                 if let Ok(map) = res_self_status.lock() {
-                    Ok(Value::Object(Arc::new(map.clone())))
+                    Ok(Value::Object(Arc::new(
+                        map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                    )))
                 } else {
                     Ok(Value::Bool(true))
                 }
@@ -492,7 +495,9 @@ impl RequestContext {
                     }
                 }
                 if let Ok(map) = res_self_header.lock() {
-                    Ok(Value::Object(Arc::new(map.clone())))
+                    Ok(Value::Object(Arc::new(
+                        map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                    )))
                 } else {
                     Ok(Value::Bool(true))
                 }
@@ -510,7 +515,9 @@ impl RequestContext {
                     }
                 }
                 if let Ok(map) = res_self_h.lock() {
-                    Ok(Value::Object(Arc::new(map.clone())))
+                    Ok(Value::Object(Arc::new(
+                        map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                    )))
                 } else {
                     Ok(Value::Bool(true))
                 }
@@ -530,7 +537,9 @@ impl RequestContext {
                     }
                 }
                 if let Ok(map) = res_self_cookie.lock() {
-                    Ok(Value::Object(Arc::new(map.clone())))
+                    Ok(Value::Object(Arc::new(
+                        map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                    )))
                 } else {
                     Ok(Value::Bool(true))
                 }

@@ -1,6 +1,5 @@
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::stdlib::registry::BuiltinRegistry;
-use rustc_hash::FxHashMap as HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -175,7 +174,7 @@ fn builtin_path_resolve(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<V
 
 /// Shared NativeFn module object for `import Path` / Cranelift `jit_get_stdlib_module`.
 pub fn build_path_module_object() -> Value {
-    let mut methods = HashMap::default();
+    let mut methods = crate::utils::collections::ObjectMap::default();
     methods.insert(
         "basename".to_string(),
         Value::Function(NativeFn(Arc::new(builtin_path_basename))),

@@ -8,7 +8,6 @@ use super::identity::IdentityKeyPair;
 use super::stream::Priority;
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::stdlib::registry::BuiltinRegistry;
-use crate::utils::collections::FastMap;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -265,7 +264,7 @@ fn builtin_generate_identity_key(
     let keypair = IdentityKeyPair::generate();
     let priv_bytes = keypair.seed_bytes();
     let pub_bytes = keypair.public_bytes();
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert(
         "privateKey".to_string(),
         Value::Array(priv_bytes.iter().map(|b| Value::U8(*b)).collect()),
@@ -290,7 +289,7 @@ fn builtin_get_public_key(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result
     let priv_bytes = parse_32_bytes(key_val, "privateKey")?;
     let keypair = IdentityKeyPair::from_seed(priv_bytes);
     let pub_bytes = keypair.public_bytes();
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert(
         "publicKey".to_string(),
         Value::Array(pub_bytes.iter().map(|b| Value::U8(*b)).collect()),
@@ -303,7 +302,7 @@ fn builtin_get_public_key(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result
 }
 
 fn builtin_default_config(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert("maxPacketSize".to_string(), Value::U64(1200));
     obj.insert("maxMessageSize".to_string(), Value::U64(64 * 1024 * 1024));
     obj.insert("maxStreams".to_string(), Value::U64(256));
@@ -383,7 +382,7 @@ fn atp_connect(host: &str, port: u16, config: AtpConfig) -> Result<Value, AtpErr
 }
 
 pub fn build_atp_module_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "listen".to_string(),
         Value::Function(NativeFn(Arc::new(builtin_atp_listen))),
@@ -405,7 +404,7 @@ pub fn build_atp_module_object() -> Value {
         Value::Function(NativeFn(Arc::new(builtin_default_config))),
     );
 
-    let mut priority_map = FastMap::default();
+    let mut priority_map = crate::utils::collections::ObjectMap::default();
     priority_map.insert("Critical".to_string(), Value::Str("critical".to_string()));
     priority_map.insert("High".to_string(), Value::Str("high".to_string()));
     priority_map.insert("Medium".to_string(), Value::Str("medium".to_string()));
@@ -415,7 +414,7 @@ pub fn build_atp_module_object() -> Value {
         Value::Object(Arc::new(priority_map)),
     );
 
-    let mut delivery_map = FastMap::default();
+    let mut delivery_map = crate::utils::collections::ObjectMap::default();
     delivery_map.insert("Connected".to_string(), Value::Str("connected".to_string()));
     delivery_map.insert("Message".to_string(), Value::Str("message".to_string()));
     delivery_map.insert("Datagram".to_string(), Value::Str("datagram".to_string()));
@@ -437,7 +436,7 @@ pub fn build_atp_module_object() -> Value {
 }
 
 fn build_server_object(handle: u64, engine: Arc<AtpEngine>) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("id".to_string(), Value::U64(handle));
     map.insert("type".to_string(), Value::Str("AtpServer".to_string()));
 
@@ -494,7 +493,7 @@ fn build_connection_object(
     engine: Arc<AtpEngine>,
     connection_id: ConnectionId,
 ) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("id".to_string(), Value::U64(connection_id.0));
     map.insert("type".to_string(), Value::Str("AtpConnection".to_string()));
     map.insert("connectionId".to_string(), Value::U64(connection_id.0));
@@ -640,7 +639,7 @@ fn build_stream_object(
     connection_id: ConnectionId,
     stream_id: u64,
 ) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("type".to_string(), Value::Str("AtpStream".to_string()));
     map.insert("connectionId".to_string(), Value::U64(connection_id.0));
     map.insert("streamId".to_string(), Value::U64(stream_id));
@@ -712,7 +711,7 @@ fn poll_connection_delivery(
                 message_id,
                 data,
             } if connection_id == conn_id => {
-                let mut msg = FastMap::default();
+                let mut msg = crate::utils::collections::ObjectMap::default();
                 msg.insert("type".to_string(), Value::Str("message".to_string()));
                 msg.insert("streamId".to_string(), Value::U64(stream_id));
                 msg.insert("messageId".to_string(), Value::U64(message_id));
@@ -729,7 +728,7 @@ fn poll_connection_delivery(
                 connection_id,
                 data,
             } if connection_id == conn_id => {
-                let mut msg = FastMap::default();
+                let mut msg = crate::utils::collections::ObjectMap::default();
                 msg.insert("type".to_string(), Value::Str("datagram".to_string()));
                 if let Ok(text) = std::str::from_utf8(&data) {
                     msg.insert("text".to_string(), Value::Str(text.to_string()));
@@ -741,7 +740,7 @@ fn poll_connection_delivery(
                 return Ok(Value::Object(Arc::new(msg)));
             }
             Delivery::Connected { connection_id } if connection_id == conn_id => {
-                let mut msg = FastMap::default();
+                let mut msg = crate::utils::collections::ObjectMap::default();
                 msg.insert("type".to_string(), Value::Str("connected".to_string()));
                 msg.insert("connectionId".to_string(), Value::U64(connection_id.0));
                 return Ok(Value::Object(Arc::new(msg)));
@@ -750,7 +749,7 @@ fn poll_connection_delivery(
                 connection_id,
                 reason,
             } if connection_id == conn_id => {
-                let mut msg = FastMap::default();
+                let mut msg = crate::utils::collections::ObjectMap::default();
                 msg.insert("type".to_string(), Value::Str("closed".to_string()));
                 msg.insert("reason".to_string(), Value::Str(reason));
                 return Ok(Value::Object(Arc::new(msg)));
@@ -759,7 +758,7 @@ fn poll_connection_delivery(
                 connection_id,
                 stream_id,
             } if connection_id == conn_id => {
-                let mut msg = FastMap::default();
+                let mut msg = crate::utils::collections::ObjectMap::default();
                 msg.insert("type".to_string(), Value::Str("streamOpen".to_string()));
                 msg.insert("streamId".to_string(), Value::U64(stream_id));
                 return Ok(Value::Object(Arc::new(msg)));
@@ -768,7 +767,7 @@ fn poll_connection_delivery(
                 connection_id,
                 stream_id,
             } if connection_id == conn_id => {
-                let mut msg = FastMap::default();
+                let mut msg = crate::utils::collections::ObjectMap::default();
                 msg.insert("type".to_string(), Value::Str("streamClose".to_string()));
                 msg.insert("streamId".to_string(), Value::U64(stream_id));
                 return Ok(Value::Object(Arc::new(msg)));
@@ -777,7 +776,7 @@ fn poll_connection_delivery(
                 connection_id,
                 error,
             } if connection_id == Some(conn_id) => {
-                let mut msg = FastMap::default();
+                let mut msg = crate::utils::collections::ObjectMap::default();
                 msg.insert("type".to_string(), Value::Str("error".to_string()));
                 msg.insert("error".to_string(), Value::Str(error.to_string()));
                 return Ok(Value::Object(Arc::new(msg)));
@@ -912,7 +911,7 @@ fn parse_priority(v: Option<&Value>) -> Priority {
 }
 
 fn engine_metrics_value(m: &super::engine::EngineMetrics) -> Value {
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert("connections".to_string(), Value::U64(m.connections as u64));
     obj.insert("established".to_string(), Value::U64(m.established as u64));
     obj.insert("streams".to_string(), Value::U64(m.streams as u64));
@@ -923,7 +922,7 @@ fn engine_metrics_value(m: &super::engine::EngineMetrics) -> Value {
 }
 
 fn connection_metrics_value(m: &super::connection::ConnectionMetrics) -> Value {
-    let mut obj = FastMap::default();
+    let mut obj = crate::utils::collections::ObjectMap::default();
     obj.insert("bytesSent".to_string(), Value::U64(m.bytes_sent));
     obj.insert("bytesReceived".to_string(), Value::U64(m.bytes_received));
     obj.insert("packetsSent".to_string(), Value::U64(m.packets_sent));

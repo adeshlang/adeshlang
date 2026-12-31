@@ -1,0 +1,17 @@
+fn make() {
+    share x = 1;
+    share y = 2;
+    weak w = y;
+    return fn() { x = y; print(y.strong_count()); return w; };
+}
+fn use_it() {
+    let f = make();
+    return f();
+}
+fn main() {
+    let a = [7];
+    print(a[0]);
+    let w = use_it();
+    print(w.is_alive());
+}
+main();

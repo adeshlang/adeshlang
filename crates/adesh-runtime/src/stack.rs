@@ -65,14 +65,34 @@ fn lowest_address() -> Option<usize> {
 /// How many bytes of the stack of this thread are free, if that is known.
 #[inline]
 pub fn remaining() -> Option<usize> {
+    let (here, lowest) = stack_bounds()?;
+    here.checked_sub(lowest)
+}
+
+/// An inlined local can live near the top of a large stack frame. Measure
+/// the actual stack pointer so that space already reserved is not counted.
+#[inline]
+fn stack_bounds() -> Option<(usize, usize)> {
     thread_local! {
         static LOWEST: Option<usize> = lowest_address();
     }
-    let here = 0u8;
-    let here = std::hint::black_box(&raw const here) as usize;
-    // A thread that is about to end has no such value any more.
     let lowest = LOWEST.try_with(|lowest| *lowest).ok()??;
-    here.checked_sub(lowest)
+    let here: usize;
+    // SAFETY: read SP without changing memory, flags or the stack.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("mov {}, sp", out(reg) here, options(nostack,nomem,preserves_flags));
+    }
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!("mv {}, sp", out(reg) here, options(nostack,nomem));
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
+    {
+        let marker = 0u8;
+        here = std::hint::black_box(&raw const marker) as usize;
+    }
+    Some((here, lowest))
 }
 
 /// The stack that must be left for a call of a function that can call itself:
@@ -97,19 +117,19 @@ pub static adesh_rt_stack_limit: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// Whether too little of the stack of this thread is left for another call.
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_stack_is_low() -> u64 {
-    let Some(free) = remaining() else {
+    let Some((here, lowest)) = stack_bounds() else {
         return 0;
     };
-    if free < RESERVE {
+    if here.saturating_sub(lowest) < RESERVE {
         return 1;
     }
-    publish_bounds(free);
+    publish_bounds(here, lowest);
     0
 }
 
 /// Let compiled code check the stack of this thread by itself, unless it
 /// already does so for another one. Other threads ask each time.
-fn publish_bounds(free: usize) {
+fn publish_bounds(here: usize, lowest: usize) {
     /// Takes the bounds back: the stack may become one of another thread.
     struct Bounds;
     impl Drop for Bounds {
@@ -128,11 +148,9 @@ fn publish_bounds(free: usize) {
     if IS_TAKEN.swap(true, Ordering::SeqCst) {
         return;
     }
-    let here = 0u8;
-    let here = std::hint::black_box(&raw const here) as usize;
     // The callers are above this frame, and most of the stack is below it.
     // What is further up asks, which costs a call and is right too.
-    let low = here - free + RESERVE;
+    let low = lowest + RESERVE;
     if BOUNDS.try_with(|bounds| bounds.set(Some(Bounds))).is_err() {
         IS_TAKEN.store(false, Ordering::SeqCst);
         return;

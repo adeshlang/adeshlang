@@ -51,8 +51,9 @@ pub fn format_value_type(val: &Value) -> &'static str {
         Value::Promise(_) => "promise",
         Value::Error(_) => "error",
         Value::Ref(_, _) => "reference",
+        Value::ArcBinding(cell) => cell.kind(),
         Value::Share(_) => "share",
-        Value::Weak(_) => "weak",
+        Value::Weak(_) | Value::WeakInstance(_) => "weak",
     }
 }
 
@@ -141,8 +142,9 @@ pub fn value_to_display_string(val: &Value) -> String {
             s.push(']');
             s
         }
+        Value::WeakInstance(_) => "<weak>".to_string(),
         Value::Object(obj) => {
-            let fields = adesh_runtime::fields::in_print_order(obj);
+            let fields = adesh_runtime::fields::in_print_order(obj.iter());
             let mut s = String::from("{");
             for (i, (k, v)) in fields.into_iter().enumerate() {
                 if i > 0 {

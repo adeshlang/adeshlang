@@ -38,6 +38,23 @@ use num_traits::ToPrimitive;
 use rustc_hash::FxHashMap as HashMap;
 use std::any::Any;
 
+/// The element at `pointer[index]`. A byte stays a `u8`; a wider element is the
+/// integer stored there. Reading needs `unsafe`.
+fn load_raw_element(pointer: u64, index: usize) -> Result<Value, String> {
+    if !in_unsafe_context() {
+        return Err("pointer dereference requires unsafe { ... } block".to_string());
+    }
+    let elem_size = crate::backends::unsafe_heap::elem_size_of_ptr(pointer)?;
+    if elem_size == 1 {
+        let byte = crate::backends::unsafe_heap::load_u8(pointer, index)?;
+        return Ok(Value::U8(byte));
+    }
+    let bytes = crate::backends::unsafe_heap::load_typed(pointer, index)?;
+    Ok(Value::I64(
+        crate::backends::unsafe_heap::unpack_typed_bytes(&bytes),
+    ))
+}
+
 /// Helper: given a type annotation string (e.g. "Service" or "Service?"), resolve the named
 /// type alias in the environment chain and return its base name. Used to tag object values
 /// with `__type__` so `typeof` reports the alias name instead of the generic "object".
@@ -2198,12 +2215,7 @@ impl Interpreter {
     ) -> Result<(), String> {
         use crate::parsing::ast::Value::*;
         match obj {
-            Share(sr) => {
-                let mut payload = sr.snapshot();
-                self.set_prop(&mut payload, key, val, env)?;
-                sr.replace(payload);
-                Ok(())
-            }
+            Share(sr) => sr.edit_property(|payload| self.set_prop(payload, key, val.clone(), env)),
             Object(marc) => {
                 if let Some(Value::Str(struct_name)) = marc.get("__struct") {
                     let mut struct_def: Option<crate::parsing::ast::UserStruct> = None;
@@ -2402,8 +2414,29 @@ impl Interpreter {
     /// This ensures memory is properly reclaimed and prevents leaks
     #[inline]
     fn release_scope(&mut self, idx: usize) {
-        if idx != self.global && idx < self.envs.len() && !self.envs[idx].is_captured {
-            self.destroy_scope_instances(idx);
+        if idx != self.global && idx < self.envs.len() {
+            if !self.envs[idx].is_captured {
+                self.destroy_scope_instances(idx);
+            } else if self.envs[idx].captured_names.is_some() {
+                self.destroy_scope_instances(idx);
+                let frame = &mut self.envs[idx];
+                if let Some(names) = &frame.captured_names {
+                    frame.values.retain(|name, value| {
+                        use crate::parsing::ast::ArcBinding;
+                        if let Value::ArcBinding(ArcBinding::Owner(cell)) = value {
+                            *value = Value::ArcBinding(ArcBinding::Frame(Arc::downgrade(cell)));
+                        }
+                        !matches!(
+                            value,
+                            Value::Share(_)
+                                | Value::Weak(_)
+                                | Value::ArcBinding(_)
+                                | Value::Instance(_)
+                                | Value::UserFunction(_)
+                        ) || names.contains(name)
+                    });
+                }
+            }
         }
         statement_helpers::release_scope(&mut self.envs, &mut self.free_envs, idx, self.global);
     }
@@ -2418,6 +2451,7 @@ impl Interpreter {
             if id >= self.envs.len() {
                 break;
             }
+            self.envs[id].captured_names = None;
             self.envs[id].is_captured = true;
             c = self.envs[id].enclosing;
         }
@@ -2583,11 +2617,15 @@ impl Interpreter {
             "Dict".into(),
             Value::Function(NativeFn(std::sync::Arc::new(|_ctx, args| {
                 if args.is_empty() {
-                    Ok(Value::Object(std::sync::Arc::new(HashMap::default())))
+                    Ok(Value::Object(std::sync::Arc::new(
+                        crate::utils::collections::ObjectMap::default(),
+                    )))
                 } else {
                     match &args[0] {
                         Value::Object(m) => Ok(Value::Object(m.clone())),
-                        _ => Ok(Value::Object(std::sync::Arc::new(HashMap::default()))),
+                        _ => Ok(Value::Object(std::sync::Arc::new(
+                            crate::utils::collections::ObjectMap::default(),
+                        ))),
                     }
                 }
             }))),
@@ -2600,11 +2638,15 @@ impl Interpreter {
             "Map".into(),
             Value::Function(NativeFn(std::sync::Arc::new(|_ctx, args| {
                 if args.is_empty() {
-                    Ok(Value::Object(std::sync::Arc::new(HashMap::default())))
+                    Ok(Value::Object(std::sync::Arc::new(
+                        crate::utils::collections::ObjectMap::default(),
+                    )))
                 } else {
                     match &args[0] {
                         Value::Object(m) => Ok(Value::Object(m.clone())),
-                        _ => Ok(Value::Object(std::sync::Arc::new(HashMap::default()))),
+                        _ => Ok(Value::Object(std::sync::Arc::new(
+                            crate::utils::collections::ObjectMap::default(),
+                        ))),
                     }
                 }
             }))),
@@ -2669,7 +2711,8 @@ impl Interpreter {
         );
 
         // Install JSON global namespace object
-        let mut json_ns: HashMap<String, Value> = HashMap::default();
+        let mut json_ns: crate::utils::collections::ObjectMap<Value> =
+            crate::utils::collections::ObjectMap::default();
         json_ns.insert(
             "parse".to_string(),
             Value::Function(NativeFn(std::sync::Arc::new(|_ctx, args| {
@@ -2801,7 +2844,8 @@ impl Interpreter {
                     prompt = s.clone();
                 }
             }
-            let mut opts: HashMap<String, Value> = HashMap::default();
+            let mut opts: crate::utils::collections::ObjectMap<Value> =
+                crate::utils::collections::ObjectMap::default();
             if args.len() > 1 {
                 if let Value::Object(m) = &args[1] {
                     opts = (**m).clone();
@@ -3570,8 +3614,9 @@ impl Interpreter {
                 Value::I128(_) => "i128",
                 Value::F32(_) => "f32",
                 Value::F64(_) => "f64",
+                Value::ArcBinding(cell) => cell.kind(),
                 Value::Share(_) => "share",
-                Value::Weak(_) => "weak",
+                Value::Weak(_) | Value::WeakInstance(_) => "weak",
             };
             Ok(Value::Str(t.to_string()))
         });
@@ -4471,7 +4516,7 @@ impl Interpreter {
             let (tx, rx) = mpsc::channel::<Value>();
             let tx_arc = std::sync::Arc::new(std::sync::Mutex::new(tx));
             let rx_arc = std::sync::Arc::new(std::sync::Mutex::new(rx));
-            let mut obj = HashMap::default();
+            let mut obj = crate::utils::collections::ObjectMap::default();
             let tx_clone = tx_arc.clone();
             obj.insert("send".into(), Value::Function(NativeFn(std::sync::Arc::new(move |_env: &mut dyn BuiltinEnv, args: Vec<Value>| {
                 if args.len() != 1 { return Err(err("send(value)")); }
@@ -4728,7 +4773,7 @@ impl Interpreter {
                     _ => return Err(err("Date(ms) expects number or bigint")),
                 }
             };
-            let mut m = HashMap::default();
+            let mut m = crate::utils::collections::ObjectMap::default();
             m.insert(
                 "__date_ts".into(),
                 Value::BigInt(num_bigint::BigInt::from(ts_ms)),
@@ -4772,6 +4817,9 @@ impl Interpreter {
     /// 4. Removes successfully packed fields from HashMap (keeps dynamic ones as fallback)
     #[allow(dead_code)]
     pub(crate) fn auto_initialize_instance_layout(&mut self, inst: &mut UserInstance) {
+        if inst.lifetime.is_unpacked() {
+            return;
+        }
         use crate::types::field_layout::FieldLayout;
         use crate::typesystem::layouts::field_layout::LayoutComputer;
 
@@ -5136,8 +5184,43 @@ impl Interpreter {
                 } else {
                     v = untyped_integer(v);
                 }
+                if let Some(Value::ArcBinding(cell)) = self.envs[id].values.get(name) {
+                    let Some(cell) = cell.owner() else {
+                        return false;
+                    };
+                    let mut current = cell
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !matches!(
+                        (&*current, &v),
+                        (Value::Share(_), Value::Share(_)) | (Value::Weak(_), Value::Weak(_))
+                    ) {
+                        LAST_ASSIGN_ERROR.with(|error| {
+                            *error.borrow_mut() = Some(format!(
+                                "incompatible assignment to mutable ARC capture '{name}'"
+                            ))
+                        });
+                        return false;
+                    }
+                    let old = std::mem::replace(&mut *current, v);
+                    drop(current);
+                    drop(old);
+                    return true;
+                }
                 // Update the existing binding in place without allocating a key.
-                *self.envs[id].values.get_mut(name).expect("binding exists") = v;
+                let displaced = std::mem::replace(
+                    self.envs[id].values.get_mut(name).expect("binding exists"),
+                    v,
+                );
+                // Assignment has succeeded and the new owner is visible to
+                // reentrant code. Never destroy an alias held by a temporary.
+                if let Value::Instance(old) = displaced
+                    && Arc::strong_count(&old.lifetime) == 1
+                    && let Err(error) = self.discard_popped_instance(&old)
+                {
+                    LAST_ASSIGN_ERROR.with(|cell| *cell.borrow_mut() = Some(error));
+                    return false;
+                }
                 return true;
             }
             c = self.envs[id].enclosing;
@@ -5692,7 +5775,7 @@ impl Interpreter {
                                         let this_inst = UserInstance {
                                             class_name: "<no class>".into(),
                                             fields: std::sync::Arc::new(std::sync::RwLock::new(
-                                                HashMap::default(),
+                                                crate::utils::collections::ObjectMap::default(),
                                             )),
                                             class: std::sync::Arc::new(UserClass {
                                                 name: "<no class>".into(),
@@ -6297,7 +6380,20 @@ impl Interpreter {
                 ..
             }) => self.exec_match_stmt(value, arms, env, loader, module_id),
             StmtKind::ExprStmt(e) => {
-                self.eval_expr(e, env, loader)?;
+                let value = self.eval_expr(e, env, loader)?;
+                if let Value::Instance(instance) = value
+                    && let ExprKind::Call(callee, ..) = &e.kind
+                    && let ExprKind::Get(receiver, method) = &callee.kind
+                    && method == "pop"
+                    && let ExprKind::Variable(name) = &receiver.kind
+                    && matches!(
+                        self.get(env, name),
+                        Some(Value::Array(_) | Value::DynArray(_))
+                    )
+                    && std::sync::Arc::strong_count(&instance.lifetime) == 1
+                {
+                    self.discard_popped_instance(&instance)?;
+                }
                 Ok(Flow::Next)
             }
             StmtKind::Block { .. } => self.exec_block_stmt(s, env, loader, module_id),
@@ -6715,7 +6811,7 @@ impl Interpreter {
                         let results = results.clone();
                         let remaining = remaining.clone();
                         move |env: &mut dyn BuiltinEnv, val: Value, fulfilled: bool| {
-                            let mut obj = HashMap::default();
+                            let mut obj = crate::utils::collections::ObjectMap::default();
                             if fulfilled {
                                 obj.insert("status".into(), Value::Str("fulfilled".into()));
                                 obj.insert("value".into(), val);
@@ -7863,7 +7959,7 @@ impl Interpreter {
                 };
                 let map = match av.get(1) {
                     Some(Value::Object(m)) => (**m).clone(),
-                    _ => HashMap::default(),
+                    _ => crate::utils::collections::ObjectMap::default(),
                 };
                 let mut keys: Vec<String> = Vec::new();
                 let mut labels: Vec<String> = Vec::new();
@@ -8128,7 +8224,7 @@ impl Interpreter {
                 let config = crate::runtime::tui_input::FormConfig::default();
                 match crate::runtime::tui_input::prompt_form(&fields, &config) {
                     Ok(entries) => {
-                        let mut m = HashMap::default();
+                        let mut m = crate::utils::collections::ObjectMap::default();
                         for (k, v) in entries {
                             m.insert(k, Value::Str(v));
                         }
@@ -8356,7 +8452,7 @@ impl Interpreter {
                 let config = crate::runtime::tui_input::TableConfig::default();
                 match crate::runtime::tui_input::prompt_table(&prompt, &headers, &rows, &config) {
                     Ok(sel) => {
-                        let mut m = HashMap::default();
+                        let mut m = crate::utils::collections::ObjectMap::default();
                         let r_idx = sel.selected_row;
                         let c_idx = sel.selected_col;
 
@@ -8443,7 +8539,7 @@ impl Interpreter {
                         );
 
                         // Row object mapping header -> value
-                        let mut row_obj_map = HashMap::default();
+                        let mut row_obj_map = crate::utils::collections::ObjectMap::default();
                         if let Some(r) = rows.get(r_idx) {
                             for (i, h) in headers.iter().enumerate() {
                                 if let Some(v) = r.get(i) {
@@ -8565,7 +8661,7 @@ impl Interpreter {
                 let config = crate::runtime::tui_input::HotkeyConfig::default();
                 match crate::runtime::tui_input::prompt_hotkey(&prompt, &config) {
                     Ok(res) => {
-                        let mut m = HashMap::default();
+                        let mut m = crate::utils::collections::ObjectMap::default();
                         m.insert("key".to_string(), Value::Str(res.key));
                         m.insert("chord".to_string(), Value::Str(res.chord));
                         Ok(Value::Object(std::sync::Arc::new(m)))
@@ -8602,7 +8698,8 @@ impl Interpreter {
             ("args.parse", _) => {
                 // Parse PROGRAM_ARGS into flags and positionals
                 let src = PROGRAM_ARGS.get().cloned().unwrap_or_default();
-                let mut flags: HashMap<String, Value> = HashMap::default();
+                let mut flags: crate::utils::collections::ObjectMap<Value> =
+                    crate::utils::collections::ObjectMap::default();
                 let mut positionals: Vec<Value> = Vec::new();
                 let mut i = 0usize;
                 while i < src.len() {
@@ -8647,7 +8744,7 @@ impl Interpreter {
                     }
                     i += 1;
                 }
-                let mut out = HashMap::default();
+                let mut out = crate::utils::collections::ObjectMap::default();
                 out.insert("flags".into(), Value::Object(std::sync::Arc::new(flags)));
                 out.insert("positionals".into(), Value::Array(positionals));
                 Ok(Value::Object(std::sync::Arc::new(out)))
@@ -8662,7 +8759,8 @@ impl Interpreter {
                 };
                 let parsed = {
                     let src = PROGRAM_ARGS.get().cloned().unwrap_or_default();
-                    let mut flags: HashMap<String, Value> = HashMap::default();
+                    let mut flags: crate::utils::collections::ObjectMap<Value> =
+                        crate::utils::collections::ObjectMap::default();
                     let mut i = 0usize;
                     while i < src.len() {
                         let s = &src[i];
@@ -8849,7 +8947,7 @@ impl Interpreter {
                     } else if av.len() > 1 {
                         payload = Some(Value::Array(av));
                     }
-                    let mut m = HashMap::default();
+                    let mut m = crate::utils::collections::ObjectMap::default();
                     m.insert("__enum".into(), Value::Str(e.name.clone()));
                     m.insert("tag".into(), Value::Str(method_name.clone()));
                     if let Some(p) = payload {
@@ -9309,7 +9407,7 @@ impl Interpreter {
                 } else if av.len() > 1 {
                     payload = Some(Value::Array(av));
                 }
-                let mut m = HashMap::default();
+                let mut m = crate::utils::collections::ObjectMap::default();
                 m.insert("__enum".into(), Value::Str(ue.name.clone()));
                 m.insert("tag".into(), Value::Str(variant.clone()));
                 if let Some(p) = payload {
@@ -9667,8 +9765,9 @@ impl Interpreter {
                     Value::I128(_) => "i128",
                     Value::F32(_) => "f32",
                     Value::F64(_) => "f64",
+                    Value::ArcBinding(cell) => cell.kind(),
                     Value::Share(_) => "share",
-                    Value::Weak(_) => "weak",
+                    Value::Weak(_) | Value::WeakInstance(_) => "weak",
                     Value::LazyRange(..) => "range",
                 };
                 Ok(Value::Str(t.to_string()))
@@ -9697,9 +9796,11 @@ impl Interpreter {
                 }
             }
             TokenKind::Star => {
-                // Dereference a shared borrow
+                // Dereference a shared borrow, or the first element of raw memory.
                 match rv {
                     Value::Ref(inner, _handle) => Ok((*inner).clone()),
+                    Value::U64(ptr) => load_raw_element(ptr, 0),
+                    Value::I64(ptr) if ptr >= 0 => load_raw_element(ptr as u64, 0),
                     _ => Err(err("* type error")),
                 }
             }
@@ -10481,9 +10582,7 @@ impl Interpreter {
                         .map_err(|e| err(e))?;
                     Ok(Value::U8(byte_val))
                 } else {
-                    let bytes = crate::backends::unsafe_heap::load_typed(ptr_addr, offset)
-                        .map_err(|e| err(e))?;
-                    Ok(Value::Array(bytes.into_iter().map(Value::U8).collect()))
+                    load_raw_element(ptr_addr, offset).map_err(err)
                 }
             }
             Value::I64(ptr_addr) => {
@@ -10503,9 +10602,7 @@ impl Interpreter {
                         .map_err(|e| err(e))?;
                     Ok(Value::U8(byte_val))
                 } else {
-                    let bytes = crate::backends::unsafe_heap::load_typed(ptr_u64, offset)
-                        .map_err(|e| err(e))?;
-                    Ok(Value::Array(bytes.into_iter().map(Value::U8).collect()))
+                    load_raw_element(ptr_u64, offset).map_err(err)
                 }
             }
             _ => Err(err_with_span(
@@ -10824,8 +10921,8 @@ impl Interpreter {
         let ExprKind::Object(kv) = &e.kind else {
             unreachable!("the caller matched the kind")
         };
-        let mut m: HashMap<String, Value> =
-            HashMap::with_capacity_and_hasher(kv.len(), Default::default());
+        let mut m: crate::utils::collections::ObjectMap<Value> =
+            crate::utils::collections::ObjectMap::with_capacity(kv.len());
         for (k, e) in kv {
             // Handle spread syntax: {...obj}
             if k == "..." {
@@ -10864,8 +10961,8 @@ impl Interpreter {
             .get_fast(env, &name)
             .ok_or_else(|| err_with_span(format!("Undefined struct '{}'", name), &e.span))?;
         if let Value::Struct(s) = s_val {
-            let mut m: HashMap<String, Value> =
-                HashMap::with_capacity_and_hasher(kv.len() + 1, Default::default());
+            let mut m: crate::utils::collections::ObjectMap<Value> =
+                crate::utils::collections::ObjectMap::with_capacity(kv.len() + 1);
             for (k, e) in kv {
                 let mut val = self.eval_expr(e, env, loader)?;
                 let ftype = s
@@ -10965,7 +11062,49 @@ impl Interpreter {
         let ExprKind::Fn(params, body, is_async) = &e.kind else {
             unreachable!("the caller matched the kind")
         };
-        self.mark_env_captured(env);
+        let mut captured = self.capture_env_values(env);
+        if let Some(names) =
+            crate::execution::runtime_core::interpreter::env::closure_names(params, body)
+        {
+            captured.retain(|name, value| {
+                !matches!(
+                    value,
+                    Value::Share(_) | Value::Weak(_) | Value::ArcBinding(_) | Value::Instance(_)
+                ) || names.contains(name)
+            });
+            let mut scope = Some(env);
+            while let Some(id) = scope {
+                if id == self.global {
+                    break;
+                }
+                let frame = &mut self.envs[id];
+                if !frame.is_captured {
+                    frame.captured_names = Some(Box::default());
+                }
+                if let Some(known) = &mut frame.captured_names {
+                    known.extend(names.iter().cloned());
+                }
+                frame.is_captured = true;
+                scope = frame.enclosing;
+            }
+        } else {
+            self.mark_env_captured(env);
+        }
+        // Snapshot the binding itself, not a second owner of its old value.
+        // This also keeps callbacks moved to a separate interpreter in sync.
+        for (name, value) in &mut captured {
+            if matches!(value, Value::Share(_) | Value::Weak(_))
+                && let Some(binding) = statement_helpers::binding_of(&self.envs, env, name)
+                && let Some(slot @ (Value::Share(_) | Value::Weak(_))) =
+                    self.envs[binding.env].values.get_mut(&binding.name)
+            {
+                let original = std::mem::replace(slot, Value::Null);
+                *slot = Value::ArcBinding(crate::parsing::ast::ArcBinding::Owner(Arc::new(
+                    std::sync::Mutex::new(original),
+                )));
+                *value = slot.clone();
+            }
+        }
         Ok(Value::UserFunction(UserFn {
             name: "<anon>".into(),
             type_params: Vec::new(),
@@ -10983,7 +11122,7 @@ impl Interpreter {
             is_setter: false,
             is_operator: false,
             operator_symbol: None,
-            captured: Some(self.capture_env_values(env)),
+            captured: Some(captured),
             defining_class: None,
             is_unsafe: false,
         }))
@@ -11017,7 +11156,7 @@ impl Interpreter {
             }
             (f)(self, av)
         } else if let Value::Struct(s) = c {
-            let mut obj = HashMap::default();
+            let mut obj = crate::utils::collections::ObjectMap::default();
 
             if args.len() == 1 {
                 if let ExprKind::Object(kv) = &args[0].kind {
@@ -11145,7 +11284,7 @@ impl Interpreter {
                 }
                 payload = Some(Value::Array(arr));
             }
-            let mut m = HashMap::default();
+            let mut m = crate::utils::collections::ObjectMap::default();
             m.insert("__enum".into(), Value::Str(ue.name.clone()));
             m.insert("tag".into(), Value::Str(variant.clone()));
             if let Some(p) = payload {
@@ -11735,20 +11874,9 @@ impl Interpreter {
             unreachable!("the caller matched the kind")
         };
         let val = self.eval_expr(&decl.expr, env, loader)?;
-        match val {
-            Value::Share(sr) => {
-                let weak_val = Value::Weak(crate::memory::arc::create_weak_from_strong(&sr));
-                self.envs[env].insert_value(decl.name.clone(), weak_val);
-                Ok(Flow::Next)
-            }
-            Value::Weak(wr) => {
-                self.envs[env].insert_value(decl.name.clone(), Value::Weak(wr));
-                Ok(Flow::Next)
-            }
-            _ => Err(RunErr::Msg(err(
-                "Cannot create weak reference from non-shared value".to_string(),
-            ))),
-        }
+        let weak_val = crate::memory::arc::weak_of(val).map_err(|e| RunErr::Msg(err(e)))?;
+        self.envs[env].insert_value(decl.name.clone(), weak_val);
+        Ok(Flow::Next)
     }
 
     /// Executes [`StmtKind::ThreadLocalLet`].
@@ -11831,7 +11959,9 @@ impl Interpreter {
                 || lowered.starts_with("dict<")
                 || lowered.starts_with("map<")
             {
-                Value::Object(std::sync::Arc::new(std::collections::HashMap::default()))
+                Value::Object(std::sync::Arc::new(
+                    crate::utils::collections::ObjectMap::default(),
+                ))
             } else if lowered == "array"
                 || lowered == "list"
                 || lowered == "[]"
@@ -11882,7 +12012,9 @@ impl Interpreter {
                 || lowered.starts_with("map<"))
                 && matches!(&v, Value::Array(a) if a.is_empty())
             {
-                v = Value::Object(std::sync::Arc::new(std::collections::HashMap::default()));
+                v = Value::Object(std::sync::Arc::new(
+                    crate::utils::collections::ObjectMap::default(),
+                ));
             }
 
             // Try to coerce and apply defaults
@@ -13058,7 +13190,7 @@ impl Interpreter {
                                     },
                                 )));
 
-                                let mut call_map = std::collections::HashMap::default();
+                                let mut call_map = crate::utils::collections::ObjectMap::default();
                                 call_map.insert("proceed".to_string(), proceed_fn);
                                 let call_obj = Value::Object(std::sync::Arc::new(call_map));
 
@@ -13233,7 +13365,8 @@ impl Interpreter {
                                             }),
                                         ));
 
-                                        let mut call_map = std::collections::HashMap::default();
+                                        let mut call_map =
+                                            crate::utils::collections::ObjectMap::default();
                                         call_map.insert("proceed".to_string(), proceed_fn);
                                         let call_obj = Value::Object(std::sync::Arc::new(call_map));
 
@@ -13425,7 +13558,8 @@ impl Interpreter {
         // Decorators will be applied during the actual execution phase
         if !f.decorators.is_empty() && !self.in_pre_registration {
             // build metadata object
-            let mut meta: HashMap<String, Value> = HashMap::default();
+            let mut meta: crate::utils::collections::ObjectMap<Value> =
+                crate::utils::collections::ObjectMap::default();
             meta.insert("name".into(), Value::Str(f.name.clone()));
             meta.insert("type".into(), Value::Str("function".into()));
             let params_types: Vec<Value> = f
@@ -13569,7 +13703,8 @@ impl Interpreter {
             };
             // apply method decorators if present
             if !m.decorators.is_empty() && !self.in_pre_registration {
-                let mut meta: HashMap<String, Value> = HashMap::default();
+                let mut meta: crate::utils::collections::ObjectMap<Value> =
+                    crate::utils::collections::ObjectMap::default();
                 meta.insert("name".into(), Value::Str(m.name.clone()));
                 meta.insert("type".into(), Value::Str("method".into()));
                 meta.insert("className".into(), Value::Str(c.name.clone()));
@@ -13683,7 +13818,8 @@ impl Interpreter {
         for (k, expr, pdecos) in &c.static_properties {
             let mut v = self.eval_expr(expr, env, loader)?;
             if !pdecos.is_empty() && !self.in_pre_registration {
-                let mut meta: HashMap<String, Value> = HashMap::default();
+                let mut meta: crate::utils::collections::ObjectMap<Value> =
+                    crate::utils::collections::ObjectMap::default();
                 meta.insert("name".into(), Value::Str(k.clone()));
                 meta.insert("type".into(), Value::Str("property".into()));
                 meta.insert("className".into(), Value::Str(c.name.clone()));
@@ -13909,7 +14045,8 @@ impl Interpreter {
             },
         });
         if !c.decorators.is_empty() && !self.in_pre_registration {
-            let mut meta: HashMap<String, Value> = HashMap::default();
+            let mut meta: crate::utils::collections::ObjectMap<Value> =
+                crate::utils::collections::ObjectMap::default();
             meta.insert("name".into(), Value::Str(c.name.clone()));
             meta.insert("type".into(), Value::Str("class".into()));
             let meta_obj = Value::Object(std::sync::Arc::new(meta));
@@ -14027,7 +14164,8 @@ impl Interpreter {
         for (k, expr, pdecos) in &c.static_properties {
             let mut v = self.eval_expr(expr, env, loader)?;
             if !pdecos.is_empty() {
-                let mut meta: HashMap<String, Value> = HashMap::default();
+                let mut meta: crate::utils::collections::ObjectMap<Value> =
+                    crate::utils::collections::ObjectMap::default();
                 meta.insert("name".into(), Value::Str(k.clone()));
                 meta.insert("type".into(), Value::Str("property".into()));
                 meta.insert("className".into(), Value::Str(c.name.clone()));
@@ -14198,7 +14336,8 @@ impl Interpreter {
             },
         });
         if !c.decorators.is_empty() {
-            let mut meta: HashMap<String, Value> = HashMap::default();
+            let mut meta: crate::utils::collections::ObjectMap<Value> =
+                crate::utils::collections::ObjectMap::default();
             meta.insert("name".into(), Value::Str(c.name.clone()));
             meta.insert("type".into(), Value::Str("class".into()));
             let meta_obj = Value::Object(std::sync::Arc::new(meta));
@@ -14518,8 +14657,13 @@ impl Interpreter {
                             for (k, v) in &exports_vec {
                                 self.define_at(self.global, k.clone(), v.clone(), None);
                             }
-                            let exports_arc =
-                                std::sync::Arc::new(self.envs[path_mod_env].exports.clone());
+                            let exports_arc = std::sync::Arc::new(
+                                self.envs[path_mod_env]
+                                    .exports
+                                    .iter()
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                                    .collect::<crate::utils::collections::ObjectMap<_>>(),
+                            );
                             loader.cache.insert(path_full, Value::Object(exports_arc));
                         }
                     }
@@ -14597,7 +14741,13 @@ impl Interpreter {
                 self.define_at(env, k.clone(), v.clone(), None);
                 self.define_at(self.global, k, v, None);
             }
-            let exports_arc = std::sync::Arc::new(self.envs[mod_env].exports.clone());
+            let exports_arc = std::sync::Arc::new(
+                self.envs[mod_env]
+                    .exports
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<crate::utils::collections::ObjectMap<_>>(),
+            );
             let obj = Value::Object(exports_arc);
             loader.cache.insert(full.clone(), obj.clone());
             self.define_at(env, alias.clone(), obj, None);
@@ -14726,7 +14876,13 @@ impl Interpreter {
             for (k, v) in &exports_vec {
                 self.define_at(env, k.clone(), v.clone(), None);
             }
-            let exports_arc = std::sync::Arc::new(self.envs[mod_env].exports.clone());
+            let exports_arc = std::sync::Arc::new(
+                self.envs[mod_env]
+                    .exports
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<crate::utils::collections::ObjectMap<_>>(),
+            );
             let obj = Value::Object(exports_arc);
             loader.cache.insert(full.clone(), obj.clone());
             self.define_at(env, alias.clone(), obj, None);
@@ -14801,7 +14957,13 @@ impl Interpreter {
             for (k, v) in &exports_vec {
                 self.define_at(env, k.clone(), v.clone(), None);
             }
-            let exports_arc = std::sync::Arc::new(self.envs[mod_env].exports.clone());
+            let exports_arc = std::sync::Arc::new(
+                self.envs[mod_env]
+                    .exports
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<crate::utils::collections::ObjectMap<_>>(),
+            );
             let obj = Value::Object(exports_arc);
             loader.cache.insert(full.clone(), obj.clone());
             self.define_at(env, alias.clone(), obj, None);
@@ -14841,7 +15003,8 @@ impl Interpreter {
 
             // Create namespace object with exported functions
             let exports = list_wasm_exports();
-            let mut namespace: HashMap<String, Value> = HashMap::default();
+            let mut namespace: crate::utils::collections::ObjectMap<Value> =
+                crate::utils::collections::ObjectMap::default();
 
             for export in exports {
                 // Create a native function wrapper for each export
@@ -14944,7 +15107,13 @@ impl Interpreter {
             )));
         }
         // Optimize: create Arc once and reuse to avoid double clone
-        let exports_arc = std::sync::Arc::new(self.envs[mod_env].exports.clone());
+        let exports_arc = std::sync::Arc::new(
+            self.envs[mod_env]
+                .exports
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<crate::utils::collections::ObjectMap<_>>(),
+        );
         let obj = Value::Object(exports_arc);
         loader.cache.insert(full.clone(), obj.clone());
         self.define_at(env, alias.clone(), obj, None);
@@ -15174,8 +15343,13 @@ impl Interpreter {
                             for (k, v) in &exports_vec {
                                 self.define_at(self.global, k.clone(), v.clone(), None);
                             }
-                            let exports_arc =
-                                std::sync::Arc::new(self.envs[path_mod_env].exports.clone());
+                            let exports_arc = std::sync::Arc::new(
+                                self.envs[path_mod_env]
+                                    .exports
+                                    .iter()
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                                    .collect::<crate::utils::collections::ObjectMap<_>>(),
+                            );
                             loader.cache.insert(path_full, Value::Object(exports_arc));
                         }
                     }
@@ -15253,7 +15427,13 @@ impl Interpreter {
                 self.define_at(env, k.clone(), v.clone(), None);
                 self.define_at(self.global, k, v, None);
             }
-            let exports_arc = std::sync::Arc::new(self.envs[mod_env].exports.clone());
+            let exports_arc = std::sync::Arc::new(
+                self.envs[mod_env]
+                    .exports
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<crate::utils::collections::ObjectMap<_>>(),
+            );
             let obj = Value::Object(exports_arc);
             loader.cache.insert(full.clone(), obj.clone());
             self.define_at(env, alias.clone(), obj, None);
@@ -15382,7 +15562,13 @@ impl Interpreter {
             for (k, v) in &exports_vec {
                 self.define_at(env, k.clone(), v.clone(), None);
             }
-            let exports_arc = std::sync::Arc::new(self.envs[mod_env].exports.clone());
+            let exports_arc = std::sync::Arc::new(
+                self.envs[mod_env]
+                    .exports
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<crate::utils::collections::ObjectMap<_>>(),
+            );
             let obj = Value::Object(exports_arc);
             loader.cache.insert(full.clone(), obj.clone());
             self.define_at(env, alias.clone(), obj, None);
@@ -15457,7 +15643,13 @@ impl Interpreter {
             for (k, v) in &exports_vec {
                 self.define_at(env, k.clone(), v.clone(), None);
             }
-            let exports_arc = std::sync::Arc::new(self.envs[mod_env].exports.clone());
+            let exports_arc = std::sync::Arc::new(
+                self.envs[mod_env]
+                    .exports
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<crate::utils::collections::ObjectMap<_>>(),
+            );
             let obj = Value::Object(exports_arc);
             loader.cache.insert(full.clone(), obj.clone());
             self.define_at(env, alias.clone(), obj, None);
@@ -15484,7 +15676,8 @@ impl Interpreter {
                     .map_err(|e| RunErr::Msg(format!("Failed to load WASM module: {}", e)))?;
 
                 let exports = list_wasm_exports();
-                let mut namespace: HashMap<String, Value> = HashMap::default();
+                let mut namespace: crate::utils::collections::ObjectMap<Value> =
+                    crate::utils::collections::ObjectMap::default();
 
                 for export in exports {
                     let func_name = export.name.clone();
@@ -15665,7 +15858,13 @@ impl Interpreter {
                 )));
             }
             // Optimize: create Arc once, reuse for cache and return
-            let exports_arc = std::sync::Arc::new(self.envs[mod_env].exports.clone());
+            let exports_arc = std::sync::Arc::new(
+                self.envs[mod_env]
+                    .exports
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<crate::utils::collections::ObjectMap<_>>(),
+            );
             let obj = Value::Object(exports_arc);
             loader.cache.insert(full.clone(), obj.clone());
             obj
@@ -15994,8 +16193,13 @@ impl Interpreter {
                                 for (k, v) in &exports_vec {
                                     self.define_at(self.global, k.clone(), v.clone(), None);
                                 }
-                                let exports_arc =
-                                    std::sync::Arc::new(self.envs[path_mod_env].exports.clone());
+                                let exports_arc = std::sync::Arc::new(
+                                    self.envs[path_mod_env]
+                                        .exports
+                                        .iter()
+                                        .map(|(k, v)| (k.clone(), v.clone()))
+                                        .collect::<crate::utils::collections::ObjectMap<_>>(),
+                                );
                                 loader.cache.insert(path_full, Value::Object(exports_arc));
                             }
                         }
@@ -16072,7 +16276,13 @@ impl Interpreter {
                 for (k, v) in exports_vec {
                     self.define_at(self.global, k, v, None);
                 }
-                let exports_arc = std::sync::Arc::new(self.envs[mod_env].exports.clone());
+                let exports_arc = std::sync::Arc::new(
+                    self.envs[mod_env]
+                        .exports
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect::<crate::utils::collections::ObjectMap<_>>(),
+                );
                 let res_obj = Value::Object(exports_arc);
                 loader.cache.insert(full_path, res_obj.clone());
                 res_obj
@@ -16174,7 +16384,13 @@ impl Interpreter {
                         full
                     )));
                 }
-                let obj = Value::Object(std::sync::Arc::new(self.envs[mod_env].exports.clone()));
+                let obj = Value::Object(std::sync::Arc::new(
+                    self.envs[mod_env]
+                        .exports
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect::<crate::utils::collections::ObjectMap<_>>(),
+                ));
                 loader.cache.insert(full.clone(), obj.clone());
                 obj
             }
@@ -16612,7 +16828,8 @@ impl Interpreter {
             unreachable!("the caller matched the kind")
         };
         // Represent type alias at runtime as a marker object mapping field -> annotation string
-        let mut obj: HashMap<String, Value> = HashMap::default();
+        let mut obj: crate::utils::collections::ObjectMap<Value> =
+            crate::utils::collections::ObjectMap::default();
         for (fname, optional, tname) in &ta.fields {
             let s = if *optional {
                 format!("?{}", tname)
@@ -16637,7 +16854,8 @@ impl Interpreter {
         }
 
         // Store defaults
-        let mut defaults_map: HashMap<String, Value> = HashMap::default();
+        let mut defaults_map: crate::utils::collections::ObjectMap<Value> =
+            crate::utils::collections::ObjectMap::default();
         for (fname, expr) in &ta.defaults {
             let val = self.eval_expr(expr, env, loader)?;
             defaults_map.insert(fname.clone(), val);
@@ -18096,7 +18314,9 @@ impl Interpreter {
                 // Provide a dummy this for non-method async fns
                 let this_inst = UserInstance {
                     class_name: "<no class>".into(),
-                    fields: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
+                    fields: std::sync::Arc::new(std::sync::RwLock::new(
+                        crate::utils::collections::ObjectMap::default(),
+                    )),
                     class: std::sync::Arc::new(UserClass {
                         name: "<no class>".into(),
                         methods: HashMap::default(),
@@ -19030,7 +19250,9 @@ impl Interpreter {
         // Bind a dummy 'this'
         let this_inst = UserInstance {
             class_name: "<no class>".into(),
-            fields: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
+            fields: std::sync::Arc::new(std::sync::RwLock::new(
+                crate::utils::collections::ObjectMap::default(),
+            )),
             class: std::sync::Arc::new(UserClass {
                 name: "<no class>".into(),
                 methods: HashMap::default(),
@@ -19508,7 +19730,9 @@ pub(crate) fn call_user(
     // Create a dummy 'this' instance and forward
     let this_inst = UserInstance {
         class_name: "<no class>".into(),
-        fields: std::sync::Arc::new(std::sync::RwLock::new(HashMap::default())),
+        fields: std::sync::Arc::new(std::sync::RwLock::new(
+            crate::utils::collections::ObjectMap::default(),
+        )),
         class: std::sync::Arc::new(UserClass {
             name: "<no class>".into(),
             methods: HashMap::default(),
@@ -20070,21 +20294,9 @@ impl ExecLegacy {
             }
             StmtKind::WeakDeclaration(decl, _is_export) => {
                 let val = self.eval_expr(&decl.expr)?;
-                match val {
-                    Value::Share(sr) => {
-                        let weak_val =
-                            Value::Weak(crate::memory::arc::create_weak_from_strong(&sr));
-                        self.envs[self.current].insert_value(decl.name.clone(), weak_val);
-                        Ok(ExecFlow::Next)
-                    }
-                    Value::Weak(wr) => {
-                        self.envs[self.current].insert_value(decl.name.clone(), Value::Weak(wr));
-                        Ok(ExecFlow::Next)
-                    }
-                    _ => Err(err(
-                        "Cannot create weak reference from non-shared value".to_string()
-                    )),
-                }
+                let weak_val = crate::memory::arc::weak_of(val).map_err(err)?;
+                self.envs[self.current].insert_value(decl.name.clone(), weak_val);
+                Ok(ExecFlow::Next)
             }
             StmtKind::Let(name, init, type_ann, _is_export, is_const, is_readonly) => {
                 if self.envs[self.current].values.contains_key(name) {
@@ -20102,7 +20314,9 @@ impl ExecLegacy {
                         || lowered.starts_with("dict<")
                         || lowered.starts_with("map<")
                     {
-                        Value::Object(std::sync::Arc::new(std::collections::HashMap::default()))
+                        Value::Object(std::sync::Arc::new(
+                            crate::utils::collections::ObjectMap::default(),
+                        ))
                     } else if lowered == "array"
                         || lowered == "list"
                         || lowered == "[]"
@@ -20154,7 +20368,7 @@ impl ExecLegacy {
                         && matches!(&val, Value::Array(a) if a.is_empty())
                     {
                         val = Value::Object(std::sync::Arc::new(
-                            std::collections::HashMap::default(),
+                            crate::utils::collections::ObjectMap::default(),
                         ));
                     }
 
@@ -20436,7 +20650,8 @@ impl ExecLegacy {
                 for (name, expr, pdecos) in &c.static_properties {
                     let mut value = self.eval_expr(expr)?;
                     if !pdecos.is_empty() {
-                        let mut meta: HashMap<String, Value> = HashMap::default();
+                        let mut meta: crate::utils::collections::ObjectMap<Value> =
+                            crate::utils::collections::ObjectMap::default();
                         meta.insert("name".into(), Value::Str(name.clone()));
                         meta.insert("type".into(), Value::Str("property".into()));
                         meta.insert("className".into(), Value::Str(c.name.clone()));
@@ -21247,9 +21462,7 @@ impl ExecLegacy {
                                 .map_err(|e| err(e))?;
                             Ok(Value::U8(byte_val))
                         } else {
-                            let bytes = crate::backends::unsafe_heap::load_typed(ptr_addr, offset)
-                                .map_err(|e| err(e))?;
-                            Ok(Value::Array(bytes.into_iter().map(Value::U8).collect()))
+                            load_raw_element(ptr_addr, offset).map_err(err)
                         }
                     }
                     Value::I64(ptr_addr) => {
@@ -21269,9 +21482,7 @@ impl ExecLegacy {
                                 .map_err(|e| err(e))?;
                             Ok(Value::U8(byte_val))
                         } else {
-                            let bytes = crate::backends::unsafe_heap::load_typed(ptr_u64, offset)
-                                .map_err(|e| err(e))?;
-                            Ok(Value::Array(bytes.into_iter().map(Value::U8).collect()))
+                            load_raw_element(ptr_u64, offset).map_err(err)
                         }
                     }
                     _ => Err(err_with_span(
@@ -21308,6 +21519,12 @@ impl ExecLegacy {
                     TokenKind::Bang => Ok(Value::Bool(!rv.truthy())),
                     // Borrow markers (`&expr` or `&mut expr`) behave as identity in the interpreter
                     TokenKind::Ampersand | TokenKind::BangEqual => Ok(rv),
+                    TokenKind::Star => match rv {
+                        Value::Ref(inner, _) => Ok((*inner).clone()),
+                        Value::U64(ptr) => load_raw_element(ptr, 0).map_err(err),
+                        Value::I64(ptr) if ptr >= 0 => load_raw_element(ptr as u64, 0).map_err(err),
+                        _ => Err(err("* type error")),
+                    },
                     _ => Err(err("bad unary")),
                 }
             }
@@ -21605,7 +21822,7 @@ impl ExecLegacy {
                     // if single object arg, use it; else positional args map to struct fields in declaration order
                     let obj = if args.len() == 1 {
                         if let ExprKind::Object(kv) = &args[0].kind {
-                            let mut obj = HashMap::default();
+                            let mut obj = crate::utils::collections::ObjectMap::default();
                             for (k, v) in kv {
                                 let val = self.eval_expr(v)?;
                                 obj.insert(k.clone(), val);
@@ -21617,7 +21834,7 @@ impl ExecLegacy {
                                 (*o).clone()
                             } else {
                                 // positional
-                                let mut obj = HashMap::default();
+                                let mut obj = crate::utils::collections::ObjectMap::default();
                                 for (i, (fname, _)) in s.fields.iter().enumerate() {
                                     if let Some(a) = args.get(i) {
                                         let val = self.eval_expr(a)?;
@@ -21630,7 +21847,7 @@ impl ExecLegacy {
                             }
                         }
                     } else {
-                        let mut obj = HashMap::default();
+                        let mut obj = crate::utils::collections::ObjectMap::default();
                         for (i, (fname, _)) in s.fields.iter().enumerate() {
                             if let Some(a) = args.get(i) {
                                 let val = self.eval_expr(a)?;
@@ -21653,7 +21870,7 @@ impl ExecLegacy {
                         }
                         payload = Some(Value::Array(arr));
                     }
-                    let mut m = HashMap::default();
+                    let mut m = crate::utils::collections::ObjectMap::default();
                     m.insert("__enum".into(), Value::Str(ue.name.clone()));
                     m.insert("tag".into(), Value::Str(variant.clone()));
                     if let Some(p) = payload {
@@ -21746,7 +21963,7 @@ impl ExecLegacy {
                 Ok(Value::Set(out))
             }
             ExprKind::Object(kv) => {
-                let mut m = HashMap::default();
+                let mut m = crate::utils::collections::ObjectMap::default();
                 for (k, e) in kv {
                     m.insert(k.clone(), self.eval_expr(e)?);
                 }
@@ -21866,7 +22083,7 @@ impl ExecLegacy {
                                 } else if av.len() > 1 {
                                     payload = Some(Value::Array(av));
                                 }
-                                let mut m = HashMap::default();
+                                let mut m = crate::utils::collections::ObjectMap::default();
                                 m.insert("__enum".into(), Value::Str(e.name.clone()));
                                 m.insert("tag".into(), Value::Str(method_name.clone()));
                                 if let Some(p) = payload {
@@ -21983,7 +22200,7 @@ impl ExecLegacy {
                             }
                             payload = Some(Value::Array(arr));
                         }
-                        let mut m = HashMap::default();
+                        let mut m = crate::utils::collections::ObjectMap::default();
                         m.insert("__enum".into(), Value::Str(ue.name.clone()));
                         m.insert("tag".into(), Value::Str(variant.clone()));
                         if let Some(p) = payload {
@@ -22066,7 +22283,7 @@ impl ExecLegacy {
                                         let remaining = remaining.clone();
                                         let ns_clone = ns.clone();
                                         move |env: &mut dyn BuiltinEnv, val: Value, fulfilled: bool| {
-                                            let mut obj = HashMap::default();
+                                            let mut obj = crate::utils::collections::ObjectMap::default();
                                             if fulfilled {
                                                 obj.insert("status".into(), Value::Str("fulfilled".into()));
                                                 obj.insert("value".into(), val);
@@ -22124,7 +22341,8 @@ impl ExecLegacy {
                                         }
                                         other => {
                                             let mut q = ns.lock().unwrap();
-                                            let mut obj = HashMap::default();
+                                            let mut obj =
+                                                crate::utils::collections::ObjectMap::default();
                                             obj.insert(
                                                 "status".into(),
                                                 Value::Str("fulfilled".into()),

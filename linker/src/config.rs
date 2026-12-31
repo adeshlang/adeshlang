@@ -93,6 +93,9 @@ pub struct LinkConfig {
     pub dependency_graph: bool,
     pub incremental: bool,
     pub cache_dir: Option<PathBuf>,
+    /// How many threads a link may use. `None` uses one for each processor.
+    /// The output is the same for any number.
+    pub threads: Option<usize>,
     pub verbose: bool,
     /// Mach-O shared-library install name (`LC_ID_DYLIB`). When `None`, the
     /// writer defaults to `@loader_path/<output_filename>` so a same-directory
@@ -141,6 +144,7 @@ impl Default for LinkConfig {
             dependency_graph: false,
             incremental: false,
             cache_dir: None,
+            threads: None,
             verbose: false,
             install_name: None,
             rpaths: Vec::new(),
@@ -195,14 +199,17 @@ impl LinkConfig {
             OptLevel::O1 => {
                 self.gc_sections = true;
                 self.icf = IcfMode::Safe;
+                self.strip_symbols = true;
             }
             OptLevel::O2 => {
                 self.gc_sections = true;
                 self.icf = IcfMode::Safe;
+                self.strip_symbols = true;
             }
             OptLevel::O3 => {
                 self.gc_sections = true;
                 self.icf = IcfMode::All;
+                self.strip_symbols = true;
             }
             OptLevel::Os => {
                 self.gc_sections = true;

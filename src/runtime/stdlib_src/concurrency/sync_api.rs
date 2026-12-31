@@ -7,7 +7,6 @@
 
 use super::helpers::*;
 use crate::parsing::ast::Value;
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Duration;
@@ -26,7 +25,7 @@ fn next_lock_id() -> u64 {
 }
 
 pub fn mutex_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, args| {
         let v = args.first().cloned().unwrap_or(Value::Null);
         Ok(make_mutex(v))
@@ -42,7 +41,7 @@ fn make_mutex(initial: Value) -> Value {
         cvar: Condvar::new(),
         poisoned: AtomicBool::new(false),
     });
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let s = state.clone();
     insert_fn(&mut m, "lock", move |_env, _args| lock_mutex(&s, None));
     let s = state.clone();
@@ -153,7 +152,7 @@ fn make_guard(state: Arc<MutexState>) -> Value {
         state: state.clone(),
         live: live.clone(),
     });
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let s = state.clone();
     let l = live.clone();
     let _d = dropper.clone();
@@ -199,7 +198,7 @@ struct RwState {
 }
 
 pub fn rwlock_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, args| {
         Ok(make_rwlock(args.first().cloned().unwrap_or(Value::Null)))
     });
@@ -210,7 +209,7 @@ fn make_rwlock(initial: Value) -> Value {
     let state = Arc::new(RwState {
         data: RwLock::new(initial),
     });
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let s = state.clone();
     insert_fn(&mut m, "read", move |_env, _args| {
         let g = s.data.read().map_err(|_| "rwlock poisoned".to_string())?;
@@ -265,7 +264,7 @@ fn make_rwlock(initial: Value) -> Value {
 // ---- Condvar ----
 
 pub fn condvar_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, _args| Ok(make_condvar()));
     with_kind(m, "CondvarType")
 }
@@ -280,7 +279,7 @@ fn make_condvar() -> Value {
         ready: Mutex::new(false),
         cvar: Condvar::new(),
     });
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let i = inner.clone();
     insert_fn(&mut m, "wait", move |_env, _args| {
         let mut g = i.ready.lock().map_err(|e| e.to_string())?;
@@ -338,7 +337,7 @@ struct SemState {
 }
 
 pub fn semaphore_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, args| {
         let n = args
             .first()
@@ -354,7 +353,7 @@ fn make_sem(permits: usize) -> Value {
         permits: Mutex::new(permits),
         cvar: Condvar::new(),
     });
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let s = st.clone();
     insert_fn(&mut m, "acquire", move |_env, args| {
         let n = args.first().and_then(num_of).unwrap_or(1.0) as usize;
@@ -423,7 +422,7 @@ struct BarrierState {
 }
 
 pub fn barrier_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, args| {
         let n = args.first().and_then(num_of).ok_or("Barrier.new(count)")? as usize;
         if n == 0 {
@@ -440,7 +439,7 @@ fn make_barrier(n: usize) -> Value {
         arrived: Mutex::new((0, 0)),
         cvar: Condvar::new(),
     });
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let s = st.clone();
     insert_fn(&mut m, "wait", move |_env, _args| {
         let mut g = s.arrived.lock().map_err(|e| e.to_string())?;
@@ -504,7 +503,7 @@ struct LatchState {
 }
 
 pub fn latch_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, args| {
         let n = args
             .first()
@@ -520,7 +519,7 @@ fn make_latch(n: usize) -> Value {
         remaining: Mutex::new(n),
         cvar: Condvar::new(),
     });
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let s = st.clone();
     insert_fn(&mut m, "count_down", move |_env, args| {
         let k = args.first().and_then(num_of).unwrap_or(1.0) as usize;
@@ -570,7 +569,7 @@ struct OnceState {
 }
 
 pub fn once_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, _args| Ok(make_once()));
     with_kind(m, "OnceType")
 }
@@ -581,7 +580,7 @@ fn make_once() -> Value {
         lock: Mutex::new(()),
         cell: Mutex::new(None),
     });
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let s = st.clone();
     insert_fn(&mut m, "call_once", move |env, args| {
         let func = require_fn(&args, 0, "Once.call_once")?;
@@ -619,7 +618,7 @@ pub fn once_cell_type() -> Value {
 }
 
 pub fn lazy_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, args| {
         let func = require_fn(&args, 0, "Lazy.new")?;
         let st = Arc::new(OnceState {
@@ -627,7 +626,7 @@ pub fn lazy_type() -> Value {
             lock: Mutex::new(()),
             cell: Mutex::new(None),
         });
-        let mut obj = HashMap::default();
+        let mut obj = crate::utils::collections::ObjectMap::default();
         let s = st.clone();
         insert_fn(&mut obj, "get", move |env, _args| {
             if s.done.load(Ordering::Acquire) {
@@ -666,7 +665,7 @@ struct WgState {
 }
 
 pub fn waitgroup_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, _args| Ok(make_wg()));
     with_kind(m, "WaitGroupType")
 }
@@ -677,7 +676,7 @@ fn make_wg() -> Value {
         lock: Mutex::new(()),
         cvar: Condvar::new(),
     });
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let s = st.clone();
     insert_fn(&mut m, "add", move |_env, args| {
         let n = args.first().and_then(num_of).unwrap_or(1.0);

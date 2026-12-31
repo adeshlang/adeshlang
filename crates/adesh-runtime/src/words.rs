@@ -208,6 +208,17 @@ unsafe fn with_place<R>(
         Go(InstanceRef, &'p [Step]),
     }
     let mut change = Some(change);
+    if path.is_empty() {
+        let done = with_root(root, |value| {
+            if matches!(value, RuntimeValue::Instance(_)) {
+                return None;
+            }
+            change.take().map(|change| change(value))
+        })?;
+        if let Some(result) = done {
+            return Some(Ok(result));
+        }
+    }
     let mut keys = Vec::new();
     let known;
     let mut path = path;
@@ -503,10 +514,26 @@ unsafe fn load_place(root: u64, mut path: &[Step], form: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_key_load(container: u64, key: u64, kind: u64, form: u64) -> u64 {
     ffi_guard(|| {
-        let known = match kind {
+        let mut bytes = [0; 8];
+        let name = match kind {
             // SAFETY: guaranteed by the caller.
-            kind::LITERAL => crate::named_element(container, unsafe { literal(key) }),
-            kind::BORROWED | kind::OWNED => crate::keyed_element(container, key),
+            kind::LITERAL => Some(unsafe { literal(key) }),
+            kind::BORROWED | kind::OWNED => immediate::text(key, &mut bytes),
+            _ => None,
+        };
+        let known = match (name, kind) {
+            (Some(name), _) => {
+                let found = crate::with_named_element(container, name, |element| {
+                    loaded_word(element, form).ok_or_else(|| element.clone())
+                });
+                match found {
+                    // A short text needs no release.
+                    Some(Ok(word)) => return word,
+                    Some(Err(element)) => Some(element),
+                    None => None,
+                }
+            }
+            (None, kind::BORROWED | kind::OWNED) => crate::keyed_element(container, key),
             _ => None,
         };
         if let Some(element) = known {
@@ -539,7 +566,7 @@ pub extern "C" fn aot_index_load(root: u64, index: i64, form: u64) -> u64 {
         Some(crate::QuickElement::Value(element)) => return loaded(element, form),
         _ => {}
     }
-    // Reads that count from the end or are out of range come here too.
+    // Out-of-range reads and unsupported element types use the general path.
     let typed = crate::if_typed(root, |array| {
         let position = read_position(&RuntimeValue::Int(index), array.len()).ok()?;
         array.get(position)
@@ -553,6 +580,40 @@ pub extern "C" fn aot_index_load(root: u64, index: i64, form: u64) -> u64 {
     };
     // SAFETY: the step has no text.
     unsafe { load_place(root, &[step], form) }
+}
+
+/// What [`loaded`] gives for a number, a boolean, a character, null or a short
+/// text, if that needs no table entry and raises no error.
+#[inline]
+fn loaded_word(element: &RuntimeValue, form: u64) -> Option<u64> {
+    if matches!(element, RuntimeValue::Enum(_)) {
+        return None;
+    }
+    match form {
+        form::WORD => match *element {
+            RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(f.to_bits()),
+            RuntimeValue::F32(f) => Some(u64::from(f.to_bits())),
+            _ => crate::scalar_word(element).or_else(|| immediate::encode(element)),
+        },
+        form::HANDLE => immediate::encode(element),
+        form::UNTYPED => match element {
+            RuntimeValue::Bool(_)
+            | RuntimeValue::Char(_)
+            | RuntimeValue::Float(_)
+            | RuntimeValue::F64(_)
+            | RuntimeValue::F32(_) => immediate::encode(element),
+            _ if crate::has_no_untyped_word(element) => immediate::encode(element),
+            _ => crate::scalar_word(element).or_else(|| immediate::encode(element)),
+        },
+        form::INT => crate::scalar_word(element).filter(|_| whole_number(element).is_some()),
+        _ => element.as_f64().map(|value| {
+            if form == form::F32_BITS {
+                u64::from((value as f32).to_bits())
+            } else {
+                value.to_bits()
+            }
+        }),
+    }
 }
 
 fn loaded(element: RuntimeValue, form: u64) -> u64 {
@@ -1099,6 +1160,154 @@ pub unsafe extern "C" fn aot_declare_field(object: u64, name: u64, kind: u64) ->
     })
 }
 
+/// Diagnostic shared by the runtime and JIT bridges.
+pub fn narrow_type_error(kind: u64) -> String {
+    let (name, _, _) = integer_range(kind);
+    format!("expected {name}, found another type")
+}
+
+/// What a class field declared as the narrow integer `kind` holds for `value`.
+/// Reject type mismatches before replacing the old field value.
+pub fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Option<u64>, String> {
+    match value {
+        RuntimeValue::U128(n) => {
+            let (name, _, _) = integer_range(kind);
+            match i128::try_from(*n) {
+                Ok(n) => to_declared(&RuntimeValue::I128(n), kind).map(Some),
+                Err(_) => Err(format!("Value {n} out of range for {name}")),
+            }
+        }
+        RuntimeValue::Int(_)
+        | RuntimeValue::I64(_)
+        | RuntimeValue::I32(_)
+        | RuntimeValue::I16(_)
+        | RuntimeValue::I8(_)
+        | RuntimeValue::U64(_)
+        | RuntimeValue::U32(_)
+        | RuntimeValue::U16(_)
+        | RuntimeValue::U8(_)
+        | RuntimeValue::I128(_)
+        | RuntimeValue::Float(_)
+        | RuntimeValue::F64(_)
+        | RuntimeValue::F32(_) => to_declared(value, kind).map(Some),
+        _ => Err(narrow_type_error(kind)),
+    }
+}
+
+/// The table that compiled code gives [`aot_store_narrow_field`]: a line with
+/// a class and a line with its [`kind`] for each class, an empty line, and the
+/// name of the field.
+pub fn narrow_field_table<'a>(
+    field: &str,
+    owners: impl IntoIterator<Item = (&'a str, u64)>,
+) -> String {
+    let mut table = String::new();
+    for (class, number) in owners {
+        table.push_str(&format!("{class}\n{number}\n"));
+    }
+    table.push('\n');
+    table.push_str(field);
+    table
+}
+
+/// The classes with their kinds and the name of the field in such a table.
+pub fn read_narrow_field_table(table: &str) -> (&str, &str) {
+    match table.find("\n\n") {
+        Some(end) => (&table[..=end], &table[end + 2..]),
+        None => ("", table.trim_start_matches('\n')),
+    }
+}
+
+/// The kind that `class` declares in the classes of a table.
+pub fn narrow_kind_of(classes: &str, class: &str) -> Option<u64> {
+    let mut lines = classes.lines();
+    while let (Some(name), Some(number)) = (lines.next(), lines.next()) {
+        if name == class {
+            return number.parse().ok();
+        }
+    }
+    None
+}
+
+fn narrow_kind_in(object: u64, classes: &str) -> Option<u64> {
+    if let Some(class) = crate::instance_slots::class_of(object) {
+        return narrow_kind_of(classes, class);
+    }
+    let of_object = |held: &RuntimeValue| match held {
+        RuntimeValue::Object(fields) => match fields.get(crate::CLASS_TAG_KEY) {
+            Some(RuntimeValue::String(class)) => narrow_kind_of(classes, class),
+            _ => None,
+        },
+        _ => None,
+    };
+    crate::peek_value(object, of_object)
+        .unwrap_or_else(|| crate::arc_get_runtime_value(object).and_then(|v| of_object(&v)))
+}
+
+/// Store `word` of `kind` in a field of `object` that some classes declare as a
+/// narrow integer. If the class of `object` is one of them and `word` is a
+/// number that does not fit, raises an error as [`aot_declared_word`] does and
+/// leaves the field as it was. A whole float is stored as an integer.
+///
+/// # Safety
+/// `table` must be a literal made by [`narrow_field_table`]. Literals in `word`
+/// must satisfy the compiler's contract for string data.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_store_narrow_field(
+    object: u64,
+    table: u64,
+    word: u64,
+    kind: u64,
+) -> u64 {
+    ffi_guard(|| {
+        // SAFETY: guaranteed by the caller.
+        let (classes, field) = read_narrow_field_table(unsafe { literal(table) });
+        let name = field.as_ptr() as u64;
+        let Some(number) = narrow_kind_in(object, classes) else {
+            // SAFETY: `name` is the end of the literal `table`.
+            return unsafe { aot_field_store(object, name, word, kind) };
+        };
+        let checked = match kind {
+            kind::BORROWED | kind::OWNED if is_handle_tagged(word) => {
+                crate::peek_value(word, |held| narrow_field_value(held, number))
+                    .unwrap_or_else(|| Err(narrow_type_error(number)))
+            }
+            kind::BORROWED | kind::OWNED => narrow_field_value(&stored_value(word), number),
+            kind::LITERAL | kind::BOOL | kind::CHAR => Err(narrow_type_error(number)),
+            // SAFETY: a word of a number.
+            _ => narrow_field_value(&unsafe { take(word, kind) }, number),
+        };
+        match checked {
+            // SAFETY: `name` is the end of the literal `table`.
+            Ok(None) => unsafe { aot_field_store(object, name, word, kind) },
+            Ok(Some(integer)) => {
+                if kind == kind::OWNED {
+                    crate::native_abi::aot_release_handle(word);
+                }
+                // SAFETY: `name` is the end of the literal `table`.
+                unsafe {
+                    aot_field_store(
+                        object,
+                        name,
+                        integer,
+                        if number == kind::U64 {
+                            kind::U64
+                        } else {
+                            kind::INT
+                        },
+                    )
+                }
+            }
+            Err(message) => {
+                if kind == kind::OWNED {
+                    crate::native_abi::aot_release_handle(word);
+                }
+                fail_invalid_index(&format!("Type error for field '{field}': {message}"))
+            }
+        }
+    })
+}
+
 /// Release `old` unless a conversion returned it unchanged.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_release_replaced(old: u64, new: u64) {
@@ -1489,6 +1698,44 @@ mod tests {
     use crate::native_abi::{aot_release_handle, aot_retain_handle};
     use crate::{aot_get_value, aot_len, aot_value_as_string};
     use std::ffi::CStr;
+
+    #[test]
+    fn loaded_word_is_what_loaded_gives() {
+        use RuntimeValue as V;
+        let values = [
+            V::Null,
+            V::Bool(true),
+            V::Char('é'),
+            V::Int(-3),
+            V::Int(1 << 62),
+            V::I64(7),
+            V::U64(u64::MAX),
+            V::U8(9),
+            V::I32(-2),
+            V::Float(1.5),
+            V::F64(2.5),
+            V::F64(0.1),
+            V::F32(0.5),
+            V::String("ab".into()),
+            V::String("a longer text".into()),
+            V::Array(Vec::new().into()),
+        ];
+        for value in values {
+            for form in [
+                form::WORD,
+                form::F64_BITS,
+                form::F32_BITS,
+                form::HANDLE,
+                form::UNTYPED,
+                form::INT,
+                form::BOOL,
+            ] {
+                if let Some(word) = loaded_word(&value, form) {
+                    assert_eq!(word, loaded(value.clone(), form), "{value:?} {form}");
+                }
+            }
+        }
+    }
 
     fn array(items: &[RuntimeValue]) -> RuntimeValue {
         RuntimeValue::Array(items.to_vec().into())

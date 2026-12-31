@@ -209,6 +209,12 @@ const AARCH64_RESERVED: [PhysicalRegister; 6] = [
 ];
 
 impl RegisterFile for AArch64RegisterFile {
+    fn scalar_result_register(&self, class: RegisterClass) -> PhysicalRegister {
+        match class {
+            RegisterClass::Gpr => PhysicalRegister(0),
+            RegisterClass::Float => PhysicalRegister(32),
+        }
+    }
     fn registers(&self) -> &[PhysicalRegister] {
         &AARCH64_ALL_REGS
     }
@@ -289,6 +295,104 @@ impl AArch64Backend {
             | ConditionCode::NotParity => {
                 unreachable!("overflow and parity are rejected before encoding")
             }
+        }
+    }
+
+    /// How to read `cc` after `FCMP`, so that it means what it means after
+    /// x86's `ucomisd`, which is what lowering relies on.
+    fn float_cond(cc: ConditionCode) -> FloatCond {
+        match cc {
+            ConditionCode::Equal | ConditionCode::Zero | ConditionCode::LessOrEqual => {
+                FloatCond::OrUnordered(0x0)
+            }
+            ConditionCode::NotEqual | ConditionCode::NotZero | ConditionCode::GreaterThan => {
+                FloatCond::AndOrdered(0x1)
+            }
+            ConditionCode::Below => FloatCond::OrUnordered(0x4),
+            ConditionCode::AboveOrEqual => FloatCond::One(0xA),
+            ConditionCode::BelowOrEqual => FloatCond::One(0xD),
+            ConditionCode::Above => FloatCond::One(0xC),
+            ConditionCode::Parity => FloatCond::One(0x6),
+            ConditionCode::NotParity => FloatCond::One(0x7),
+            ConditionCode::LessThan => FloatCond::Never,
+            ConditionCode::GreaterOrEqual => FloatCond::Always,
+            ConditionCode::Overflow | ConditionCode::NoOverflow => {
+                unreachable!("overflow is rejected before encoding")
+            }
+        }
+    }
+
+    /// For each block, where the flags it starts with come from.
+    fn flags_into_blocks(func: &MachineFunction) -> Vec<FlagsFrom> {
+        let position: HashMap<&str, usize> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.label.as_str(), i))
+            .collect();
+        let mut into = vec![FlagsFrom::Nothing; func.blocks.len()];
+        if !into.is_empty() {
+            into[0] = FlagsFrom::Integer;
+        }
+        loop {
+            let mut changed = false;
+            for (b, block) in func.blocks.iter().enumerate() {
+                let mut now = into[b];
+                let mut send = |to: Option<usize>, now: FlagsFrom, into: &mut Vec<FlagsFrom>| {
+                    if let Some(to) = to {
+                        let joined = into[to].join(now);
+                        changed |= joined != into[to];
+                        into[to] = joined;
+                    }
+                };
+                let mut falls = true;
+                for inst in &block.instructions {
+                    now = now.after(inst);
+                    match inst {
+                        MachineInstruction::BranchCc { target, .. } => {
+                            send(position.get(target.as_str()).copied(), now, &mut into);
+                        }
+                        MachineInstruction::Branch { target } => {
+                            send(position.get(target.as_str()).copied(), now, &mut into);
+                            falls = false;
+                            break;
+                        }
+                        MachineInstruction::Return => {
+                            falls = false;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                if falls && b + 1 < into.len() {
+                    send(Some(b + 1), now, &mut into);
+                }
+            }
+            if !changed {
+                return into;
+            }
+        }
+    }
+
+    fn emit(code: &mut Vec<u8>, ins: u32) {
+        code.extend_from_slice(&ins.to_le_bytes());
+    }
+
+    /// The precision bit of a scalar float instruction of `size` bytes.
+    fn fp_precision(
+        &self,
+        func: &MachineFunction,
+        inst: &MachineInstruction,
+        size: u8,
+    ) -> Result<u32, CodegenError> {
+        match size {
+            4 => Ok(0),
+            8 => Ok(1 << 22),
+            _ => Err(self.unsupported(
+                func,
+                inst,
+                "scalar FP size must be 4 (FP32) or 8 (FP64) bytes",
+            )),
         }
     }
 
@@ -600,7 +704,17 @@ impl CodegenBackend for AArch64Backend {
 
         let mut code = Vec::new();
         let mut label_offsets: HashMap<String, usize> = HashMap::default();
-        let mut fixups: Vec<(usize, String, bool, ConditionCode)> = Vec::new();
+        let mut fixups: Vec<(usize, String, bool, u32)> = Vec::new();
+        let has_float_compare = func.blocks.iter().any(|b| {
+            b.instructions
+                .iter()
+                .any(|i| matches!(i, MachineInstruction::FCmp { .. }))
+        });
+        let flags_into = if has_float_compare {
+            Self::flags_into_blocks(func)
+        } else {
+            Vec::new()
+        };
         let mut relocations: Vec<AdobRelocation> = Vec::new();
 
         // Analyze used callee-saved registers in func
@@ -654,8 +768,13 @@ impl CodegenBackend for AArch64Backend {
         // Save used callee-saved registers below the local/spill area, whose
         // slots are addressed from X29 downwards and therefore occupy the
         // *top* `local_bytes` of the frame.
+        // A pair instruction cannot mix X and D registers. Keep a single
+        // continuous save area even if either bank has an odd count.
+        let (gprs, fps) =
+            used_callee_saved.split_at(used_callee_saved.partition_point(|r| r.0 < 32));
+        let save_groups = || gprs.chunks(2).chain(fps.chunks(2));
         let mut save_offset = 0;
-        for chunk in used_callee_saved.chunks(2) {
+        for chunk in save_groups() {
             if chunk.len() == 2 {
                 let r1 = chunk[0].0;
                 let r2 = chunk[1].0;
@@ -673,7 +792,7 @@ impl CodegenBackend for AArch64Backend {
                     let d2 = (r2.saturating_sub(32)) as u32;
                     // STP Dr1, Dr2, [SP, #imm7*8]
                     let imm7 = ((save_offset / 8) & 0x7F) as u32;
-                    let ins = 0x69000000u32 | (imm7 << 15) | (d2 << 10) | (31 << 5) | d1;
+                    let ins = 0x6D000000u32 | (imm7 << 15) | (d2 << 10) | (31 << 5) | d1;
                     code.extend_from_slice(&ins.to_le_bytes());
                 }
             } else {
@@ -691,23 +810,30 @@ impl CodegenBackend for AArch64Backend {
                     code.extend_from_slice(&ins.to_le_bytes());
                 }
             }
-            save_offset += 16;
+            save_offset += chunk.len() * 8;
         }
 
-        for block in &func.blocks {
+        for (b, block) in func.blocks.iter().enumerate() {
             label_offsets.insert(block.label.clone(), code.len());
+            let mut flags = flags_into.get(b).copied().unwrap_or(FlagsFrom::Integer);
 
             for inst in &block.instructions {
+                let float_flags = flags == FlagsFrom::Float;
+                if flags == FlagsFrom::Both && inst.reads_flags() {
+                    return Err(self.unsupported(
+                        func,
+                        inst,
+                        "the flags come from a float comparison on one path and from an \
+                         integer one on another",
+                    ));
+                }
+                flags = flags.after(inst);
                 if let MachineInstruction::BranchCc { cc, .. }
                 | MachineInstruction::SetCc { cc, .. }
                 | MachineInstruction::CMov { cc, .. } = inst
-                    && matches!(
-                        cc,
-                        ConditionCode::Overflow
-                            | ConditionCode::NoOverflow
-                            | ConditionCode::Parity
-                            | ConditionCode::NotParity
-                    )
+                    && (matches!(cc, ConditionCode::Overflow | ConditionCode::NoOverflow)
+                        || !float_flags
+                            && matches!(cc, ConditionCode::Parity | ConditionCode::NotParity))
                 {
                     return Err(self.unsupported(
                         func,
@@ -725,7 +851,7 @@ impl CodegenBackend for AArch64Backend {
                         // Restore callee-saved registers (mirrors the save
                         // area at the bottom of the frame).
                         let mut restore_offset = 0;
-                        for chunk in used_callee_saved.chunks(2) {
+                        for chunk in save_groups() {
                             if chunk.len() == 2 {
                                 let r1 = chunk[0].0;
                                 let r2 = chunk[1].0;
@@ -744,7 +870,7 @@ impl CodegenBackend for AArch64Backend {
                                     // LDP Dr1, Dr2, [SP, #imm7*8]
                                     let imm7 = ((restore_offset / 8) & 0x7F) as u32;
                                     let ins =
-                                        0x69400000u32 | (imm7 << 15) | (d2 << 10) | (31 << 5) | d1;
+                                        0x6D400000u32 | (imm7 << 15) | (d2 << 10) | (31 << 5) | d1;
                                     code.extend_from_slice(&ins.to_le_bytes());
                                 }
                             } else {
@@ -776,14 +902,26 @@ impl CodegenBackend for AArch64Backend {
                     MachineInstruction::Move { dst, src } => {
                         let (d, s) = get_regs(dst, src);
                         if let (Some(d_reg), Some(s_reg)) = (d, s) {
-                            if (d_reg >= 32) != (s_reg >= 32) {
+                            if d_reg >= 64 || s_reg >= 64 {
                                 return Err(self.unsupported(
                                     func,
                                     inst,
-                                    "moves between a general-purpose and a SIMD/FP register have no encoding here",
+                                    "the register is out of range",
                                 ));
                             }
-                            if d_reg >= 32 && s_reg >= 32 {
+                            if d_reg >= 32 && s_reg < 32 {
+                                // FMOV Dd, Xs: the bits as they are.
+                                Self::emit(
+                                    &mut code,
+                                    0x9E67_0000 | (u32::from(s_reg) << 5) | u32::from(d_reg - 32),
+                                );
+                            } else if d_reg < 32 && s_reg >= 32 {
+                                // FMOV Xd, Ds
+                                Self::emit(
+                                    &mut code,
+                                    0x9E66_0000 | (u32::from(s_reg - 32) << 5) | u32::from(d_reg),
+                                );
+                            } else if d_reg >= 32 && s_reg >= 32 {
                                 // MOV Vd.16B, Vs.16B (ORR). Move has no width,
                                 // so preserve every lane for vector copies too.
                                 let vd = (d_reg - 32) as u32;
@@ -799,6 +937,69 @@ impl CodegenBackend for AArch64Backend {
                             (get_gpr(dst), src)
                         {
                             Self::emit_mov_imm64(&mut code, d_reg, *val as u64);
+                        } else if let (Some(d_reg), MachineOperand::FloatImmediate(val)) =
+                            (get_gpr(dst), src)
+                        {
+                            Self::emit_mov_imm64(&mut code, d_reg, val.to_bits());
+                        } else if let (
+                            Some(d_reg),
+                            MachineOperand::Immediate(_) | MachineOperand::FloatImmediate(_),
+                        ) = (get_fp_reg(dst), src)
+                        {
+                            let bits = match src {
+                                MachineOperand::FloatImmediate(val) => val.to_bits(),
+                                MachineOperand::Immediate(val) => *val as u64,
+                                _ => unreachable!(),
+                            };
+                            let from = if bits == 0 {
+                                31
+                            } else {
+                                Self::emit_mov_imm64(&mut code, 16, bits);
+                                16
+                            };
+                            // FMOV Dd, Xfrom
+                            Self::emit(
+                                &mut code,
+                                0x9E67_0000 | (from << 5) | u32::from(d_reg - 32),
+                            );
+                        } else if let (Some(d_reg), Some(_)) =
+                            (get_fp_reg(dst), Self::slot_operand(src))
+                        {
+                            if !Self::emit_stack_load(&mut code, d_reg, src, total_alloc)
+                                && !Self::emit_reg_base_access(&mut code, d_reg, src, 8, true)
+                            {
+                                return Err(self.unsupported(
+                                    func,
+                                    inst,
+                                    "the source slot cannot be loaded into a SIMD/FP register",
+                                ));
+                            }
+                        } else if let (Some(_), Some(s_reg)) =
+                            (Self::slot_operand(dst), get_fp_reg(src))
+                        {
+                            if !Self::emit_stack_store(&mut code, s_reg, dst, total_alloc)
+                                && !Self::emit_reg_base_access(&mut code, s_reg, dst, 8, false)
+                            {
+                                return Err(self.unsupported(
+                                    func,
+                                    inst,
+                                    "the destination slot cannot take a SIMD/FP register",
+                                ));
+                            }
+                        } else if let (Some((base, _)), MachineOperand::FloatImmediate(val)) =
+                            (Self::slot_operand(dst), src)
+                        {
+                            let val_reg = Self::scratch_other_than(base);
+                            Self::emit_mov_imm64(&mut code, val_reg, val.to_bits());
+                            if !Self::emit_stack_store(&mut code, val_reg, dst, total_alloc)
+                                && !Self::emit_reg_base_access(&mut code, val_reg, dst, 8, false)
+                            {
+                                return Err(self.unsupported(
+                                    func,
+                                    inst,
+                                    "the destination slot cannot accept an immediate store",
+                                ));
+                            }
                         } else if let (Some(d_reg), MachineOperand::Symbol(sym)) =
                             (get_gpr(dst), src)
                         {
@@ -1151,53 +1352,62 @@ impl CodegenBackend for AArch64Backend {
                         };
                         code.extend_from_slice(&ins.to_le_bytes());
                     }
-                    MachineInstruction::And { dst, src } => {
-                        let (d, s) = get_regs(dst, src);
-                        let (Some(d_reg), Some(s_reg)) = (d, s) else {
+                    MachineInstruction::And { dst, src }
+                    | MachineInstruction::Or { dst, src }
+                    | MachineInstruction::Xor { dst, src }
+                    | MachineInstruction::Mod { dst, src }
+                    | MachineInstruction::UMod { dst, src } => {
+                        let Some(d) = get_gpr(dst).filter(|&r| r != 31) else {
                             return Err(self.unsupported(
                                 func,
                                 inst,
-                                "and needs two general-purpose register operands",
+                                "expected a writable general-purpose register",
                             ));
                         };
-                        // AND Xd, Xd, Xs
-                        let ins = 0x8A000000u32
-                            | ((s_reg as u32) << 16)
-                            | ((d_reg as u32) << 5)
-                            | (d_reg as u32);
-                        code.extend_from_slice(&ins.to_le_bytes());
-                    }
-                    MachineInstruction::Or { dst, src } => {
-                        let (d, s) = get_regs(dst, src);
-                        let (Some(d_reg), Some(s_reg)) = (d, s) else {
+                        let r = if let MachineOperand::Immediate(value) = src {
+                            let tmp = Self::scratch_other_than(d);
+                            Self::emit_mov_imm64(&mut code, tmp, *value as u64);
+                            tmp
+                        } else if let Some(r) = get_gpr(src).filter(|&r| r != 31) {
+                            r
+                        } else {
                             return Err(self.unsupported(
                                 func,
                                 inst,
-                                "or needs two general-purpose register operands",
+                                "expected a general-purpose register or integer constant",
                             ));
                         };
-                        // ORR Xd, Xd, Xs
-                        let ins = 0xAA000000u32
-                            | ((s_reg as u32) << 16)
-                            | ((d_reg as u32) << 5)
-                            | (d_reg as u32);
-                        code.extend_from_slice(&ins.to_le_bytes());
-                    }
-                    MachineInstruction::Xor { dst, src } => {
-                        let (d, s) = get_regs(dst, src);
-                        let (Some(d_reg), Some(s_reg)) = (d, s) else {
-                            return Err(self.unsupported(
-                                func,
-                                inst,
-                                "xor needs two general-purpose register operands",
-                            ));
+                        let operands = (u32::from(r) << 16) | (u32::from(d) << 5);
+                        let dst = u32::from(d);
+                        let ins = match inst {
+                            MachineInstruction::And { .. } => 0x8A00_0000 | operands | dst,
+                            MachineInstruction::Or { .. } => 0xAA00_0000 | operands | dst,
+                            MachineInstruction::Xor { .. } => 0xCA00_0000 | operands | dst,
+                            _ => {
+                                // SDIV/UDIV followed by MSUB: dividend - quotient * divisor.
+                                // Neither input may be destroyed by the divide.
+                                let Some(q) = [16, 17].into_iter().find(|&q| q != d && q != r)
+                                else {
+                                    return Err(self.unsupported(
+                                        func,
+                                        inst,
+                                        "both scratch registers are in use",
+                                    ));
+                                };
+                                let div = if matches!(inst, MachineInstruction::Mod { .. }) {
+                                    0x9AC0_0C00
+                                } else {
+                                    0x9AC0_0800
+                                };
+                                Self::emit(&mut code, div | operands | u32::from(q));
+                                0x9B00_8000
+                                    | (u32::from(r) << 16)
+                                    | (dst << 10)
+                                    | (u32::from(q) << 5)
+                                    | dst
+                            }
                         };
-                        // EOR Xd, Xd, Xs
-                        let ins = 0xCA000000u32
-                            | ((s_reg as u32) << 16)
-                            | ((d_reg as u32) << 5)
-                            | (d_reg as u32);
-                        code.extend_from_slice(&ins.to_le_bytes());
+                        Self::emit(&mut code, ins);
                     }
                     MachineInstruction::Compare { lhs, rhs } => {
                         let (d, s) = get_regs(lhs, rhs);
@@ -1235,10 +1445,29 @@ impl CodegenBackend for AArch64Backend {
                                 "setcc destination must be a general-purpose register",
                             ));
                         };
+                        let d = u32::from(d_reg);
                         // CSET Xd, cond aliases CSINC Xd, XZR, XZR, invert(cond).
-                        let cond = Self::encode_cond(*cc) ^ 1;
-                        let ins = 0x9A9F07E0u32 | (cond << 12) | (d_reg as u32);
-                        code.extend_from_slice(&ins.to_le_bytes());
+                        let cset = |cond: u32| 0x9A9F07E0u32 | ((cond ^ 1) << 12) | d;
+                        let cond = if float_flags {
+                            Self::float_cond(*cc)
+                        } else {
+                            FloatCond::One(Self::encode_cond(*cc))
+                        };
+                        match cond {
+                            FloatCond::One(c) => Self::emit(&mut code, cset(c)),
+                            FloatCond::OrUnordered(c) => {
+                                Self::emit(&mut code, cset(c));
+                                // CSINC Xd, Xd, XZR, VC
+                                Self::emit(&mut code, 0x9A9F_7400 | (d << 5) | d);
+                            }
+                            FloatCond::AndOrdered(c) => {
+                                Self::emit(&mut code, cset(c));
+                                // CSEL Xd, Xd, XZR, VC
+                                Self::emit(&mut code, 0x9A9F_7000 | (d << 5) | d);
+                            }
+                            FloatCond::Never => Self::emit(&mut code, 0xAA1F_03E0 | d),
+                            FloatCond::Always => Self::emit(&mut code, 0xD280_0020 | d),
+                        }
                     }
                     MachineInstruction::CMov { dst, src, cc } => {
                         let (d, s) = get_regs(dst, src);
@@ -1249,24 +1478,73 @@ impl CodegenBackend for AArch64Backend {
                                 "cmov needs two general-purpose register operands",
                             ));
                         };
-                        // CSEL Xd, Xs, Xd, cond -> if cond { Xd = Xs } else { Xd = Xd }
-                        let cond = Self::encode_cond(*cc);
-                        let ins = 0x9A800000u32
-                            | ((d_reg as u32) << 16)
-                            | (cond << 12)
-                            | ((s_reg as u32) << 5)
-                            | (d_reg as u32);
-                        code.extend_from_slice(&ins.to_le_bytes());
+                        let (d, s) = (u32::from(d_reg), u32::from(s_reg));
+                        // CSEL to, yes, no, cond
+                        let csel = |to: u32, yes: u32, no: u32, cond: u32| {
+                            0x9A800000u32 | (no << 16) | (cond << 12) | (yes << 5) | to
+                        };
+                        let cond = if float_flags {
+                            Self::float_cond(*cc)
+                        } else {
+                            FloatCond::One(Self::encode_cond(*cc))
+                        };
+                        match cond {
+                            FloatCond::One(c) => Self::emit(&mut code, csel(d, s, d, c)),
+                            FloatCond::OrUnordered(c) => {
+                                Self::emit(&mut code, csel(d, s, d, c));
+                                Self::emit(&mut code, csel(d, s, d, 0x6));
+                            }
+                            FloatCond::AndOrdered(c) => {
+                                let Some(tmp) =
+                                    [16u32, 17].into_iter().find(|t| *t != d && *t != s)
+                                else {
+                                    return Err(self.unsupported(
+                                        func,
+                                        inst,
+                                        "both scratch registers are in use",
+                                    ));
+                                };
+                                Self::emit(&mut code, csel(tmp, s, d, c));
+                                Self::emit(&mut code, csel(d, tmp, d, 0x7));
+                            }
+                            FloatCond::Never => {}
+                            FloatCond::Always => Self::emit(&mut code, 0xAA00_03E0 | (s << 16) | d),
+                        }
                     }
                     MachineInstruction::Branch { target } => {
                         let offset = code.len();
-                        fixups.push((offset, target.clone(), false, ConditionCode::Equal));
+                        fixups.push((offset, target.clone(), false, 0));
                         code.extend_from_slice(&0x14000000u32.to_le_bytes()); // B #0 placeholder
                     }
                     MachineInstruction::BranchCc { cc, target } => {
-                        let offset = code.len();
-                        fixups.push((offset, target.clone(), true, *cc));
-                        code.extend_from_slice(&0x54000000u32.to_le_bytes()); // B.cond #0 placeholder
+                        let mut branch = |code: &mut Vec<u8>, cond: Option<u32>| {
+                            fixups.push((
+                                code.len(),
+                                target.clone(),
+                                cond.is_some(),
+                                cond.unwrap_or(0),
+                            ));
+                            Self::emit(code, 0x54000000); // placeholder
+                        };
+                        let cond = if float_flags {
+                            Self::float_cond(*cc)
+                        } else {
+                            FloatCond::One(Self::encode_cond(*cc))
+                        };
+                        match cond {
+                            FloatCond::One(c) => branch(&mut code, Some(c)),
+                            FloatCond::OrUnordered(c) => {
+                                branch(&mut code, Some(c));
+                                branch(&mut code, Some(0x6));
+                            }
+                            FloatCond::AndOrdered(c) => {
+                                // B.VS over the next instruction.
+                                Self::emit(&mut code, 0x5400_0046);
+                                branch(&mut code, Some(c));
+                            }
+                            FloatCond::Never => {}
+                            FloatCond::Always => branch(&mut code, None),
+                        }
                     }
                     MachineInstruction::Call { target, .. } => {
                         if let Some(r) = get_reg(target) {
@@ -1372,6 +1650,89 @@ impl CodegenBackend for AArch64Backend {
                         let vs = (s_reg - 32) as u32;
                         let ins = opcode | precision | (vs << 16) | (vd << 5) | vd;
                         code.extend_from_slice(&ins.to_le_bytes());
+                    }
+                    MachineInstruction::FNeg { dst, size } => {
+                        let precision = self.fp_precision(func, inst, *size)?;
+                        let Some(d_reg) = get_fp_reg(dst) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "fneg operand must be an S/D register",
+                            ));
+                        };
+                        let d = u32::from(d_reg - 32);
+                        Self::emit(&mut code, 0x1E21_4000 | precision | (d << 5) | d);
+                    }
+                    MachineInstruction::FCmp { lhs, rhs, size } => {
+                        let precision = self.fp_precision(func, inst, *size)?;
+                        let (Some(l_reg), Some(r_reg)) = (get_fp_reg(lhs), get_fp_reg(rhs)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "both operands must be S/D registers",
+                            ));
+                        };
+                        let (l, r) = (u32::from(l_reg - 32), u32::from(r_reg - 32));
+                        Self::emit(&mut code, 0x1E20_2000 | precision | (r << 16) | (l << 5));
+                    }
+                    MachineInstruction::FCvtIntToFloat {
+                        dst,
+                        src,
+                        is_f64,
+                        is_signed,
+                    } => {
+                        let (Some(d_reg), Some(s_reg)) = (get_fp_reg(dst), get_gpr(src)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "the destination must be an S/D register and the source a \
+                                 general-purpose register",
+                            ));
+                        };
+                        // SCVTF / UCVTF from a 64-bit integer.
+                        let opcode = if *is_signed { 0x9E22_0000 } else { 0x9E23_0000 };
+                        let precision = if *is_f64 { 1 << 22 } else { 0 };
+                        Self::emit(
+                            &mut code,
+                            opcode | precision | (u32::from(s_reg) << 5) | u32::from(d_reg - 32),
+                        );
+                    }
+                    MachineInstruction::FCvtFloatToInt {
+                        dst,
+                        src,
+                        is_f64,
+                        is_signed,
+                    } => {
+                        let (Some(d_reg), Some(s_reg)) = (get_gpr(dst), get_fp_reg(src)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "the destination must be a general-purpose register and the \
+                                 source an S/D register",
+                            ));
+                        };
+                        // FCVTZS / FCVTZU to a 64-bit integer, toward zero.
+                        let opcode = if *is_signed { 0x9E38_0000 } else { 0x9E39_0000 };
+                        let precision = if *is_f64 { 1 << 22 } else { 0 };
+                        Self::emit(
+                            &mut code,
+                            opcode | precision | (u32::from(s_reg - 32) << 5) | u32::from(d_reg),
+                        );
+                    }
+                    MachineInstruction::FCvtFloatToFloat { dst, src, to_f64 } => {
+                        let (Some(d_reg), Some(s_reg)) = (get_fp_reg(dst), get_fp_reg(src)) else {
+                            return Err(self.unsupported(
+                                func,
+                                inst,
+                                "both operands must be S/D registers",
+                            ));
+                        };
+                        // FCVT Dd, Ss or FCVT Sd, Ds
+                        let opcode = if *to_f64 { 0x1E22_C000 } else { 0x1E62_4000 };
+                        Self::emit(
+                            &mut code,
+                            opcode | (u32::from(s_reg - 32) << 5) | u32::from(d_reg - 32),
+                        );
                     }
                     // NEON SIMD Vector Instructions
                     MachineInstruction::VectorAdd { dst, src, vec_type } => {
@@ -1660,17 +2021,10 @@ impl CodegenBackend for AArch64Backend {
                     // the gap auditable and forces a new MachineInstruction
                     // variant to be considered here before it can be encoded.
                     MachineInstruction::ParallelMove { .. }
-                    | MachineInstruction::Mod { .. }
-                    | MachineInstruction::UMod { .. }
                     | MachineInstruction::Test { .. }
                     | MachineInstruction::Push { .. }
                     | MachineInstruction::Pop { .. }
                     | MachineInstruction::Custom { .. }
-                    | MachineInstruction::FNeg { .. }
-                    | MachineInstruction::FCmp { .. }
-                    | MachineInstruction::FCvtIntToFloat { .. }
-                    | MachineInstruction::FCvtFloatToInt { .. }
-                    | MachineInstruction::FCvtFloatToFloat { .. }
                     | MachineInstruction::VectorDiv { .. }
                     | MachineInstruction::VectorShuffle { .. }
                     | MachineInstruction::VectorBlend { .. }
@@ -1766,11 +2120,10 @@ impl CodegenBackend for AArch64Backend {
         }
 
         // Resolve branch fixups
-        for (offset, target_label, is_cond, cc) in fixups {
+        for (offset, target_label, is_cond, cond) in fixups {
             if let Some(&target_offset) = label_offsets.get(&target_label) {
                 let disp = ((target_offset as i64 - offset as i64) / 4) as i32;
                 if is_cond {
-                    let cond = Self::encode_cond(cc);
                     let imm19 = (disp as u32) & 0x7FFFF;
                     let ins = 0x54000000u32 | (imm19 << 5) | cond;
                     code[offset..offset + 4].copy_from_slice(&ins.to_le_bytes());
@@ -1791,7 +2144,7 @@ impl CodegenBackend for AArch64Backend {
         let mut text_relocations: Vec<AdobRelocation> = Vec::new();
 
         for func in &module.functions {
-            crate::opt::verifier::MachineIRVerifier::verify(func)?;
+            crate::opt::verifier::MachineIRVerifier::verify_with_32_gprs(func)?;
             let offset = text_bytes.len() as u64;
             let (code, relocs) = self.generate_function_with_relocations(func)?;
             let size = code.len() as u64;
@@ -1857,6 +2210,42 @@ impl CodegenBackend for AArch64Backend {
 /// Emit the module-level data the encoder references by name: the string pool, the
 /// thread-local initializers and the global data sections.
 ///
+/// A condition on the flags of `FCMP`.
+enum FloatCond {
+    One(u32),
+    OrUnordered(u32),
+    AndOrdered(u32),
+    Never,
+    Always,
+}
+
+/// What produced the current flags.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlagsFrom {
+    Nothing,
+    Integer,
+    Float,
+    Both,
+}
+
+impl FlagsFrom {
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Nothing, x) | (x, Self::Nothing) => x,
+            (a, b) if a == b => a,
+            _ => Self::Both,
+        }
+    }
+
+    fn after(self, inst: &MachineInstruction) -> Self {
+        match inst {
+            MachineInstruction::FCmp { .. } => Self::Float,
+            _ if inst.overwrites_flags() => Self::Integer,
+            _ => self,
+        }
+    }
+}
+
 fn get_reg(op: &MachineOperand) -> Option<u8> {
     match op {
         MachineOperand::Register(MachineRegister::Physical(p)) => Some(p.0),
@@ -2320,6 +2709,32 @@ mod tests {
         let code = backend.generate_function(&func).expect("encodes");
         // Must contain STP X19, X20, [SP, #...] and LDP X19, X20, [SP, #...]
         assert!(code.len() >= 32);
+    }
+
+    #[test]
+    fn mixed_callee_saves_keep_gpr_and_fp_banks_separate() {
+        let mut backend = AArch64Backend::new(
+            TargetDescriptor::from_triple("aarch64-unknown-linux-gnu").unwrap(),
+        );
+        let mut func = MachineFunction::new("mixed_saves");
+        let block = func.entry_block_mut();
+        block.push(MachineInstruction::Move {
+            dst: MachineOperand::phys(19),
+            src: MachineOperand::Immediate(1),
+        });
+        block.push(MachineInstruction::Move {
+            dst: MachineOperand::phys(40),
+            src: MachineOperand::phys(41),
+        });
+        block.push(MachineInstruction::Return);
+        let code = backend.generate_function(&func).expect("encodes");
+        // STR/LDR x19 at sp, STP/LDP d8,d9 at sp+8.
+        for ins in [0xf90003f3u32, 0xf94003f3, 0x6d00a7e8, 0x6d40a7e8] {
+            assert!(
+                code.as_chunks::<4>().0.contains(&ins.to_le_bytes()),
+                "missing {ins:x}"
+            );
+        }
     }
 
     #[test]

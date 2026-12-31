@@ -3,7 +3,6 @@
 use crate::execution::runtime_core::interpreter::construction_helpers::err_with_span;
 use crate::execution::runtime_core::{err, ops::equals};
 use crate::parsing::ast::{Expr, ExprKind, Span, Value};
-use rustc_hash::FxHashMap as HashMap;
 
 use super::super::core::Exec;
 
@@ -74,7 +73,7 @@ impl Exec {
     }
 
     pub(super) fn eval_object(&mut self, kv: &[(String, Expr)]) -> Result<Value, String> {
-        let mut m = HashMap::default();
+        let mut m = crate::utils::collections::ObjectMap::default();
         for (k, e) in kv {
             m.insert(k.clone(), self.eval_expr(e)?);
         }
@@ -92,7 +91,7 @@ impl Exec {
             .get_fast(&name)
             .ok_or_else(|| err_with_span(format!("Undefined '{}'", name), span))?;
         if let Value::Struct(_s) = s_val {
-            let mut m = HashMap::default();
+            let mut m = crate::utils::collections::ObjectMap::default();
             for (k, e) in kv {
                 m.insert(k.clone(), self.eval_expr(e)?);
             }

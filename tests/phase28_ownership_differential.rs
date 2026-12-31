@@ -436,6 +436,13 @@ fn main() {
     assert_eq!(i_code, 0, "interpreter failed: {i_err}");
     let expected = normalize(&i_out);
 
+    assert_eq!(expected, "1\n1\nfalse\n1");
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if let Some((out, err, code)) = run_aot(dir.path(), &path) {
+        assert_eq!(code, 0, "AOT failed: {err}");
+        assert_eq!(normalize(&out), expected);
+    }
+
     #[cfg(target_arch = "x86_64")]
     {
         let (j_out, j_err, j_code) = run_njit(&path);

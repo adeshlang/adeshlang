@@ -29,6 +29,7 @@ pub mod editor_launcher;
 pub mod import_linking;
 pub mod import_safety;
 pub mod ir_utils;
+mod literal_output;
 pub mod memory_stats;
 pub mod native_engine;
 // ARO observatory integration is native-only (SQLite/terminal/OS metrics).

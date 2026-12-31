@@ -27,6 +27,8 @@ pub struct Env {
     pub ownership: HashMap<String, Arc<OwnershipTracker>>,
     pub defers: Vec<Box<Stmt>>, // Defer stack for LIFO execution
     pub is_captured: bool,
+    /// Union of names for scopes captured exclusively by analyzed lambdas.
+    pub(crate) captured_names: Option<Box<rustc_hash::FxHashSet<String>>>,
     /// Whether this is the outermost scope of a function call.
     pub(crate) is_call: bool,
     binding_order: Vec<String>,
@@ -115,6 +117,7 @@ impl Env {
             ownership: HashMap::default(),
             defers: Vec::new(),
             is_captured: false,
+            captured_names: None,
             is_call: false,
             binding_order: Vec::new(),
             aliases: Vec::new(),
@@ -134,6 +137,7 @@ impl Env {
             ownership: HashMap::default(),
             defers: Vec::new(),
             is_captured: false,
+            captured_names: None,
             is_call: false,
             binding_order: Vec::with_capacity(cap),
             aliases: Vec::new(),
@@ -216,6 +220,7 @@ impl Env {
             self.defers.shrink_to_fit();
         }
         self.is_captured = false;
+        self.captured_names = None;
         self.is_call = false;
         if let Some(payload) = first_panic {
             if !already_unwinding {
@@ -223,6 +228,93 @@ impl Env {
             }
         }
     }
+}
+
+/// Conservative names read by an anonymous function, including nested
+/// closures. Unknown forms require the full environment. Over-capturing a
+/// shadowed name is preferable to losing a reference on an unvisited path.
+pub(crate) fn closure_names(
+    params: &[(String, Option<crate::parsing::ast::Expr>, Option<String>)],
+    body: &[Stmt],
+) -> Option<rustc_hash::FxHashSet<String>> {
+    use crate::parsing::ast::{Expr, ExprKind as E, StmtKind as S};
+    type Names = rustc_hash::FxHashSet<String>;
+    fn expr(e: &Expr, names: &mut Names) -> bool {
+        match &e.kind {
+            E::Variable(name) => {
+                names.insert(name.clone());
+                true
+            }
+            E::Literal(_) => true,
+            E::Assign(name, rhs) => {
+                names.insert(name.clone());
+                expr(rhs, names)
+            }
+            E::Unary(_, x)
+            | E::Get(x, _)
+            | E::OptGet(x, _)
+            | E::Grouping(x)
+            | E::NonNull(x)
+            | E::Update(_, _, x)
+            | E::Cast(x, _)
+            | E::Format(x, _)
+            | E::Try(x)
+            | E::Throw(x)
+            | E::Spread(x)
+            | E::Await(x)
+            | E::Spawn(x) => expr(x, names),
+            E::Index(x, y)
+            | E::Binary(x, _, y)
+            | E::Logical(x, _, y)
+            | E::Set(x, _, y)
+            | E::AssignOp(x, _, y)
+            | E::Range(x, y, _) => expr(x, names) && expr(y, names),
+            E::Conditional(c, x, y) => expr(c, names) && expr(x, names) && expr(y, names),
+            E::Call(f, args, _) | E::OptCall(f, args, _) | E::New(f, args) => {
+                expr(f, names) && args.iter().all(|v| expr(v, names))
+            }
+            E::Array(v) | E::Tuple(v) | E::SetLiteral(v) => v.iter().all(|x| expr(x, names)),
+            E::Object(v) => v.iter().all(|(_, x)| expr(x, names)),
+            E::Fn(params, body, _) => {
+                let Some(inner) = closure_names(params, body) else {
+                    return false;
+                };
+                names.extend(inner);
+                true
+            }
+            _ => false,
+        }
+    }
+    fn stmt(s: &Stmt, names: &mut Names) -> bool {
+        match &s.kind {
+            S::Return(e) | S::Let(_, e, ..) => e.as_ref().is_none_or(|x| expr(x, names)),
+            S::ExprStmt(e) => expr(e, names),
+            S::Block(body) => body.iter().all(|s| stmt(s, names)),
+            S::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                expr(cond, names)
+                    && stmt(then_branch, names)
+                    && else_branch.as_ref().is_none_or(|s| stmt(s, names))
+            }
+            S::While { cond, body } => expr(cond, names) && stmt(body, names),
+            S::Defer(body) | S::UnsafeBlock(body) => stmt(body, names),
+            S::TryCatch {
+                try_block,
+                catch_block,
+                ..
+            } => stmt(try_block, names) && stmt(catch_block, names),
+            _ => false,
+        }
+    }
+    let mut names = Names::default();
+    let known = params
+        .iter()
+        .all(|(_, e, _)| e.as_ref().is_none_or(|x| expr(x, &mut names)))
+        && body.iter().all(|s| stmt(s, &mut names));
+    known.then_some(names)
 }
 
 #[cfg(test)]

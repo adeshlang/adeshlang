@@ -1845,7 +1845,11 @@ impl OsApiRouter {
         // `DllImport { libc.so.6 }`, which silently turned a typo or a
         // missing module into a runtime loader error (or worse). An
         // arbitrary undefined name must fail the link.
-        if !Self::is_libc_or_posix_symbol(raw) {
+        // GNU libc_nonshared supplies pthread_atfork and calls this entry
+        // with the linked image's __dso_handle.
+        let gnu_atfork =
+            sym_name == "__register_atfork" && target.libc_flavor == crate::target::LibcFlavor::Gnu;
+        if !gnu_atfork && !Self::is_libc_or_posix_symbol(raw) {
             return SymbolRoute::Undefined;
         }
 
@@ -2404,5 +2408,27 @@ mod windows_schannel_and_gs_routing_tests {
             &target,
         );
         assert_eq!(check, vec![0xc3]);
+    }
+}
+
+#[cfg(test)]
+mod gnu_routing_tests {
+    use super::*;
+
+    #[test]
+    fn gnu_atfork_registration_is_a_libc_function() {
+        let target = Target::x86_64_linux();
+        assert!(matches!(
+            OsApiRouter::classify("__register_atfork", &target),
+            SymbolRoute::DllImport {
+                dll: "libc.so.6",
+                is_data: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            OsApiRouter::classify("__register_atfork_typo", &target),
+            SymbolRoute::Undefined
+        );
     }
 }

@@ -973,7 +973,7 @@ pub extern "C" fn adesh_rt_unwind_thrown(val_handle: u64) -> u64 {
 fn durable(val_handle: u64) -> u64 {
     // The exception becomes an owner of the value, which outlives the frames
     // that are left. A value of another table is copied.
-    if crate::retain_value(val_handle) {
+    if crate::immediate::is_canonical_text(val_handle) || crate::retain_value(val_handle) {
         val_handle
     } else {
         aot_store_value(crate::thrown_value(val_handle))

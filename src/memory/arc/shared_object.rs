@@ -20,9 +20,11 @@
 //! - Payload destruction happens exactly once when the last strong reference is released.
 //! - The control block survives while weak references remain.
 
-use crate::parsing::ast::Value;
+use crate::parsing::ast::{UserClass, UserInstance, Value};
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 /// Maximum strong/weak count before overflow rejection.
 const MAX_REFCOUNT: u64 = (1u64 << 62) - 1;
@@ -43,6 +45,9 @@ pub struct SharedObject {
     control_block_alive: AtomicBool,
     payload_destroyed: AtomicBool,
     value: Mutex<Value>,
+    /// The class instance that a weak reference made by [`weak_instance`]
+    /// observes. Such a block has no strong owners.
+    instance: Option<Box<WeakInstance>>,
     /// Per-object deallocation counter for tests. Lives outside the control
     /// block so it can be read after the block is freed; counting per object
     /// keeps parallel tests from corrupting each other's expectations.
@@ -80,6 +85,7 @@ impl SharedObject {
             control_block_alive: AtomicBool::new(true),
             payload_destroyed: AtomicBool::new(false),
             value: Mutex::new(value),
+            instance: None,
             #[cfg(test)]
             test_tombstone: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
@@ -309,6 +315,33 @@ impl StrongRef {
         payload.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Validate object writes against the exact snapshot being published.
+    /// Only the plain object path can retry. Instances and nested shares
+    /// mutate through their own synchronized storage, and a user setter must
+    /// never be repeated or run with the payload locked.
+    pub(crate) fn edit_property(
+        &self,
+        mut edit: impl FnMut(&mut Value) -> Result<(), String>,
+    ) -> Result<(), String> {
+        loop {
+            let mut candidate = self.snapshot();
+            let Value::Object(fields) = &candidate else {
+                return edit(&mut candidate);
+            };
+            // Keep the allocation alive across validation to prevent ABA.
+            let original = fields.clone();
+            edit(&mut candidate)?;
+            // SAFETY: this owning reference keeps the control block alive.
+            let payload = unsafe { &*std::ptr::addr_of!((*self.ptr).value) };
+            let mut current = payload.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(&*current, Value::Object(now) if Arc::ptr_eq(now, &original)) {
+                std::mem::swap(&mut *current, &mut candidate);
+                drop(current);
+                return Ok(());
+            }
+        }
+    }
+
     /// Replace the payload atomically. Drop the previous value outside the lock.
     pub fn replace(&self, value: Value) {
         let payload = unsafe { &*std::ptr::addr_of!((*self.ptr).value) };
@@ -346,7 +379,21 @@ impl StrongRef {
 
 impl WeakRef {
     pub fn ptr_eq(&self, other: &Self) -> bool {
-        self.ptr == other.ptr
+        match (self.instance(), other.instance()) {
+            (Some(a), Some(b)) => a.id == b.id,
+            _ => self.ptr == other.ptr,
+        }
+    }
+
+    /// Whether this is a weak reference to a class instance.
+    pub fn is_of_instance(&self) -> bool {
+        self.instance().is_some()
+    }
+
+    fn instance(&self) -> Option<&WeakInstance> {
+        // SAFETY: this WeakRef keeps the control block alive, and `instance`
+        // is never changed after the block is made.
+        unsafe { (*std::ptr::addr_of!((*self.ptr).instance)).as_deref() }
     }
 
     pub fn strong_count(&self) -> u64 {
@@ -358,6 +405,9 @@ impl WeakRef {
     }
 
     pub fn is_alive(&self) -> bool {
+        if let Some(instance) = self.instance() {
+            return instance.is_alive();
+        }
         unsafe { is_alive(self.ptr) }
     }
 
@@ -366,6 +416,13 @@ impl WeakRef {
     }
 
     pub fn invoke_method(&self, method: &str) -> Result<Value, String> {
+        if let Some(instance) = self.instance() {
+            return match method {
+                "is_alive" => Ok(Value::Bool(instance.is_alive())),
+                "upgrade" => Ok(instance.upgrade().map_or(Value::Null, Value::Instance)),
+                _ => Err(adesh_runtime::weak_instance::unsupported(method)),
+            };
+        }
         match method {
             "strong_count" => Ok(count_to_value(self.strong_count())),
             "weak_count" => Ok(count_to_value(self.weak_count())),
@@ -379,6 +436,92 @@ impl WeakRef {
                 method
             )),
         }
+    }
+}
+
+/// A class instance, held without keeping it alive.
+struct WeakInstance {
+    id: u64,
+    class_name: String,
+    fields: std::sync::Weak<RwLock<crate::utils::collections::ObjectMap<Value>>>,
+    class: std::sync::Weak<UserClass>,
+    prop_cache: std::sync::Weak<RwLock<HashMap<String, Value>>>,
+    layout: Option<std::sync::Weak<crate::types::field_layout::FieldLayout>>,
+    raw: Option<std::sync::Weak<RwLock<Vec<u8>>>>,
+    lifetime: std::sync::Weak<crate::memory::object_lifetime::InstanceLifetime>,
+}
+
+impl WeakInstance {
+    fn new(instance: &UserInstance) -> Self {
+        if instance.layout.is_none() {
+            // A layout added later would not be seen through this reference.
+            instance.lifetime.keep_unpacked();
+        }
+        Self {
+            id: instance.lifetime.id,
+            class_name: instance.class_name.clone(),
+            fields: Arc::downgrade(&instance.fields),
+            class: Arc::downgrade(&instance.class),
+            prop_cache: Arc::downgrade(&instance.prop_cache),
+            layout: instance.layout.as_ref().map(Arc::downgrade),
+            raw: instance.raw.as_ref().map(Arc::downgrade),
+            lifetime: Arc::downgrade(&instance.lifetime),
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        self.fields.strong_count() > 0
+            && self
+                .lifetime
+                .upgrade()
+                .is_some_and(|lifetime| !lifetime.is_ending())
+    }
+
+    fn upgrade(&self) -> Option<UserInstance> {
+        let lifetime = self.lifetime.upgrade()?;
+        if lifetime.is_ending() {
+            return None;
+        }
+        let layout = match &self.layout {
+            Some(layout) => Some(layout.upgrade()?),
+            None => None,
+        };
+        let raw = match &self.raw {
+            Some(raw) => Some(raw.upgrade()?),
+            None => None,
+        };
+        Some(UserInstance {
+            class_name: self.class_name.clone(),
+            fields: self.fields.upgrade()?,
+            class: self.class.upgrade()?,
+            prop_cache: self.prop_cache.upgrade()?,
+            layout,
+            raw,
+            lifetime,
+        })
+    }
+}
+
+/// A weak reference to a class instance.
+pub fn weak_instance(instance: &UserInstance) -> WeakRef {
+    let mut block = SharedObject::new(Value::Null);
+    block.strong_count = AtomicU64::new(0);
+    block.weak_count = AtomicU64::new(1);
+    block.payload_destroyed = AtomicBool::new(true);
+    block.instance = Some(Box::new(WeakInstance::new(instance)));
+    WeakRef {
+        ptr: Box::into_raw(Box::new(block)),
+    }
+}
+
+/// What `weak value` gives.
+pub fn weak_of(value: Value) -> Result<Value, String> {
+    match value {
+        Value::Share(strong) => Ok(Value::Weak(create_weak_from_strong(&strong))),
+        Value::Weak(weak) => Ok(Value::Weak(weak)),
+        Value::Instance(instance) => Ok(Value::Weak(weak_instance(&instance))),
+        Value::Ref(inner, _) => weak_of(*inner),
+        _ => Err("Cannot create weak reference from non-shared value".to_string()),
     }
 }
 
@@ -504,6 +647,46 @@ mod tests {
         assert_eq!(tomb.load(Ordering::Acquire), 0);
         drop(weak);
         assert_eq!(tomb.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn concurrent_field_writes_preserve_both_updates() {
+        let owner = allocate_share(Value::Object(Default::default()));
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for field in ["left", "right"] {
+                let object = owner.clone();
+                let start = &barrier;
+                scope.spawn(move || {
+                    let mut first = true;
+                    object
+                        .edit_property(|payload| {
+                            if first {
+                                first = false;
+                                start.wait();
+                            }
+                            let Value::Object(fields) = payload else {
+                                panic!("missing object")
+                            };
+                            Arc::make_mut(fields).insert(field.into(), Value::Bool(true));
+                            Ok(())
+                        })
+                        .unwrap();
+                });
+            }
+        });
+        let Value::Object(fields) = owner.snapshot() else {
+            panic!("missing object")
+        };
+        for key in ["left", "right"] {
+            assert!(matches!(fields.get(key), Some(Value::Bool(true))));
+        }
+        let err = owner.edit_property(|payload| {
+            *payload = Value::Null;
+            Err("rejected".into())
+        });
+        assert!(err.is_err());
+        assert!(matches!(owner.snapshot(), Value::Object(_)));
     }
 
     #[test]

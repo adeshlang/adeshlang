@@ -12,7 +12,6 @@ use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::stdlib::registry::BuiltinRegistry;
 
 use once_cell::sync::Lazy;
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, Mutex};
 
 /// Default global thread-safe PRNG instance for Random convenience functions.
@@ -371,7 +370,8 @@ pub fn register(registry: &mut BuiltinRegistry) {
 
 /// Construct the first-class `Random` module object bound when `import Random;` is executed.
 pub fn build_random_module_object() -> Value {
-    let mut map: HashMap<String, Value> = HashMap::default();
+    let mut map: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
 
     map.insert(
         "int".to_string(),
@@ -605,7 +605,8 @@ pub fn build_random_module_object() -> Value {
     );
 
     // Random.Rng namespace object with constructor functions (.seed(s), .new())
-    let mut rng_ns: HashMap<String, Value> = HashMap::default();
+    let mut rng_ns: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     rng_ns.insert(
         "seed".to_string(),
         Value::Function(NativeFn(Arc::new(builtin_random_seed))),
@@ -1257,7 +1258,8 @@ fn builtin_dist_normal_obj(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Resul
     }
     let mean = as_f64(&args[0])?;
     let std_dev = as_f64(&args[1])?;
-    let mut map: HashMap<String, Value> = HashMap::default();
+    let mut map: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     map.insert(
         "sample".to_string(),
         Value::Function(NativeFn(Arc::new(move |_e, _a| {
@@ -1275,7 +1277,8 @@ fn builtin_dist_uniform_obj(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Resu
     }
     let min = as_f64(&args[0])?;
     let max = as_f64(&args[1])?;
-    let mut map: HashMap<String, Value> = HashMap::default();
+    let mut map: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     map.insert(
         "sample".to_string(),
         Value::Function(NativeFn(Arc::new(move |_e, _a| {
@@ -1295,7 +1298,8 @@ fn builtin_dist_exponential_obj(
         return Err("Random.Exponential constructor requires 1 argument: (lambda)".to_string());
     }
     let lambda = as_f64(&args[0])?;
-    let mut map: HashMap<String, Value> = HashMap::default();
+    let mut map: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     map.insert(
         "sample".to_string(),
         Value::Function(NativeFn(Arc::new(move |_e, _a| {

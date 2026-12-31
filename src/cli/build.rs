@@ -1026,12 +1026,28 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
     // Link the exact gated AST. Namespace calls become direct, module-unique
     // symbols and scalar constants become expressions before backend lowering.
     let root_dir = config.input.parent().unwrap_or_else(|| Path::new("."));
-    let linked_ast = crate::cli::static_imports::link_ast(validated_ast, root_dir)
+    let mut linked_ast = crate::cli::static_imports::link_ast(validated_ast, root_dir)
         .map_err(|e| format!("aot import error: {e}"))?;
     if config.codegen_backend == "wasm-standalone" {
         crate::backends::wasm::standalone::validate_ast(&linked_ast)?;
     }
     let validated_hir = crate::parsing::hir_lower::ast_to_hir(&linked_ast, true)?;
+    // Selecting among lexical callbacks must not create an extra ARC owner
+    // for every candidate. Keep library symbols and ordinary closures intact.
+    let validated_hir = if config.codegen_backend == "adesh"
+        && config.emit == EmitType::Executable
+        && !config.library_mode
+        && crate::backends::common::arc_bindings::lower_closed(&mut linked_ast, true)?
+    {
+        let lowered = crate::parsing::hir_lower::ast_to_hir(&linked_ast, true)?;
+        crate::parsing::compile_time_memory_safety::check_memory_safety_compile_time_in(
+            &lowered,
+            Some(&input_path_str),
+        )?;
+        lowered
+    } else {
+        validated_hir
+    };
 
     let output = config.get_output_path();
     if let Some(parent) = output.parent() {
@@ -1209,6 +1225,9 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
 
             let mut backend =
                 create_backend(target.clone()).map_err(|e| format!("Backend error: {}", e))?;
+            if !is_wasm && super::literal_output::emit(config, &linked_ast, &output)? {
+                return Ok(());
+            }
             let opt = match config.opt_level {
                 0 => adesh_codegen::opt::OptLevel::O0,
                 1 => adesh_codegen::opt::OptLevel::O1,
@@ -1391,6 +1410,25 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                     link_config.lto = adesh_linker::config::LtoMode::Thin;
                 }
                 link_config.strip_debug = !config.debug_info;
+                if config.debug_info {
+                    link_config.strip = false;
+                    link_config.strip_symbols = false;
+                } else if config.opt_level > 0 && !link_config.shared {
+                    link_config.strip = true;
+                }
+                // `--strip` is parsed as a linker argument so it also works
+                // with the external linker bridge.  Apply it explicitly to
+                // the built-in linker too; otherwise the accepted flag would
+                // leave the ordinary ELF symbol table in the final binary.
+                if config
+                    .linker_args
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "-s" | "--strip" | "--strip-all"))
+                {
+                    link_config.strip = true;
+                    link_config.strip_symbols = true;
+                    link_config.strip_debug = true;
+                }
 
                 for dir in &config.lib_dirs {
                     link_config.library_search_paths.push(dir.clone());
@@ -1426,6 +1464,7 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                             &triple,
                         )?;
                     let mut link_inputs = vec![temp_adob.clone()];
+                    let mut preloaded = Vec::new();
                     if !config.no_stdlib {
                         if let Some(ref std_path) = config.stdlib_path {
                             let std_bytes = fs::read(std_path).map_err(|e| {
@@ -1480,6 +1519,7 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                                 })?;
                             }
                             link_inputs.push(std_path.clone());
+                            preloaded.push((std_path.clone(), std_bytes));
                         } else if adesh_codegen::stdlib_builder::StdlibAdobBuilder::is_native_target_supported(&target) {
                             let referenced_std: Vec<&str> = adob
                                 .symbols
@@ -1509,7 +1549,7 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                         }
                     }
                     link_inputs.push(runtime);
-                    adesh_linker::Linker::link(&link_inputs, link_config)
+                    adesh_linker::Linker::link_preloaded(&link_inputs, preloaded, link_config)
                 } else {
                     // Bare-metal / DOS / DSP runtime profiles do not link the desktop
                     // host runtime archive; the target linker/backend supplies minimal

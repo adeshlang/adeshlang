@@ -372,7 +372,21 @@ impl PeWriter {
 
         for sec in &pe_sections {
             let virt_size = sec.size.max(sec.data.len() as u64) as u32;
-            let raw_size = align_to(sec.data.len() as u64, file_alignment as u64) as u32;
+            // PE maps the tail up to VirtualSize as zero. Keep at least one
+            // initialized byte for a nonempty .data section and leave loader
+            // directories, code, TLS and their file offsets within sections intact.
+            let stored = if sec.name == ".data"
+                && !sec.data.is_empty()
+                && sec.kind == crate::section::SectionKind::Data
+            {
+                sec.data
+                    .iter()
+                    .rposition(|&byte| byte != 0)
+                    .map_or(1, |i| i + 1)
+            } else {
+                sec.data.len()
+            };
+            let raw_size = align_to(stored as u64, file_alignment as u64) as u32;
 
             let rva = match sec.layout_rva {
                 Some(r) => r,
@@ -449,7 +463,7 @@ impl PeWriter {
                 if (current_file_offset as usize) > current_len {
                     output.resize(current_file_offset as usize, 0);
                 }
-                output.extend_from_slice(&sec.data);
+                output.extend_from_slice(&sec.data[..stored]);
                 let padded_len = (current_file_offset + raw_size) as usize;
                 if output.len() < padded_len {
                     output.resize(padded_len, 0);

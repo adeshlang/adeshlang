@@ -45,6 +45,7 @@ pub mod kept_values;
 pub mod lexer;
 pub mod lifetime_tracking;
 mod missing_arguments;
+pub mod narrow_fields;
 mod overloads;
 pub mod ownership;
 pub mod ownership_enhanced;
@@ -58,6 +59,7 @@ pub mod unsafe_pointer_tracking;
 pub mod unused_warnings;
 pub(crate) mod user_functions;
 pub mod variance;
+pub mod weak_instances;
 
 pub use error::{
     DiagnosticBag, DiagnosticSeverity, ErrorKind, LangError, RelatedLocation, SourceSpan,

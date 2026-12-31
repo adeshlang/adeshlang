@@ -166,6 +166,8 @@ pub enum LirInst {
     I64ToF64(ValueId, ValueId),
     /// Convert f64 to i64
     F64ToI64(ValueId, ValueId),
+    /// Explicit float cast. Keep the destination width until saturation.
+    FloatToInt(ValueId, ValueId, LirType),
     /// Call a function
     Call(ValueId, String, Vec<ValueId>),
     /// Call a builtin function
@@ -241,6 +243,15 @@ impl LirBlock {
 }
 
 /// LIR Function
+/// The ownership operation for one word of an escaping closure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ArcCapture {
+    Strong,
+    Weak,
+    Cell,
+}
+
 #[derive(Debug, Clone)]
 pub struct LirFunction {
     pub name: String,
@@ -251,6 +262,8 @@ pub struct LirFunction {
     next_value_id: ValueId,
     next_block_id: BlockId,
     pub var_map: FastMap<String, ValueId>,
+    /// ConstFunc result to ARC capture positions and ownership kinds.
+    pub arc_captures: FastMap<ValueId, Vec<(usize, ArcCapture)>>,
     pub is_async: bool,
     pub is_exported: bool,
     pub is_string_return: bool,
@@ -274,6 +287,7 @@ impl LirFunction {
             next_value_id: 0,
             next_block_id: 0,
             var_map: FastMap::default(),
+            arc_captures: FastMap::default(),
             is_async: false,
             is_exported: false,
             is_string_return: false,
@@ -391,6 +405,8 @@ pub struct LirModule {
     pub class_ctors: FastSet<String>,
     /// The fields that each class or struct declares as floats.
     pub float_fields: FastMap<String, Vec<String>>,
+    /// Class fields declared as narrow integers.
+    pub narrow_fields: crate::parsing::narrow_fields::NarrowFields,
     /// Whether the program names a field like the count of a container, for
     /// example `length`. Then only the value tells what `x.length` is.
     pub has_count_fields: bool,
@@ -421,6 +437,7 @@ impl LirModule {
             class_parents: FastMap::default(),
             class_ctors: FastSet::default(),
             float_fields: FastMap::default(),
+            narrow_fields: Default::default(),
             has_count_fields: false,
             field_defaults: FastMap::default(),
             kept_values: Default::default(),

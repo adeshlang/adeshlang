@@ -3,7 +3,6 @@
 use super::RuntimeValue;
 use crate::execution::runtime::pretty_print::{PrettyPrintOptions, pretty_print};
 use crate::parsing::ast::{ArrayElementType, DynamicArray, NativeFn, Value};
-use crate::utils::collections::FastMap;
 use colored::Colorize;
 use std::sync::Arc;
 
@@ -371,7 +370,7 @@ pub(crate) fn parse_print_options(
 
 #[allow(dead_code)]
 #[allow(dead_code)]
-fn is_print_options(opts: &FastMap<String, RuntimeValue>) -> bool {
+fn is_print_options(opts: &crate::utils::collections::ObjectMap<RuntimeValue>) -> bool {
     opts.contains_key("sep")
         || opts.contains_key("end")
         || opts.contains_key("file")
@@ -386,7 +385,10 @@ fn is_print_options(opts: &FastMap<String, RuntimeValue>) -> bool {
 
 #[allow(dead_code)]
 #[allow(dead_code)]
-fn get_str_opt(opts: &FastMap<String, RuntimeValue>, key: &str) -> Option<String> {
+fn get_str_opt(
+    opts: &crate::utils::collections::ObjectMap<RuntimeValue>,
+    key: &str,
+) -> Option<String> {
     opts.get(key).and_then(|v| match v {
         RuntimeValue::String(s) => Some(s.clone()),
         _ => None,
@@ -395,7 +397,10 @@ fn get_str_opt(opts: &FastMap<String, RuntimeValue>, key: &str) -> Option<String
 
 #[allow(dead_code)]
 #[allow(dead_code)]
-fn get_bool_opt(opts: &FastMap<String, RuntimeValue>, key: &str) -> Option<bool> {
+fn get_bool_opt(
+    opts: &crate::utils::collections::ObjectMap<RuntimeValue>,
+    key: &str,
+) -> Option<bool> {
     opts.get(key).and_then(|v| match v {
         RuntimeValue::Bool(b) => Some(*b),
         RuntimeValue::Int(i) => Some(*i != 0),
@@ -411,7 +416,7 @@ fn get_bool_opt(opts: &FastMap<String, RuntimeValue>, key: &str) -> Option<bool>
 
 #[allow(dead_code)]
 #[allow(dead_code)]
-fn get_pretty_opt(opts: &FastMap<String, RuntimeValue>) -> Option<String> {
+fn get_pretty_opt(opts: &crate::utils::collections::ObjectMap<RuntimeValue>) -> Option<String> {
     opts.get("pretty").and_then(|v| match v {
         RuntimeValue::Bool(true) => Some("full".to_string()),
         RuntimeValue::Bool(false) => Some("none".to_string()),
@@ -461,6 +466,7 @@ fn infer_int_value_type(n: i64) -> Value {
 #[allow(dead_code)]
 fn runtime_value_to_value(v: &RuntimeValue) -> Value {
     match v {
+        RuntimeValue::WeakInstance(h) => Value::WeakInstance(*h),
         RuntimeValue::Instance(instance) => instance.convert(runtime_value_to_value),
         RuntimeValue::Int(n) => infer_int_value_type(*n),
         RuntimeValue::Float(n) => Value::F64(*n),
@@ -486,7 +492,8 @@ fn runtime_value_to_value(v: &RuntimeValue) -> Value {
         }
         RuntimeValue::Tuple(tup) => Value::Tuple(tup.iter().map(runtime_value_to_value).collect()),
         RuntimeValue::Object(obj) => {
-            let mut map: rustc_hash::FxHashMap<String, Value> = rustc_hash::FxHashMap::default();
+            let mut map: crate::utils::collections::ObjectMap<Value> =
+                crate::utils::collections::ObjectMap::default();
             for (k, v) in obj.iter() {
                 map.insert(k.clone(), runtime_value_to_value(v));
             }
@@ -1431,7 +1438,7 @@ pub(crate) fn runtime_input_form(args: &[RuntimeValue]) -> RuntimeValue {
     let config = FormConfig::default();
     match prompt_form(&fields, &config) {
         Ok(results) => {
-            let mut out = FastMap::default();
+            let mut out = crate::utils::collections::ObjectMap::default();
             for (k, v) in results {
                 out.insert(k, RuntimeValue::String(v));
             }
@@ -1630,7 +1637,7 @@ pub(crate) fn runtime_input_table(args: &[RuntimeValue]) -> RuntimeValue {
     let config = TableConfig::default();
     match prompt_table(&prompt, &headers, &rows, &config) {
         Ok(res) => {
-            let mut out = FastMap::default();
+            let mut out = crate::utils::collections::ObjectMap::default();
             let r_idx = res.selected_row;
             let c_idx = res.selected_col;
 
@@ -1688,7 +1695,7 @@ pub(crate) fn runtime_input_table(args: &[RuntimeValue]) -> RuntimeValue {
                 headers.iter().cloned().map(RuntimeValue::String).collect();
             out.insert("headers".into(), RuntimeValue::Array(headers_vec));
 
-            let mut row_obj_map = FastMap::default();
+            let mut row_obj_map = crate::utils::collections::ObjectMap::default();
             if let Some(r) = rows.get(r_idx) {
                 for (i, h) in headers.iter().enumerate() {
                     if let Some(v) = r.get(i) {
@@ -1825,7 +1832,7 @@ pub(crate) fn runtime_input_hotkey(args: &[RuntimeValue]) -> RuntimeValue {
 
     match prompt_hotkey(&prompt, &config) {
         Ok(res) => {
-            let mut out = FastMap::default();
+            let mut out = crate::utils::collections::ObjectMap::default();
             out.insert("key".into(), RuntimeValue::String(res.key));
             out.insert("chord".into(), RuntimeValue::String(res.chord));
             RuntimeValue::Object(out)

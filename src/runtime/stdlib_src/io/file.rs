@@ -7,7 +7,6 @@
 //! Flags match the native ABI: 0=RDONLY, 1=WRONLY, 2=RDWR, plus O_CREAT/O_TRUNC/O_APPEND bits.
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::stdlib::registry::BuiltinRegistry;
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
 fn make_owner_token(owner: Arc<adesh_runtime::sys_io::FileOwnerGuard>) -> Value {
@@ -58,7 +57,7 @@ pub fn register(registry: &mut BuiltinRegistry) {
 }
 
 fn build_file_module() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert(
         "open".into(),
         Value::Function(NativeFn(Arc::new(|env, args| builtin_file_open(env, args)))),
@@ -109,7 +108,7 @@ fn builtin_file_open(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Valu
     let owner = adesh_runtime::sys_io::FileOwnerGuard::open(&path, flags, mode)
         .ok_or_else(|| format!("fileOpen failed for {path}"))?;
     let fd = owner.fd();
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     m.insert("fd".into(), Value::Number(fd as f64));
     m.insert("__owner".into(), make_owner_token(owner));
     Ok(Value::Object(Arc::new(m)))

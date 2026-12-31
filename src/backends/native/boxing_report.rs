@@ -32,12 +32,19 @@ fn reason(function: &str) -> Option<&'static str> {
         "aot_make_array" | "aot_make_plain_array" | "aot_make_range" => "an array",
         "aot_make_function"
         | "aot_own_closure"
+        | "aot_arc_cell_new"
+        | "aot_own_arc_closure"
+        | "aot_own_wide_closure"
         | "adesh_rt_alloc_closure"
         | "aot_register_closure" => "a closure",
         "aot_struct_copy" => "a struct argument that its function changes",
         "aot_release_handle"
         | "aot_retain_handle"
         | "aot_release_replaced"
+        | "aot_release_upgraded"
+        | "aot_retain_upgraded"
+        | "aot_release_weak"
+        | "aot_retain_weak"
         | "aot_replace_global" => "counting the owners of a value",
         "aot_words_equal" | "aot_words_compare" | "aot_type_eq" | "aot_instanceof"
         | "aot_instanceof_at" => "comparing values",

@@ -8,7 +8,6 @@
 
 use crate::parsing::ast::{BuiltinEnv, Value};
 use crate::stdlib::registry::BuiltinRegistry;
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
 const DEFAULT_MAX_DEPTH: usize = 128;
@@ -139,7 +138,7 @@ pub fn json_to_value_ext(v: &serde_json::Value) -> Value {
         JV::String(s) => Value::Str(s.clone()),
         JV::Array(a) => Value::Array(a.iter().map(json_to_value_ext).collect()),
         JV::Object(m) => {
-            let mut hm = HashMap::default();
+            let mut hm = crate::utils::collections::ObjectMap::default();
             for (k, vv) in m.iter() {
                 hm.insert(k.clone(), json_to_value_ext(vv));
             }
@@ -448,7 +447,9 @@ pub fn builtin_json_pretty(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Resul
 }
 
 pub fn builtin_json_object(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {
-    Ok(Value::Object(Arc::new(HashMap::default())))
+    Ok(Value::Object(Arc::new(
+        crate::utils::collections::ObjectMap::default(),
+    )))
 }
 
 pub fn builtin_json_array(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Result<Value, String> {

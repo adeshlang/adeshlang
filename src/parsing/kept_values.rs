@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Debug, Clone, Default)]
 pub struct KeptValues {
     functions: HashMap<String, Vec<bool>>,
+    factories: HashSet<String>,
     /// By the name of the method, for all classes together. Constructors are
     /// among them.
     methods: HashMap<String, Vec<bool>>,
@@ -31,6 +32,11 @@ struct Body<'a> {
 }
 
 impl KeptValues {
+    pub fn returns_fresh(&self, expr: &HirExpr, shadowed: impl FnOnce(&str) -> bool) -> bool {
+        matches!(expr, HirExpr::Call(callee, ..) if matches!(&**callee, HirExpr::LoadVar(name)
+            if self.factories.contains(name) && !shadowed(name)))
+    }
+
     pub fn of(module: &HirModule) -> Self {
         let mut bodies = Vec::new();
         for function in &module.functions {
@@ -49,6 +55,22 @@ impl KeptValues {
             }
         }
         let mut kept = KeptValues::default();
+        let mut seen = HashSet::new();
+        for function in &module.functions {
+            // An overloaded name or arbitrary return expression may alias a
+            // caller's object. Transfer only a proven fresh instance.
+            if !seen.insert(&function.name) {
+                kept.factories.remove(&function.name);
+            } else if !function.is_async
+                && function.decorators.is_empty()
+                && matches!(
+                    function.body.as_slice(),
+                    [HirStmt::Return(Some(HirExpr::NewInstance(..)))]
+                )
+            {
+                kept.factories.insert(function.name.clone());
+            }
+        }
         for body in &bodies {
             // A call of a function that is known to keep nothing yet.
             kept.known(body.is_method)

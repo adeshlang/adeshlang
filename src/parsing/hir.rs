@@ -267,6 +267,9 @@ pub struct HirClass {
     pub fields: Vec<(String, Option<HirExpr>)>,
     /// Declared types of the instance fields that have one.
     pub field_types: Vec<(String, HirType)>,
+    /// The fields whose declared type is written as a narrow integer type, such
+    /// as `u8`. A number stored in one of them has to fit that type.
+    pub narrow_fields: Vec<(String, HirType)>,
 }
 
 /// HIR Statement

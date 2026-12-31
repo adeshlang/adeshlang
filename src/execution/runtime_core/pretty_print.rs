@@ -364,6 +364,9 @@ fn pretty_print_inner(
         }
 
         // Objects
+        Value::WeakInstance(_) => {
+            output.push_str("<weak>");
+        }
         Value::Object(obj) => {
             if obj.is_empty() {
                 let _ = write!(
@@ -488,6 +491,13 @@ fn pretty_print_inner(
             }
             pretty_print_inner(inner, options, output, depth, current_indent);
         }
+        Value::ArcBinding(_) => pretty_print_inner(
+            &value.read_binding(),
+            options,
+            output,
+            depth + 1,
+            current_indent,
+        ),
         Value::Share(strong_ref) => {
             let _ = write!(
                 output,
@@ -504,6 +514,9 @@ fn pretty_print_inner(
                 depth + 1,
                 current_indent,
             );
+        }
+        Value::Weak(weak_ref) if weak_ref.is_of_instance() => {
+            output.push_str("<weak>");
         }
         Value::Weak(weak_ref) => {
             let is_alive = weak_ref.is_alive();
@@ -740,7 +753,7 @@ fn print_set(
 }
 
 fn print_object(
-    obj: &std::sync::Arc<rustc_hash::FxHashMap<String, Value>>,
+    obj: &std::sync::Arc<crate::utils::collections::ObjectMap<Value>>,
     options: &PrettyPrintOptions,
     output: &mut String,
     depth: usize,
@@ -753,8 +766,7 @@ fn print_object(
     );
 
     let new_indent = current_indent + 1;
-    let mut keys: Vec<_> = obj.keys().collect();
-    keys.sort(); // Sort keys for consistent output
+    let keys: Vec<_> = obj.keys().collect();
 
     let max_key_len = if options.align_values {
         keys.iter().map(|k| k.len()).max().unwrap_or(0)
@@ -827,8 +839,7 @@ fn print_instance(
 
     // Get fields from the instance
     if let Ok(fields) = inst.fields.read() {
-        let mut keys: Vec<_> = fields.keys().collect();
-        keys.sort();
+        let keys: Vec<_> = fields.keys().collect();
 
         let max_key_len = if options.align_values {
             keys.iter().map(|k| k.len()).max().unwrap_or(0)

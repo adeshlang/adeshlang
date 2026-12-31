@@ -37,7 +37,7 @@ pub enum RuntimeValue {
     Array(Vec<RuntimeValue>),
     Set(Vec<RuntimeValue>),
     Tuple(Vec<RuntimeValue>),
-    Object(FastMap<String, RuntimeValue>),
+    Object(crate::utils::collections::ObjectMap<RuntimeValue>),
     /// Promise with an ID referencing the global promise table
     Promise(PromiseId),
     /// Function reference for callbacks/handlers
@@ -220,9 +220,7 @@ impl RuntimeValue {
                 // Fast path for integers using itoa
                 itoa::Buffer::new().format(*n).to_string()
             }
-            RuntimeValue::Float(n) => {
-                adesh_runtime::float_text(*n)
-            }
+            RuntimeValue::Float(n) => adesh_runtime::float_text(*n),
             RuntimeValue::Bool(b) => {
                 // Static strings - no allocation
                 if *b {
@@ -268,7 +266,7 @@ impl RuntimeValue {
                 }
             }
             RuntimeValue::Object(obj) => {
-                let fields = adesh_runtime::fields::in_print_order(obj);
+                let fields = adesh_runtime::fields::in_print_order(obj.iter());
                 let mut entries: Vec<String> = Vec::new();
                 for (k, v) in fields {
                     // For object formatting we intentionally don't quote strings: `b: x`

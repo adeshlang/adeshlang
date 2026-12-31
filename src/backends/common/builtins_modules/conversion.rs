@@ -521,6 +521,7 @@ pub(crate) fn runtime_type(args: &[RuntimeValue]) -> RuntimeValue {
         RuntimeValue::RawArray(elem_type, _) => {
             return RuntimeValue::String(format!("[{};raw]", elem_type));
         }
+        RuntimeValue::WeakInstance(_) => "weak",
         RuntimeValue::Object(obj) => {
             // If the object carries a type alias tag (set at `let x: Alias = {...}`),
             // report the named type instead of generic "object".
@@ -569,6 +570,7 @@ pub(crate) fn runtime_sizeof(args: &[RuntimeValue]) -> RuntimeValue {
 #[allow(dead_code)]
 pub(crate) fn sizeof_value(value: &RuntimeValue) -> usize {
     match value {
+        RuntimeValue::WeakInstance(_) => 8,
         RuntimeValue::Instance(instance) => instance.convert(sizeof_value),
         RuntimeValue::Int(n) => {
             if *n >= 0 {

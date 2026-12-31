@@ -298,8 +298,8 @@ fn remove_stack_checks(insts: &mut Vec<Inst>) {
     }
 }
 
-/// Replace the calls in `func` to itself, once. Of two calls in a row, the
-/// second then often ends at once, without a call. Returns how many.
+/// Inline self calls once, or twice for a small branching function. Reuse
+/// the original candidate so that the second round adds only one level.
 pub fn inline_recursion(func: &mut MachineFunction, frame_pointer: PhysicalRegister) -> usize {
     let itself = Candidate::with_recursion(func, MAX_RECURSIVE, frame_pointer);
     let Some(mut itself) = itself.filter(|itself| itself.calls_itself) else {
@@ -311,8 +311,23 @@ pub fn inline_recursion(func: &mut MachineFunction, frame_pointer: PhysicalRegis
         remove_stack_checks(&mut block.instructions);
     }
     let name = func.name.clone();
+    let expand_pair = itself.func.stack_size <= 128
+        && itself
+            .func
+            .blocks
+            .iter()
+            .filter(|b| !b.is_cold)
+            .flat_map(|b| &b.instructions)
+            .filter(|inst| called(inst) == Some(name.as_str()))
+            .count()
+            == 2;
     let candidates = std::iter::once((name, itself)).collect();
-    inline(func, &candidates, frame_pointer, true)
+    let first = inline(func, &candidates, frame_pointer, true);
+    if expand_pair && first == 2 {
+        first + inline(func, &candidates, frame_pointer, true)
+    } else {
+        first
+    }
 }
 
 /// Replace the calls in `caller` to `candidates`. Returns how many.
@@ -965,6 +980,23 @@ mod tests {
         crate::opt::MachineIRVerifier::verify(&func).unwrap();
         let insts = func.blocks.iter().flat_map(|block| &block.instructions);
         assert_eq!(insts.filter(|i| i.compares_stack_limit()).count(), 1);
+    }
+
+    #[test]
+    fn small_branching_recursion_has_bounded_expansion() {
+        let mut func = choose();
+        func.blocks[2]
+            .instructions
+            .splice(0..0, [call("choose"), call("choose")]);
+        assert_eq!(inline_recursion(&mut func, FRAME), 6);
+        crate::opt::MachineIRVerifier::verify(&func).unwrap();
+        let calls = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter(|inst| called(inst) == Some("choose"))
+            .count();
+        assert_eq!(calls, 8);
     }
 
     #[test]

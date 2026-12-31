@@ -66,13 +66,14 @@ fn fmt_with_depth_inner(v: &Value, max_depth: usize, depth: usize) -> String {
                 format!("[{}]", items.join(", "))
             }
         }
+        Value::WeakInstance(_) => "<weak>".to_string(),
         Value::Object(m) => {
             if m.is_empty() {
                 "{}".to_string()
             } else if depth + 1 >= max_depth {
                 "{<...>}".to_string()
             } else {
-                let fields = adesh_runtime::fields::in_print_order(m);
+                let fields = adesh_runtime::fields::in_print_order(m.iter());
                 let mut parts = Vec::new();
                 for (k, vv) in fields {
                     let vstr = fmt_with_depth_inner(vv, max_depth, depth + 1);
@@ -338,6 +339,7 @@ pub fn ast_value_to_format_value(v: &Value) -> adesh_format::FormatValue {
         Value::Tuple(items) => {
             FormatValue::Tuple(items.iter().map(ast_value_to_format_value).collect())
         }
+        Value::WeakInstance(_) => FormatValue::Other("<weak>".to_string()),
         Value::Object(m) => FormatValue::Object(
             m.iter()
                 .map(|(k, val)| (k.clone(), ast_value_to_format_value(val)))

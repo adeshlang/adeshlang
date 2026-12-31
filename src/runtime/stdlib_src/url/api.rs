@@ -2,7 +2,6 @@
 
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::runtime::stdlib_src::registry::BuiltinRegistry;
-use crate::utils::collections::FastMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -163,7 +162,7 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
 }
 
 pub fn url_to_value(url: &URL) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     let u = url.clone();
     map.insert("scheme".to_string(), Value::Str(url.scheme().to_string()));
@@ -579,7 +578,7 @@ pub fn builtin_url_builder(_env: &mut dyn BuiltinEnv, _args: Vec<Value>) -> Resu
 }
 
 fn builder_to_value(builder: URLBuilder) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     let b = builder.clone();
 
     let b_clone = b.clone();
@@ -709,7 +708,7 @@ pub fn builtin_url_pattern(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Resul
     let pat = URLPattern::parse(pattern_str)?;
     let pat_clone = pat.clone();
 
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "patternString".to_string(),
         Value::Str(pat.pattern_string().to_string()),
@@ -721,8 +720,8 @@ pub fn builtin_url_pattern(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Resul
             let target_val = args.get(0).ok_or("pattern.match requires (targetUrl)")?;
             if let Some(target_url) = value_to_url(target_val) {
                 if let Some(m) = pat_clone.match_url(&target_url) {
-                    let mut match_map = FastMap::default();
-                    let mut params_map = FastMap::default();
+                    let mut match_map = crate::utils::collections::ObjectMap::default();
+                    let mut params_map = crate::utils::collections::ObjectMap::default();
                     for (k, v) in m.params() {
                         params_map.insert(k.clone(), Value::Str(v.clone()));
                     }
@@ -748,7 +747,7 @@ pub fn builtin_url_template(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Resu
     let tmpl = URLTemplate::parse(tmpl_str);
     let tmpl_clone = tmpl.clone();
 
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "templateString".to_string(),
         Value::Str(tmpl.template_string().to_string()),
@@ -789,7 +788,7 @@ pub fn builtin_url_security_policy(
 }
 
 fn policy_to_value(policy: URLSecurityPolicy) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     let p = policy.clone();
 
     let p_clone = p.clone();
@@ -866,7 +865,7 @@ pub fn builtin_url_parse_data(
         .and_then(get_str)
         .ok_or("URL.parseData requires (dataUrlString)")?;
     let data_url = DataURL::parse(input)?;
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "mediaType".to_string(),
         Value::Str(data_url.media_type.clone()),
@@ -895,7 +894,7 @@ pub fn builtin_url_parse_view(
         _ => return Err("URL.parseView requires (urlString)".to_string()),
     };
     let view = URLView::parse(&input)?;
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     map.insert("scheme".to_string(), Value::Str(view.scheme().to_string()));
     map.insert(
@@ -1098,7 +1097,7 @@ pub fn build_url_module_object() -> Value {
 
 #[allow(dead_code)]
 fn build_url_module_object_legacy() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     map.insert(
         "parse".to_string(),

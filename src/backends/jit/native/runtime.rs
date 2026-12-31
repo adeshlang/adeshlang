@@ -38,6 +38,7 @@ pub fn execute_native_jit_ref_with_timing(
     type MainFn = extern "C" fn() -> ();
     let main_fn: MainFn = unsafe { std::mem::transmute(main_ptr) };
 
+    let _captures = super::runtime_bridge::CaptureScope::enter();
     // Measure pure CPU execution time
     let start = std::time::Instant::now();
     main_fn();

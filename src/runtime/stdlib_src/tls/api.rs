@@ -1,6 +1,5 @@
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::runtime::stdlib_src::registry::BuiltinRegistry;
-use crate::utils::collections::FastMap;
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -198,7 +197,7 @@ pub fn build_tls_module_object() -> Value {
 
 #[allow(dead_code)]
 fn build_tls_module_object_legacy() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "connect".to_string(),
         Value::Function(NativeFn(Arc::new(builtin_connect))),
@@ -268,7 +267,7 @@ fn build_tls_module_object_legacy() -> Value {
     map.insert(
         "SecurityPolicy".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut sec_map = FastMap::default();
+            let mut sec_map = crate::utils::collections::ObjectMap::default();
             sec_map.insert("verifyCertificates".to_string(), Value::Bool(true));
             sec_map.insert("verifyHostname".to_string(), Value::Bool(true));
             sec_map.insert("minVersion".to_string(), Value::Str("TLS1.2".to_string()));
@@ -278,7 +277,7 @@ fn build_tls_module_object_legacy() -> Value {
             sec_map.insert(
                 "strict".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| {
-                    let mut s = FastMap::default();
+                    let mut s = crate::utils::collections::ObjectMap::default();
                     s.insert("verifyCertificates".to_string(), Value::Bool(true));
                     s.insert("verifyHostname".to_string(), Value::Bool(true));
                     s.insert("minVersion".to_string(), Value::Str("TLS1.3".to_string()));
@@ -296,14 +295,14 @@ fn build_tls_module_object_legacy() -> Value {
     map.insert(
         "TrustStore".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut ts_map = FastMap::default();
+            let mut ts_map = crate::utils::collections::ObjectMap::default();
             ts_map.insert("systemTrust".to_string(), Value::Bool(true));
             ts_map.insert("customCaPems".to_string(), Value::Array(Vec::new()));
 
             ts_map.insert(
                 "systemAndWebpki".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| {
-                    let mut t = FastMap::default();
+                    let mut t = crate::utils::collections::ObjectMap::default();
                     t.insert("systemTrust".to_string(), Value::Bool(true));
                     t.insert("customCaPems".to_string(), Value::Array(Vec::new()));
                     Ok(Value::Object(Arc::new(t)))
@@ -646,7 +645,7 @@ fn builtin_create_server(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<
         _ => return Err("keyPem must be string".into()),
     };
 
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "accept".to_string(),
         Value::Function(NativeFn(Arc::new(move |_, _| {
@@ -779,7 +778,7 @@ fn builtin_close(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, S
 }
 
 fn build_connection_object(id: u64) -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("handle".to_string(), Value::U64(id));
     map.insert("id".to_string(), Value::U64(id));
     map.insert(
@@ -869,7 +868,7 @@ mod resource_type_tests {
 
     #[test]
     fn tls_rejects_non_tcp_objects_even_when_they_have_numeric_ids() {
-        let mut map = FastMap::default();
+        let mut map = crate::utils::collections::ObjectMap::default();
         map.insert("id".to_string(), Value::U64(1));
         map.insert("type".to_string(), Value::Str("UdpSocket".to_string()));
         assert!(extract_tcp_stream(&Value::Object(Arc::new(map))).is_err());
@@ -877,7 +876,7 @@ mod resource_type_tests {
 
     #[test]
     fn tls_rejects_objects_without_a_resource_type() {
-        let mut map = FastMap::default();
+        let mut map = crate::utils::collections::ObjectMap::default();
         map.insert("id".to_string(), Value::U64(1));
         assert!(extract_tcp_stream(&Value::Object(Arc::new(map))).is_err());
     }

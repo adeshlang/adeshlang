@@ -157,6 +157,7 @@ jobs:
         run: |
           cargo build -p adesh-runtime
           cargo build --bin adesh
+          cargo test --test compact_output
 
       - name: Core & runtime/object/codegen/linker crate suites
         run: |
@@ -197,6 +198,72 @@ jobs:
             target/**/*.log
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Display sccache stats
+        if: always()
+        run: sccache --show-stats
+
+  # Part 2 of docs/NATIVE_QUALITY_GUIDE.md. These suites take long enough that
+  # they belong here rather than on a development machine. `cargo test
+  # --workspace` above also builds them; this job is the one that names them
+  # and runs the instruction-count gate.
+  native-quality:
+    name: Native correctness and performance gate
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Rust (${{ env.RUST_TOOLCHAIN }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@1d7521cd68a3b4e73bfaf7b2838ef7db23c8bde4 # v0.0.8
+
+      - name: Enable sccache for cargo
+        shell: bash
+        run: |
+          echo "RUSTC_WRAPPER=$(command -v sccache)" >> "$GITHUB_ENV"
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@aa7c1c80a07a27a84c0aa76d0cef0aad3830e330 # v2.7.8
+        with:
+          prefix-key: ${{ env.RUST_CACHE_PREFIX }}
+          shared-key: ubuntu-pr-gate
+          cache-all-crates: "true"
+          cache-targets: "true"
+          save-if: "false"
+
+      - name: Install valgrind
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind
+
+      - name: Build the host runtime and the compiler
+        run: |
+          cargo build -p adesh-runtime
+          cargo build --bin adesh
+
+      - name: Native correctness, ownership, untyped values, parity and integers
+        run: |
+          cargo test --no-fail-fast \
+            --test native_correctness_test \
+            --test native_ownership_test \
+            --test native_untyped_values_test \
+            --test backend_parity_test \
+            --test native_integer_semantics_test \
+            -- --test-threads=1
+
+      - name: Instruction-count gate
+        run: python3 examples/perf/native_core/run.py --adesh target/debug/adesh --gate
 
       - name: Display sccache stats
         if: always()
@@ -291,6 +358,21 @@ jobs:
 
       - name: Build the host runtime
         run: cargo build -p adesh-runtime
+
+      - name: Concurrent shared field updates
+        run: cargo test --lib concurrent_field_writes_preserve_both_updates
+
+      - name: Mutable ARC captures across interpreter, both JITs and native AOT
+        run: >-
+          cargo test --test native_correctness_test --
+          mutable_arc_ mutable_capture_ mutable_weak_capture_
+          escaping_arc_rebinding_ sibling_closures_share_ arc_capture_count_
+          a_container_destroys_ a_thrown_instance_
+          --test-threads=1
+
+      - name: Cancellation cleanup on Apple Silicon
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo test --test phase29_class_async_safety -- cancelled_scope_destroys_ --test-threads=1
 
       - name: Phase 29 ownership debug execution and stress (macOS x86-64)
         if: matrix.target == 'x86_64-apple-darwin'
@@ -401,6 +483,17 @@ jobs:
       - name: Build the host runtime
         run: cargo build -p adesh-runtime
 
+      - name: Concurrent shared field updates
+        run: cargo test --lib concurrent_field_writes_preserve_both_updates
+
+      - name: Mutable ARC captures across interpreter, both JITs and native AOT
+        run: >-
+          cargo test --test native_correctness_test --
+          mutable_arc_ mutable_capture_ mutable_weak_capture_
+          escaping_arc_rebinding_ sibling_closures_share_ arc_capture_count_
+          a_container_destroys_ a_thrown_instance_
+          --test-threads=1
+
       - name: Phase 29 ownership debug execution and stress (Windows)
         run: cargo test --test phase29_ownership_execution --test phase29_ownership_stress --test phase29_class_async_safety -- --nocapture --test-threads=1
 
@@ -420,6 +513,9 @@ jobs:
         env:
           ADESH_REQUIRE_FOREIGN_EXEC: "1"
         run: cargo test --test native_phase18_source_tls_test -- --nocapture --test-threads=1 phase18_thread_local_exits_42_on_windows_x86_64
+
+      - name: Run compact output at every optimization level
+        run: cargo test --test compact_output
 
       - name: Phase 19 Windows x64 SEH execution & structural verification
         if: ${{ !cancelled() }}

@@ -203,6 +203,21 @@ pub(crate) fn search(s: &str, method: &str, pattern: &str) -> Option<RuntimeValu
     })
 }
 
+/// `s.split(pattern)`.
+pub(crate) fn split(s: &str, pattern: &str) -> RuntimeValue {
+    let mut chars = pattern.chars();
+    let parts: Vec<RuntimeValue> = match (chars.next(), chars.next()) {
+        // Looking for one character is cheaper than looking for a text.
+        (Some(c), None) => {
+            let mut parts = Vec::with_capacity(4);
+            parts.extend(s.split(c).map(text));
+            parts
+        }
+        _ => s.split(pattern).map(text).collect(),
+    };
+    RuntimeValue::Array(parts.into())
+}
+
 /// Where character number `at` starts, or the end.
 fn start_of_char(s: &str, at: usize) -> usize {
     match s.as_bytes().get(..at) {
@@ -267,7 +282,7 @@ pub(crate) fn string_method(s: &str, method: &str, args: &[RuntimeValue]) -> Out
             "toString" => text(s),
             "chars" => RuntimeValue::Array(s.chars().map(RuntimeValue::Char).collect()),
             "lines" => RuntimeValue::Array(s.lines().map(text).collect()),
-            "split" => RuntimeValue::Array(s.split(&*argument(0)?).map(text).collect()),
+            "split" => split(s, &argument(0)?),
             "replace" => RuntimeValue::String(s.replacen(&*argument(0)?, &argument(1)?, 1)),
             "includes" | "contains" | "startsWith" | "endsWith" | "indexOf" | "lastIndexOf" => {
                 return Ok(search(s, method, &argument(0)?));
@@ -301,6 +316,17 @@ pub(crate) fn string_method(s: &str, method: &str, args: &[RuntimeValue]) -> Out
 mod tests {
     use super::*;
     use RuntimeValue as V;
+
+    #[test]
+    fn split_gives_the_parts_of_str_split() {
+        for s in ["", "a", "a b  c ", "é,ü,,日", "a--b--"] {
+            for pattern in ["", " ", ",", "é", "--", "x"] {
+                let want: Vec<V> = s.split(pattern).map(text).collect();
+                let got = of(s, "split", &[text(pattern)]);
+                assert_eq!(format!("{got:?}"), format!("{:?}", V::Array(want.into())));
+            }
+        }
+    }
 
     fn of(s: &str, method: &str, args: &[V]) -> V {
         string_method(s, method, args).unwrap().unwrap()

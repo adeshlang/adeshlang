@@ -594,10 +594,12 @@ fn execute(target: &Target, program: &[MachineFunction]) -> Option<Vec<Option<i6
     );
     image.extend(&code);
     let memory = buffer - BASE - 0x1000 + 8 * functions.len() as u64;
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "adesh_exec_{}_{}",
+        "adesh_exec_{}_{}_{}",
         std::process::id(),
-        target.elf_machine
+        target.elf_machine,
+        RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::write(&path, elf(target, BASE, &image, memory)).expect("write program");
     use std::os::unix::fs::PermissionsExt;
@@ -799,4 +801,601 @@ fn riscv64_code_computes_what_the_machine_ir_says() {
         },
         1..3000,
     );
+}
+
+/// Builds a function that computes one float result and returns its bits.
+struct FloatCase {
+    f: MachineFunction,
+    size: u8,
+    /// Floats that stay alive, so that some of the operands are spilled.
+    ballast: Vec<Op>,
+}
+
+impl FloatCase {
+    fn new(name: String, size: u8, pressure: bool) -> Self {
+        let mut f = MachineFunction::new(name);
+        f.is_exported = true;
+        f.stack_size = 16;
+        let mut case = FloatCase {
+            f,
+            size,
+            ballast: Vec::new(),
+        };
+        if pressure {
+            for i in 0..40 {
+                let r = case.float(i as f64 + 0.5);
+                case.ballast.push(r);
+            }
+        }
+        case
+    }
+
+    fn push(&mut self, inst: I) {
+        self.f.blocks.last_mut().unwrap().instructions.push(inst);
+    }
+
+    fn fp(&mut self) -> Op {
+        let r = self.f.alloc_fp_vreg();
+        self.f.set_vreg_width(r, self.size);
+        v(r.0)
+    }
+
+    fn int(&mut self) -> Op {
+        v(self.f.alloc_vreg().0)
+    }
+
+    fn float(&mut self, x: f64) -> Op {
+        let r = self.fp();
+        let src = if self.size == 4 {
+            Op::Immediate(i64::from((x as f32).to_bits()))
+        } else {
+            Op::FloatImmediate(x)
+        };
+        self.push(I::Move {
+            dst: r.clone(),
+            src,
+        });
+        r
+    }
+
+    fn integer(&mut self, n: i64) -> Op {
+        let r = self.int();
+        self.push(I::Move {
+            dst: r.clone(),
+            src: Op::Immediate(n),
+        });
+        r
+    }
+
+    fn finish(mut self, target: &Target, result: Op, float_size: Option<u8>) -> MachineFunction {
+        let out = self.int();
+        self.push(I::Move {
+            dst: out.clone(),
+            src: result,
+        });
+        if float_size == Some(4) {
+            self.push(I::Shl {
+                dst: out.clone(),
+                src: Op::Immediate(32),
+            });
+            self.push(I::Shr {
+                dst: out.clone(),
+                src: Op::Immediate(32),
+            });
+        }
+        for r in std::mem::take(&mut self.ballast) {
+            self.push(I::Store {
+                dst: Op::StackSlot(-16),
+                src: r,
+                size: self.size,
+            });
+        }
+        self.push(I::Move {
+            dst: Op::phys(target.result_register),
+            src: out,
+        });
+        self.push(I::Return);
+        self.f.rebuild_cfg();
+        self.f
+    }
+}
+
+fn float_bits(x: f64, size: u8) -> i64 {
+    if size == 4 {
+        i64::from((x as f32).to_bits())
+    } else {
+        x.to_bits() as i64
+    }
+}
+
+/// What `cc` means after a float comparison: the flags of x86's `ucomisd`.
+fn float_condition(cc: Cc, a: f64, b: f64) -> bool {
+    let unordered = a.is_nan() || b.is_nan();
+    let zero = unordered || a == b;
+    let carry = unordered || a < b;
+    match cc {
+        Cc::Equal | Cc::Zero | Cc::LessOrEqual => zero,
+        Cc::NotEqual | Cc::NotZero | Cc::GreaterThan => !zero,
+        Cc::Below => carry,
+        Cc::AboveOrEqual => !carry,
+        Cc::BelowOrEqual => carry || zero,
+        Cc::Above => !carry && !zero,
+        Cc::LessThan | Cc::Overflow => false,
+        Cc::GreaterOrEqual | Cc::NoOverflow => true,
+        Cc::Parity => unordered,
+        Cc::NotParity => !unordered,
+    }
+}
+
+fn float_program(target: &Target) -> Vec<(MachineFunction, i64)> {
+    let mut program = Vec::new();
+    for size in [8u8, 4] {
+        for pressure in [false, true] {
+            let is_f64 = size == 8;
+            let mut n = 0;
+            let mut case = |what: &str| {
+                n += 1;
+                FloatCase::new(format!("{what}_{size}_{pressure}_{n}"), size, pressure)
+            };
+            let round = |x: f64| if is_f64 { x } else { f64::from(x as f32) };
+
+            // Moves of the bits.
+            let mut c = case("literal");
+            let a = c.float(-3.25);
+            program.push((c.finish(target, a, Some(size)), float_bits(-3.25, size)));
+
+            let mut c = case("from_integer_bits");
+            let bits = c.integer(float_bits(6.5, size));
+            let a = c.fp();
+            c.push(I::Move {
+                dst: a.clone(),
+                src: bits,
+            });
+            let b = c.fp();
+            c.push(I::Move {
+                dst: b.clone(),
+                src: a,
+            });
+            program.push((c.finish(target, b, Some(size)), float_bits(6.5, size)));
+
+            let mut c = case("through_memory");
+            let a = c.float(1.75);
+            c.push(I::Store {
+                dst: Op::StackSlot(-8),
+                src: a,
+                size,
+            });
+            let b = c.fp();
+            c.push(I::Load {
+                dst: b.clone(),
+                src: Op::StackSlot(-8),
+                size,
+            });
+            program.push((c.finish(target, b, Some(size)), float_bits(1.75, size)));
+
+            if is_f64 {
+                let mut c = case("literal_into_integer");
+                let r = c.int();
+                c.push(I::Move {
+                    dst: r.clone(),
+                    src: Op::FloatImmediate(2.5),
+                });
+                program.push((c.finish(target, r, None), float_bits(2.5, 8)));
+            }
+
+            // Arithmetic.
+            type Make = fn(Op, Op, u8) -> I;
+            let ops: [(&str, Make, f64); 4] = [
+                ("add", |dst, src, size| I::FAdd { dst, src, size }, 8.5),
+                ("sub", |dst, src, size| I::FSub { dst, src, size }, 5.0),
+                ("mul", |dst, src, size| I::FMul { dst, src, size }, 11.8125),
+                (
+                    "div",
+                    |dst, src, size| I::FDiv { dst, src, size },
+                    6.75 / 1.75,
+                ),
+            ];
+            for (name, make, want) in ops {
+                let mut c = case(name);
+                let a = c.float(6.75);
+                let b = c.float(1.75);
+                c.push(make(a.clone(), b, size));
+                program.push((c.finish(target, a, Some(size)), float_bits(want, size)));
+            }
+            let mut c = case("neg");
+            let a = c.float(0.0);
+            c.push(I::FNeg {
+                dst: a.clone(),
+                size,
+            });
+            program.push((c.finish(target, a, Some(size)), float_bits(-0.0, size)));
+
+            // Conversions.
+            for (n, is_signed) in [
+                (-7, true),
+                (1 << 40, true),
+                (i64::MIN, false),
+                (-1, false),
+                (12, false),
+            ] {
+                let mut c = case("int_to_float");
+                let src = c.integer(n);
+                let dst = c.fp();
+                c.push(I::FCvtIntToFloat {
+                    dst: dst.clone(),
+                    src,
+                    is_f64,
+                    is_signed,
+                });
+                let want = match (is_f64, is_signed) {
+                    (true, true) => n as f64,
+                    (true, false) => n as u64 as f64,
+                    (false, true) => f64::from(n as f32),
+                    (false, false) => f64::from(n as u64 as f32),
+                };
+                program.push((c.finish(target, dst, Some(size)), float_bits(want, size)));
+            }
+            for (x, is_signed, want) in [
+                (2.75, true, 2),
+                (-2.75, true, -2),
+                (1e12, true, round(1e12) as i64),
+                (9.5, false, 9),
+                (1.2e19, false, round(1.2e19) as u64 as i64),
+            ] {
+                // x86-64 converts a single-precision float as a signed number.
+                if !is_f64 && !is_signed && x > 1e18 {
+                    continue;
+                }
+                let mut c = case("float_to_int");
+                let src = c.float(x);
+                let dst = c.int();
+                c.push(I::FCvtFloatToInt {
+                    dst: dst.clone(),
+                    src,
+                    is_f64,
+                    is_signed,
+                });
+                program.push((c.finish(target, dst, None), want));
+            }
+            let mut c = case("float_to_float");
+            let src = c.float(0.1);
+            let other = if is_f64 { 4 } else { 8 };
+            let dst = c.f.alloc_fp_vreg();
+            c.f.set_vreg_width(dst, other);
+            let dst = v(dst.0);
+            c.push(I::FCvtFloatToFloat {
+                dst: dst.clone(),
+                src,
+                to_f64: !is_f64,
+            });
+            let want = float_bits(f64::from(0.1f32), other);
+            program.push((c.finish(target, dst, Some(other)), want));
+
+            // Comparisons.
+            let pairs = [
+                (1.0, 2.0),
+                (2.0, 1.0),
+                (2.0, 2.0),
+                (0.0, -0.0),
+                (f64::NAN, 1.0),
+                (1.0, f64::NAN),
+            ];
+            for (x, y) in pairs {
+                let mut c = case("setcc");
+                let a = c.float(x);
+                let b = c.float(y);
+                let ccs: Vec<Cc> = CCS
+                    .iter()
+                    .copied()
+                    .chain([Cc::Parity, Cc::NotParity])
+                    .collect();
+                let results: Vec<Op> = ccs.iter().map(|_| c.int()).collect();
+                c.push(I::FCmp {
+                    lhs: a,
+                    rhs: b.clone(),
+                    size,
+                });
+                for (cc, r) in ccs.iter().zip(&results) {
+                    c.push(I::SetCc {
+                        dst: r.clone(),
+                        cc: *cc,
+                    });
+                }
+                // Overwriting an operand before the last reader.
+                c.push(I::Move {
+                    dst: b,
+                    src: Op::Immediate(float_bits(100.0, size)),
+                });
+                let late = c.int();
+                c.push(I::SetCc {
+                    dst: late.clone(),
+                    cc: Cc::BelowOrEqual,
+                });
+                let total = c.integer(0);
+                let mut want = 0;
+                for (i, (cc, r)) in ccs.iter().zip(results).enumerate() {
+                    c.push(I::Shl {
+                        dst: r.clone(),
+                        src: Op::Immediate(i as i64),
+                    });
+                    c.push(I::Or {
+                        dst: total.clone(),
+                        src: r,
+                    });
+                    want |= i64::from(float_condition(*cc, x, y)) << i;
+                }
+                c.push(I::Shl {
+                    dst: late.clone(),
+                    src: Op::Immediate(20),
+                });
+                c.push(I::Or {
+                    dst: total.clone(),
+                    src: late,
+                });
+                want |= i64::from(float_condition(Cc::BelowOrEqual, x, y)) << 20;
+                program.push((c.finish(target, total, None), want));
+
+                for cc in ccs {
+                    let mut c = case("branchcc");
+                    let a = c.float(x);
+                    let b = c.float(y);
+                    let r = c.integer(0);
+                    let taken = format!("{}_taken", c.f.name);
+                    c.push(I::FCmp {
+                        lhs: a,
+                        rhs: b,
+                        size,
+                    });
+                    c.push(I::BranchCc {
+                        cc,
+                        target: taken.clone(),
+                    });
+                    let done = format!("{}_done", c.f.name);
+                    c.push(I::Branch {
+                        target: done.clone(),
+                    });
+                    c.f.create_block(taken);
+                    c.push(I::Move {
+                        dst: r.clone(),
+                        src: Op::Immediate(1),
+                    });
+                    c.push(I::Branch {
+                        target: done.clone(),
+                    });
+                    c.f.create_block(done);
+                    let want = i64::from(float_condition(cc, x, y));
+                    program.push((c.finish(target, r, None), want));
+                }
+            }
+        }
+    }
+    program
+}
+
+fn check_floats(target: &Target) {
+    let (program, want): (Vec<_>, Vec<_>) = float_program(target).into_iter().unzip();
+    let Some(results) = execute(target, &program) else {
+        eprintln!(
+            "{}: encoded only, there is nothing to run it with",
+            target.triple
+        );
+        return;
+    };
+    let wrong: Vec<String> = program
+        .iter()
+        .zip(results)
+        .zip(want)
+        .filter(|((_, got), want)| *got != Some(*want))
+        .map(|((f, got), want)| format!("{}: {got:x?} instead of {want:x}", f.name))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{}: {} of {} float functions are wrong:\n{}",
+        target.triple,
+        wrong.len(),
+        program.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn x86_64_floats_compute_what_the_machine_ir_says() {
+    check_floats(&Target {
+        triple: "x86_64-unknown-linux-gnu",
+        bits: 64,
+        elf_machine: 62,
+        result_register: 0,
+        frame_pointer: Some(5),
+        indexed: true,
+        emulator: None,
+        backend: |t| Box::new(X86_64Backend::new(t)),
+        driver: x86_64_driver,
+    });
+}
+
+#[test]
+fn aarch64_floats_compute_what_the_machine_ir_says() {
+    check_floats(&aarch64_target());
+}
+
+fn aarch64_target() -> Target {
+    Target {
+        triple: "aarch64-unknown-linux-gnu",
+        bits: 64,
+        elf_machine: 183,
+        result_register: 0,
+        frame_pointer: None,
+        indexed: false,
+        emulator: Some("qemu-aarch64"),
+        backend: |t| Box::new(AArch64Backend::new(t)),
+        driver: aarch64_driver,
+    }
+}
+
+#[test]
+fn riscv64_floats_compute_what_the_machine_ir_says() {
+    check_floats(&riscv64_target());
+}
+
+fn riscv64_target() -> Target {
+    Target {
+        triple: "riscv64gc-unknown-linux-gnu",
+        bits: 64,
+        elf_machine: 243,
+        result_register: 10,
+        frame_pointer: Some(8),
+        indexed: false,
+        emulator: Some("qemu-riscv64"),
+        backend: |t| Box::new(RiscVBackend::new(t)),
+        driver: riscv64_driver,
+    }
+}
+
+#[test]
+fn aarch64_remainders_and_bit_constants_execute() {
+    let target = aarch64_target();
+    let mut program = Vec::new();
+    let mut expected = Vec::new();
+    for (a, b) in [
+        (-17i64, 5i64),
+        (17, -5),
+        (i64::MIN, -1),
+        (-1, 0x1234_5678_9abc_def0),
+        (42, 1),
+    ] {
+        for op in 0..5 {
+            let mut c = FloatCase::new(format!("integer_{}", program.len()), 8, false);
+            let dst = c.integer(a);
+            let src = if op < 2 {
+                c.integer(b)
+            } else {
+                Op::Immediate(b)
+            };
+            let result = dst.clone();
+            let (instruction, answer) = match op {
+                0 => (I::Mod { dst, src }, a.wrapping_rem(b)),
+                1 => (I::UMod { dst, src }, ((a as u64) % (b as u64)) as i64),
+                2 => (I::And { dst, src }, a & b),
+                3 => (I::Or { dst, src }, a | b),
+                _ => (I::Xor { dst, src }, a ^ b),
+            };
+            c.push(instruction);
+            program.push(c.finish(&target, result, None));
+            expected.push(Some(answer));
+        }
+    }
+    if let Some(results) = execute(&target, &program) {
+        assert_eq!(results, expected);
+    }
+}
+
+#[test]
+fn riscv64_distant_condition_executes_both_paths() {
+    let target = riscv64_target();
+    let mut program = Vec::new();
+    for n in [0, 1] {
+        let mut f = MachineFunction::new(format!("far_{n}"));
+        f.is_exported = true;
+        let b = f.entry_block_mut();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(n),
+        });
+        b.push(I::Compare {
+            lhs: Op::phys(10),
+            rhs: Op::Immediate(0),
+        });
+        b.push(I::BranchCc {
+            cc: Cc::Equal,
+            target: "far".into(),
+        });
+        f.create_block("near");
+        let b = f.blocks.last_mut().unwrap();
+        for _ in 0..1100 {
+            b.push(I::Nop);
+        }
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(17),
+        });
+        b.push(I::Return);
+        f.create_block("far");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(42),
+        });
+        b.push(I::Return);
+        f.rebuild_cfg();
+        program.push(f);
+    }
+    if let Some(results) = execute(&target, &program) {
+        assert_eq!(results, vec![Some(42), Some(17)]);
+    }
+}
+
+#[test]
+fn riscv64_flags_cross_edges_and_survive_overwritten_operands() {
+    let mut programs = Vec::new();
+    for n in [0, 1] {
+        let mut f = MachineFunction::new(format!("flags_{n}"));
+        f.is_exported = true;
+        let b = f.entry_block_mut();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(n),
+        });
+        b.push(I::Compare {
+            lhs: Op::phys(10),
+            rhs: Op::Immediate(0),
+        });
+        b.push(I::BranchCc {
+            cc: Cc::Equal,
+            target: "left".into(),
+        });
+        f.create_block("right");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::Compare {
+            lhs: Op::phys(10),
+            rhs: Op::Immediate(2),
+        });
+        b.push(I::Branch {
+            target: "join".into(),
+        });
+        f.create_block("left");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(9),
+        });
+        f.create_block("join");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::SetCc {
+            dst: Op::phys(10),
+            cc: Cc::Equal,
+        });
+        f.create_block("repeat");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::SetCc {
+            dst: Op::phys(10),
+            cc: Cc::Equal,
+        });
+        b.push(I::BranchCc {
+            cc: Cc::LessThan,
+            target: "less".into(),
+        });
+        b.push(I::Return);
+        f.create_block("less");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(42),
+        });
+        b.push(I::Return);
+        f.rebuild_cfg();
+        programs.push(f);
+    }
+    if let Some(results) = execute(&riscv64_target(), &programs) {
+        assert_eq!(results, vec![Some(1), Some(42)]);
+    }
 }

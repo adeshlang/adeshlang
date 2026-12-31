@@ -3,10 +3,10 @@
 //! This module handles memory safety, drop insertion, defer execution,
 //! and reference counting logic during HIR to LIR lowering.
 
-use super::super::{LirFunction, LirInst, LirModule};
+use super::super::{LirFunction, LirInst, LirModule, LirType};
 use super::core::{DropLoweringKind, LowerCtx, is_block_terminated};
 use super::statements::lower_stmt;
-use super::types::hir_type_to_lir_type;
+use super::types::{hir_type_to_lir_type, pointer_elem_size};
 use crate::parsing::drop_insertion::DropPlan;
 use crate::parsing::hir::HirType;
 
@@ -32,6 +32,10 @@ pub(super) fn drop_kind_from_hir_type(hir_type: &HirType) -> DropLoweringKind {
 pub(super) fn record_var_kind(ctx: &mut LowerCtx, name: &str, hir_type: &HirType) {
     let lir_type = hir_type_to_lir_type(hir_type);
     ctx.var_types.insert(name.to_string(), lir_type);
+    if let Some(elem) = pointer_elem_size(hir_type) {
+        ctx.var_types.insert(name.to_string(), LirType::Ptr);
+        ctx.var_ptr_elem_sizes.insert(name.to_string(), elem);
+    }
     let kind = drop_kind_from_hir_type(hir_type);
     let is_kept = matches!(kind, DropLoweringKind::Owned) && ctx.kept_locals.contains(name);
     if !matches!(kind, DropLoweringKind::Unknown) && !is_kept {
@@ -249,6 +253,14 @@ fn emit_drop_for_var_path(func: &mut LirFunction, ctx: &mut LowerCtx, var_path: 
         base_val
     };
 
+    if ctx.boxed_vars.contains(lookup_name) && ctx.arc_kind(lookup_name).is_some() {
+        let tmp = func.alloc_value();
+        func.push_to_block(
+            ctx.current_block,
+            LirInst::CallBuiltin(tmp, "jit_arc_cell_drop".into(), vec![base_val]),
+        );
+        return;
+    }
     let kind = ctx
         .drop_kinds
         .get(lookup_name)
@@ -289,6 +301,13 @@ fn emit_drop_for_var_path(func: &mut LirFunction, ctx: &mut LowerCtx, var_path: 
                 LirInst::CallBuiltin(tmp, "aot_release_instance".to_string(), vec![val]),
             );
         }
+        DropLoweringKind::Mixed(release) => {
+            let tmp = func.alloc_value();
+            func.push_to_block(
+                ctx.current_block,
+                LirInst::CallBuiltin(tmp, release.to_string(), vec![val]),
+            );
+        }
         DropLoweringKind::Unknown => {}
     }
 }
@@ -310,6 +329,10 @@ pub(super) fn emit_live_drops_until_depth(
         let names = ctx.drop_scopes[scope_idx].clone();
         for name in names.into_iter().rev() {
             if func.get_var(&name).is_some() {
+                if ctx.boxed_vars.contains(&name) && ctx.arc_kind(&name).is_some() {
+                    emit_drop_for_var_path(func, ctx, &name);
+                    continue;
+                }
                 let kind = ctx
                     .drop_kinds
                     .get(&name)
@@ -339,6 +362,13 @@ pub(super) fn emit_live_drops_until_depth(
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::CallBuiltin(tmp, "borrow_release".to_string(), vec![val]),
+                        );
+                    }
+                    DropLoweringKind::Mixed(release) => {
+                        let tmp = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(tmp, release.to_string(), vec![val]),
                         );
                     }
                     DropLoweringKind::Caught | DropLoweringKind::Unknown => {}

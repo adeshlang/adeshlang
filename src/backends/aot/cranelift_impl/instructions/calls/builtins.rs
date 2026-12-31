@@ -6129,7 +6129,11 @@ pub(crate) fn handle_call_builtin(
                 ctx.runtime_handle_values.insert(*dst);
             }
         }
-        "aot_release_handle" | "aot_free_handle" | "value_drop" => {
+        "aot_release_handle"
+        | "aot_free_handle"
+        | "value_drop"
+        | "aot_release_upgraded"
+        | "aot_release_weak" => {
             // Phase 28: owned Object locals lower to `aot_release_handle`.
             // Map all three names onto the linked `aot_free_handle` ABI so
             // Cranelift AOT does not silently no-op drops (unknown-builtin → 0).

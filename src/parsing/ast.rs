@@ -1029,6 +1029,39 @@ pub struct WeakDecl {
     pub type_ann: Option<String>,
 }
 
+/// During a call the lexical frame and closure snapshots own the binding.
+/// After return the retained frame only locates it for surviving closures.
+#[derive(Clone)]
+pub enum ArcBinding {
+    Owner(Arc<std::sync::Mutex<Value>>),
+    Frame(std::sync::Weak<std::sync::Mutex<Value>>),
+}
+
+impl ArcBinding {
+    pub(crate) fn owner(&self) -> Option<Arc<std::sync::Mutex<Value>>> {
+        match self {
+            Self::Owner(cell) => Some(cell.clone()),
+            Self::Frame(cell) => cell.upgrade(),
+        }
+    }
+
+    pub(crate) fn kind(&self) -> &'static str {
+        let Some(cell) = self.owner() else {
+            return "null";
+        };
+        if matches!(
+            &*cell
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Value::Weak(_)
+        ) {
+            "weak"
+        } else {
+            "share"
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum Value {
     Number(f64),       // f64 is used for all numeric types
@@ -1044,7 +1077,7 @@ pub enum Value {
     /// Dynamic array with metadata tracking (length, capacity, element type)
     DynArray(Box<DynamicArray>), // DynArray is used for dynamic arrays
     Tuple(Vec<Value>), // Tuple is used for tuples
-    Object(std::sync::Arc<HashMap<String, Value>>), // Object is used for objects
+    Object(std::sync::Arc<crate::utils::collections::ObjectMap<Value>>), // insertion order
     Set(Vec<Value>),   // Set is used for sets
     Complex(f64, f64), // Complex is used for complex numbers
     // Fixed-width integer types (unsigned)
@@ -1083,8 +1116,13 @@ pub enum Value {
     Ref(Box<Value>, crate::types::value_optimized::BorrowHandle),
     /// Strong reference counting pointer
     Share(StrongRef),
+    /// Internal lexical binding shared by a frame and closure snapshots.
+    /// Only Share and Weak values may be stored in this cell.
+    ArcBinding(ArcBinding),
     /// Weak reference counting pointer
     Weak(WeakRef),
+    /// Non-owning compiled instance observer preserved by the formatting bridge.
+    WeakInstance(u64),
     /// Lazy range iterator (start, end, step) — avoids allocating a full Vec
     LazyRange(f64, f64, f64),
 }
@@ -1098,6 +1136,17 @@ impl fmt::Debug for Value {
 }
 
 impl Value {
+    pub(crate) fn read_binding(&self) -> Self {
+        match self {
+            Self::ArcBinding(binding) => binding.owner().map_or(Self::Null, |cell| {
+                cell.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            }),
+            _ => self.clone(),
+        }
+    }
+
     /// Format with a maximum nesting depth to prevent stack overflow
     pub fn fmt_with_depth(&self, f: &mut fmt::Formatter<'_>, max_depth: usize) -> fmt::Result {
         self.fmt_depth_impl(f, max_depth, 0)
@@ -1186,6 +1235,7 @@ impl Value {
                     write!(f, ")")
                 }
             }
+            WeakInstance(_) => write!(f, "<weak>"),
             Object(map) => {
                 let is_method_instance = !map.is_empty()
                     && map
@@ -1195,7 +1245,7 @@ impl Value {
                     write!(f, "<Collection Instance>")
                 } else {
                     write!(f, "{{")?;
-                    let fields = adesh_runtime::fields::in_print_order(map);
+                    let fields = adesh_runtime::fields::in_print_order(map.iter());
                     let mut first = true;
                     for (k, v) in fields {
                         if !first {
@@ -1236,6 +1286,9 @@ impl Value {
             EnumCtor(e, v) => write!(f, "{{tag: \"{}\", __enum: \"{}\"}}", v, e.name),
             Error(le) => f.write_str(&le.message),
             Promise(id) => write!(f, "<promise {}>", id),
+            ArcBinding(_) => self
+                .read_binding()
+                .fmt_depth_impl(f, max_depth, current_depth + 1),
             Share(sr) => {
                 let strong = sr.strong_count();
                 let weak = sr.weak_count();
@@ -1246,6 +1299,7 @@ impl Value {
                     strong, weak, val
                 )
             }
+            Weak(wr) if wr.is_of_instance() => write!(f, "<weak>"),
             Weak(wr) => {
                 let strong = wr.strong_count();
                 let weak = wr.weak_count();
@@ -1724,7 +1778,7 @@ pub struct UserInterface {
 #[derive(Clone)]
 pub struct UserInstance {
     pub class_name: String,
-    pub fields: Arc<RwLock<HashMap<String, Value>>>,
+    pub fields: Arc<RwLock<crate::utils::collections::ObjectMap<Value>>>,
     pub class: Arc<UserClass>,
     pub prop_cache: Arc<RwLock<HashMap<String, Value>>>,
     /// Optional optimized field storage using computed layout
@@ -1799,7 +1853,7 @@ impl UserInstance {
         let field_order = class.declared_field_order();
         Self {
             class_name,
-            fields: Arc::new(RwLock::new(HashMap::default())),
+            fields: Arc::new(RwLock::new(crate::utils::collections::ObjectMap::default())),
             class: Arc::new(class),
             prop_cache: Arc::new(RwLock::new(HashMap::default())),
             layout: None,
@@ -2015,7 +2069,9 @@ impl UserInstance {
             // Tag format (lowest 3 bits): 000=null, 001=direct_ptr, 010=handle, 011=weak_ref
             // Null reference for any reference type
             (_, Value::Null) => {
-                if fi.size == 8 {
+                if fi.size == 8
+                    && !matches!(fi.type_name.as_str(), "i64" | "u64" | "f64" | "number")
+                {
                     buf[off..off + 8].copy_from_slice(&0u64.to_le_bytes()); // Tag: null
                     true
                 } else {
@@ -2061,7 +2117,7 @@ mod instance_packing_tests {
 
         let mut inst = UserInstance {
             class_name: "Test".into(),
-            fields: Arc::new(RwLock::new(HashMap::default())),
+            fields: Arc::new(RwLock::new(crate::utils::collections::ObjectMap::default())),
             class: Arc::new(UserClass {
                 name: "Test".into(),
                 methods: HashMap::default(),

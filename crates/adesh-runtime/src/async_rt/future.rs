@@ -422,11 +422,16 @@ impl<F: Future<Output = i64> + Send + 'static> DynAbiFuture for RustFutureAdapte
     }
 }
 
-struct FutureEntry {
-    future: Mutex<Option<Box<dyn DynAbiFuture>>>,
-    result: AtomicI64,
-    status: AtomicI64, // 0=pending, 1=ready, 2=cancelled, 3=panicked
+// Pending with no frame means a poller owns it. Poll, cancel, wake and
+// frame destructors can re-enter this table, so run them outside both locks.
+struct FutureState {
+    future: Option<Box<dyn DynAbiFuture>>,
+    result: i64,
+    status: i64,
+    waiter: Option<Waker>,
+    competing: Vec<Waker>,
 }
+type FutureEntry = Mutex<FutureState>;
 
 /// Generation-tagged handle table for ABI futures.
 /// Handle layout: positive non-zero `i64` monotonically incremented (never reused).
@@ -445,11 +450,13 @@ impl FutureTable {
 
     fn insert(&self, fut: Box<dyn DynAbiFuture>) -> i64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let entry = Arc::new(FutureEntry {
-            future: Mutex::new(Some(fut)),
-            result: AtomicI64::new(0),
-            status: AtomicI64::new(POLL_PENDING),
-        });
+        let entry = Arc::new(Mutex::new(FutureState {
+            future: Some(fut),
+            status: POLL_PENDING,
+            result: 0,
+            waiter: None,
+            competing: Vec::new(),
+        }));
         if let Ok(mut map) = self.entries.lock() {
             map.insert(id, entry);
         }
@@ -485,85 +492,126 @@ pub fn poll_future_handle(handle: i64, waker_handle: i64) -> i64 {
     let Some(entry) = future_table().get(handle) else {
         return POLL_CANCELLED;
     };
-    let status = entry.status.load(Ordering::Acquire);
-    if status != POLL_PENDING {
-        return status;
-    }
-
     let waker = lookup_waker_or_noop(waker_handle);
-    let outcome = {
-        let Ok(mut guard) = entry.future.lock() else {
-            return POLL_PANICKED;
+    let mut frame = {
+        let mut state = entry.lock().unwrap_or_else(|e| e.into_inner());
+        if state.status != POLL_PENDING {
+            return state.status;
+        }
+        let Some(frame) = state.future.take() else {
+            if !state.competing.iter().any(|w| w.will_wake(&waker)) {
+                state.competing.push(waker);
+            }
+            return POLL_PENDING;
         };
-        match guard.as_mut() {
-            Some(fut) => fut.poll_abi(waker_handle, &waker),
-            None => return entry.status.load(Ordering::Acquire),
-        }
+        frame
     };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        frame.poll_abi(waker_handle, &waker)
+    }))
+    .unwrap_or(AbiPoll::Panicked(-1));
 
-    match outcome {
-        AbiPoll::Pending => POLL_PENDING,
-        AbiPoll::Ready(val) => {
-            entry.result.store(val, Ordering::Release);
-            entry.status.store(POLL_READY, Ordering::Release);
-            if let Ok(mut guard) = entry.future.lock() {
-                *guard = None; // Drop frame eagerly upon completion.
+    let mut state = entry.lock().unwrap_or_else(|e| e.into_inner());
+    let cancelled = state.status == POLL_CANCELLED;
+    let previous = state.waiter.take();
+    let competing = std::mem::take(&mut state.competing);
+    if !cancelled {
+        match outcome {
+            AbiPoll::Pending => {
+                state.future = Some(frame);
+                state.waiter = Some(waker);
+                drop(state);
+                drop(previous);
+                for waiter in competing {
+                    waiter.wake();
+                }
+                return POLL_PENDING;
             }
-            POLL_READY
-        }
-        AbiPoll::Cancelled => {
-            entry.status.store(POLL_CANCELLED, Ordering::Release);
-            if let Ok(mut guard) = entry.future.lock() {
-                *guard = None;
+            AbiPoll::Ready(value) => {
+                state.result = value;
+                state.status = POLL_READY;
             }
-            POLL_CANCELLED
-        }
-        AbiPoll::Panicked(err) => {
-            entry.result.store(err, Ordering::Release);
-            entry.status.store(POLL_PANICKED, Ordering::Release);
-            if let Ok(mut guard) = entry.future.lock() {
-                *guard = None;
+            AbiPoll::Cancelled => state.status = POLL_CANCELLED,
+            AbiPoll::Panicked(error) => {
+                state.result = error;
+                state.status = POLL_PANICKED;
             }
-            POLL_PANICKED
         }
     }
+    let status = state.status;
+    drop(state);
+    finish_frame(frame, cancelled && matches!(outcome, AbiPoll::Pending));
+    if let Some(waiter) = previous
+        && !waiter.will_wake(&waker)
+    {
+        waiter.wake();
+    }
+    for waiter in competing {
+        waiter.wake();
+    }
+    status
 }
 
-/// Take the completed result of a future handle and release its table entry.
+/// A premature take must not remove the only reference to a pending frame.
 pub fn take_future_handle_result(handle: i64) -> i64 {
-    if let Some(entry) = future_table().remove(handle) {
-        entry.result.load(Ordering::Acquire)
+    let Some(entry) = future_table().get(handle) else {
+        return 0;
+    };
+    let state = entry.lock().unwrap_or_else(|e| e.into_inner());
+    if state.status == POLL_PENDING {
+        return 0;
+    }
+    let result = state.result;
+    drop(state);
+    if future_table().remove(handle).is_some() {
+        result
     } else {
         0
     }
 }
 
-/// Cancel an ABI future handle if still pending.
+// The terminal result is already published. Keep unwinding Rust hooks
+// from bypassing cleanup, unwinding across the C ABI or stranding waiters.
+fn finish_frame(mut frame: Box<dyn DynAbiFuture>, cancel: bool) {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    if cancel {
+        let _ = catch_unwind(AssertUnwindSafe(|| frame.cancel()));
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(frame)));
+}
+
+fn cancel_entry(entry: Arc<FutureEntry>) {
+    let mut state = entry.lock().unwrap_or_else(|e| e.into_inner());
+    if state.status != POLL_PENDING {
+        return;
+    }
+    state.status = POLL_CANCELLED;
+    let frame = state.future.take();
+    let waiter = state.waiter.take();
+    let competing = std::mem::take(&mut state.competing);
+    drop(state);
+    if let Some(frame) = frame {
+        finish_frame(frame, true);
+    }
+    if let Some(waiter) = waiter {
+        waiter.wake();
+    }
+    for waiter in competing {
+        waiter.wake();
+    }
+}
+
+/// Cancel once. An in-flight poll owns cleanup until it returns.
 pub fn cancel_future_handle(handle: i64) {
     if let Some(entry) = future_table().get(handle) {
-        if let Ok(mut guard) = entry.future.lock()
-            && let Some(fut) = guard.as_mut()
-        {
-            fut.cancel();
-        }
-        let _ = entry.status.compare_exchange(
-            POLL_PENDING,
-            POLL_CANCELLED,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+        cancel_entry(entry);
     }
 }
 
 /// Drop an ABI future handle and free its underlying coroutine frame.
 pub fn drop_future_handle(handle: i64) {
-    if let Some(entry) = future_table().remove(handle)
-        && let Ok(mut guard) = entry.future.lock()
-    {
-        if let Some(fut) = guard.as_mut() {
-            fut.cancel();
-        }
-        *guard = None;
+    if let Some(entry) = future_table().remove(handle) {
+        cancel_entry(entry);
     }
 }
 

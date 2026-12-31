@@ -667,6 +667,8 @@ impl CodegenBackend for I686Backend {
                             target: MachineOperand::Symbol(name),
                             ..
                         } if name == "adesh_rt_alloc_tracked"
+                            || name == "adesh_rt_alloc_raw"
+                            || name == "adesh_rt_alloc_elements"
                     )
                 })
             });

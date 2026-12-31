@@ -40,6 +40,16 @@ fn aarch64_static_startup_arguments_environment_and_exit() {
     assert_eq!(&bytes[..4], b"\x7fELF");
     assert_eq!(u16::from_le_bytes(bytes[16..18].try_into().unwrap()), 2);
     assert_eq!(u16::from_le_bytes(bytes[18..20].try_into().unwrap()), 183);
+    // ELF64 PT_GNU_EH_FRAME indexes main, never the discarded function.
+    let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
+    let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let phoff = u64_at(32);
+    let phnum = u16::from_le_bytes(bytes[56..58].try_into().unwrap()) as usize;
+    let header = (0..phnum)
+        .map(|i| phoff + 56 * i)
+        .find(|&at| u32_at(at) == adesh_linker::elf::header::PT_GNU_EH_FRAME)
+        .expect("missing AArch64 unwind index");
+    assert_eq!(u32_at(u64_at(header + 8) + 8), 1);
     let output_linux = tools.path(&output);
     for args in [
         vec![],
