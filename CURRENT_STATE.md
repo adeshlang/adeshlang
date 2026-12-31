@@ -1,3 +1,11 @@
+## Engineering handoff at 97acc56f
+
+Start with [the handoff](docs/ENGINEERING_HANDOFF.md) for test evidence,
+remaining P0–P2 work and rerun commands. PR #115 is stacked on #114.
+The latest changes cover moved catch bindings, local instance replacement,
+weak receiver dispatch, negative Unicode indexing and import pruning for
+ordinary native executables. Release certification remains open.
+
 ## Native executable sizes
 
 With the debug compiler, `fn main() { println("Hello, World!"); }` produced

@@ -362,6 +362,27 @@ also treats a short write as failure. Linux retries interrupted and partial
 writes. Run `cargo test --test compact_output` to check size and execution.
 The 5000-byte test applies only to the small fixture on these targets.
 
+### Full runtime measurements
+
+ELF and Mach-O executable links with section GC give each imported function
+its own stub. The linker removes unused imports before assigning GOT slots.
+An indirect reference through a live GOT relocation keeps its import.
+Shared libraries retain their existing export and import policy.
+
+Linux x86-64, debug compiler and runtime, native AOT at O2, compared with
+3c12b703. Sizes are bytes. Stdout matched at arguments 10, 12 and 15.
+
+| Program | Before | After |
+| --- | ---: | ---: |
+| array_fill_sum | 1139120 | 1115656 |
+| calls | 962992 | 943888 |
+| binary_trees | 1032624 | 1009608 |
+| string_scan | 1053104 | 1029640 |
+
+Recheck with `cargo test -p adesh-linker --test link_pipeline_test` and
+the native dynamic ELF, unwind and foreign execution suites. These numbers
+do not establish Mach-O sizes or verify macOS execution.
+
 ## Adjacent array accesses on x86-64
 
 After register allocation, an LEA can produce an index that differs from a

@@ -1,5 +1,9 @@
 # Prompt: continue the native work on AdeshLang
 
+Read [the current handoff](docs/ENGINEERING_HANDOFF.md) first. Continue on
+`safety/p0-runtime-guarantees` in PR #115. Keep #114 as its base and leave
+both merges to the owner. Historical sequencing advice below is superseded.
+
 Give this file to an AI agent as its task. It says what to do next and how. It
 does not repeat the procedure, which is in `docs/NATIVE_QUALITY_GUIDE.md`.
 
@@ -85,10 +89,11 @@ instances, which recurses in the runtime itself.
 A2. **Destructors that do not run.** No engine runs one early or twice for a thrown
 instance any more (`a_thrown_instance_is_destroyed_once`). What is left are values
 that an engine never gives up, so their destructor does not run:
-- the interpreter: an untyped `let x = e` in a `catch`, a container that is a parameter, a
-  loop variable or a discarded nested result, and an instance that an
-  assignment replaces (`x = new D(2)`, `a[0] = new D(2)`; the JITs destroy it late or
-  never, executables at once);
+- the interpreter: recheck containers passed as parameters, loop variables,
+  discarded nested results and indexed replacement (`a[0] = new D(2)`).
+  Local replacement and moving a caught instance into a local are covered by
+  `replacement_releases_previous_instance_after_construction` and
+  `moved_exception_is_released_by_its_last_binding`;
 - `--njit` and `--adesh-njit`: what an array of `map` and `filter` holds;
 - `--njit` and `--adesh-njit`: an instance thrown from a factory with unknown ownership,
   and one that a closure captured or an object literal holds;
@@ -117,16 +122,16 @@ A6. **Raw pointers.** Done on this branch: `*p` reads the first element, `alloc<
 reserves `n` elements on every engine, a `*u8` parameter can be indexed, and printing
 a pointer shows its address. Tests: `raw_pointers_agree_on_every_engine`.
 
-## Group B: after the merge, one PR each
+## Group B: continue on the same branch
 
 B1. `weak instance` observes a class instance without keeping it alive, on every
 engine (`src/parsing/weak_instances.rs`, `crates/adesh-runtime/src/weak_instance.rs`,
 `src/backends/common/builtins/weak_instance.rs`, test
 `weak_references_to_instances_do_not_keep_them`). `is_alive()` and `upgrade()` work;
 `strong_count()` and `weak_count()` are errors. Left: cycles without a weak link are
-still never freed (a cycle collector is a decision for the user); compiled code mishandles
-class methods named `is_alive`, `upgrade`, `strong_count` or `weak_count`, and in
-such a program also those of a weak instance reference; and
+require explicit breaking. The mixed class/weak/ARC `is_alive` case passes
+in `weak_observer_and_class_method_can_share_a_name`. Check analogous
+`upgrade`, `strong_count` and `weak_count` collisions and indirect receivers.
 `--adesh-njit` keeps an instance that an untyped variable got from a function that
 returns `w.upgrade()`.
 B2. Fast arrays and slots come back once every started thread has been joined and
@@ -158,10 +163,10 @@ Explicit float casts now saturate at the destination width. Verify full
 runtime execution on non-host targets separately from compilation.
 B5. Range checks for numbers in class fields declared `i8`, `i16`, `i32`, `u8`, `u16`
 or `u32` work on every engine (`src/parsing/narrow_fields.rs`, test
-`narrow_class_fields_check_their_range`). Left: `--njit` does not check narrow struct
-fields; compiled code does not check class fields declared `u64`, `i64`, `u128` or
-`i128`; and compiled code stores `null`, text or a boolean in a narrow class field
-where the interpreter sometimes raises "found another type".
+`narrow_class_fields_check_their_range`). Existing tests include
+`narrow_struct_rejects_dynamic_overflow_without_mutating` and
+`wide_integer_fields_reject_dynamic_type_changes` for i64/u64. Verify
+compound writes, aliases and i128/u128 separately.
 B6. Linker: each input is read once, inputs and archive members are parsed in
 parallel with the same output for any number of threads (`linker/src/parallel.rs`,
 `linker/tests/link_inputs_test.rs`), folding compares relocations and unwind
