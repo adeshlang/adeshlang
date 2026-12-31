@@ -10,7 +10,7 @@
 //!   to prevent integer overflow and timer exhaustion DoS.
 
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -75,7 +75,6 @@ impl Deadline {
 struct TimerEntry {
     deadline: Instant,
     id: u64,
-    waker: Waker,
 }
 
 impl PartialEq for TimerEntry {
@@ -102,8 +101,8 @@ impl Ord for TimerEntry {
 
 struct TimerState {
     heap: BinaryHeap<Reverse<TimerEntry>>,
-    cancelled: HashSet<u64>,
-    active_count: usize,
+    // Only live registrations own a waker. Stale deadlines carry no task.
+    live: HashMap<u64, Waker>,
 }
 
 /// Shared monotonic timer reactor driven by a single Condvar-parked thread.
@@ -124,8 +123,7 @@ impl TimerReactor {
     pub fn with_limit(max_timers: usize) -> Self {
         let state = Arc::new(Mutex::new(TimerState {
             heap: BinaryHeap::new(),
-            cancelled: HashSet::new(),
-            active_count: 0,
+            live: HashMap::new(),
         }));
         let cv = Arc::new(Condvar::new());
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -151,13 +149,14 @@ impl TimerReactor {
 
     /// Register a waker to fire at `deadline`. Returns `Some(timer_id)` or `None` if limit exceeded.
     pub fn register(&self, deadline: Instant, waker: Waker) -> Option<u64> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if self.shutdown.load(Ordering::Acquire) {
+            drop(st);
             waker.wake();
             return None;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.active_count >= self.max_timers {
+        if st.live.len() >= self.max_timers {
             return None;
         }
         let earlier = st
@@ -165,12 +164,8 @@ impl TimerReactor {
             .peek()
             .map(|Reverse(e)| deadline < e.deadline)
             .unwrap_or(true);
-        st.heap.push(Reverse(TimerEntry {
-            deadline,
-            id,
-            waker,
-        }));
-        st.active_count += 1;
+        st.heap.push(Reverse(TimerEntry { deadline, id }));
+        st.live.insert(id, waker);
         global_metrics()
             .active_timers
             .fetch_add(1, Ordering::Relaxed);
@@ -187,8 +182,14 @@ impl TimerReactor {
             return;
         }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.cancelled.insert(id) {
-            st.active_count = st.active_count.saturating_sub(1);
+        if let Some(waker) = st.live.remove(&id) {
+            // Bound stale deadlines even behind a long-lived first timer.
+            if st.heap.len() > 2 * st.live.len() + 64 {
+                let TimerState { heap, live } = &mut *st;
+                heap.retain(|Reverse(entry)| live.contains_key(&entry.id));
+            }
+            drop(st);
+            drop(waker);
             let _ = global_metrics().active_timers.try_update(
                 Ordering::Relaxed,
                 Ordering::Relaxed,
@@ -203,14 +204,18 @@ impl TimerReactor {
 
     /// Number of currently live (non-cancelled, non-fired) timers.
     pub fn active_count(&self) -> usize {
-        self.state.lock().map(|s| s.active_count).unwrap_or(0)
+        self.state.lock().map(|s| s.live.len()).unwrap_or(0)
     }
 
     /// Shut down the timer reactor, waking all pending timers so tasks can exit cleanly.
     pub fn shutdown(&self) {
+        // Change the wait predicate under the driver's mutex, then release
+        // it before joining the driver or invoking arbitrary wake callbacks.
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return;
         }
+        drop(state);
         self.cv.notify_all();
         if let Ok(mut drv) = self.driver.lock()
             && let Some(handle) = drv.take()
@@ -220,16 +225,17 @@ impl TimerReactor {
         // Drain and wake any remaining timers so no future hangs after shutdown.
         let remaining: Vec<Waker> = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let mut out = Vec::new();
+            let mut out = Vec::with_capacity(st.live.len());
             while let Some(Reverse(entry)) = st.heap.pop() {
-                if !st.cancelled.remove(&entry.id) {
-                    out.push(entry.waker);
+                if let Some(waker) = st.live.remove(&entry.id) {
+                    out.push(waker);
                 }
             }
-            st.cancelled.clear();
-            st.active_count = 0;
             out
         };
+        global_metrics()
+            .active_timers
+            .fetch_sub(remaining.len(), Ordering::Relaxed);
         for w in remaining {
             w.wake();
         }
@@ -256,10 +262,8 @@ fn timer_driver_loop(state: Arc<Mutex<TimerState>>, cv: Arc<Condvar>, shutdown: 
             loop {
                 // Prune cancelled entries at top of heap.
                 while let Some(Reverse(top)) = st.heap.peek() {
-                    if st.cancelled.contains(&top.id) {
-                        let id = top.id;
+                    if !st.live.contains_key(&top.id) {
                         st.heap.pop();
-                        st.cancelled.remove(&id);
                     } else {
                         break;
                     }
@@ -269,9 +273,8 @@ fn timer_driver_loop(state: Arc<Mutex<TimerState>>, cv: Arc<Condvar>, shutdown: 
                 while let Some(Reverse(top)) = st.heap.peek() {
                     if top.deadline <= now {
                         let Reverse(entry) = st.heap.pop().expect("peeked Some");
-                        if !st.cancelled.remove(&entry.id) {
-                            st.active_count = st.active_count.saturating_sub(1);
-                            to_wake.push((entry.id, entry.waker));
+                        if let Some(waker) = st.live.remove(&entry.id) {
+                            to_wake.push((entry.id, waker));
                         }
                     } else {
                         break;

@@ -1247,3 +1247,60 @@ fn abi_migrating_frames_cancel_and_drop_once_per_frame() {
         assert_eq!(counts.drops.load(Ordering::SeqCst), 1);
     }
 }
+
+#[test]
+fn timer_shutdown_releases_only_live_registrations() {
+    struct Count(AtomicUsize);
+    impl std::task::Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let timers = TimerReactor::with_limit(2);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let live = Arc::new(Count(AtomicUsize::new(0)));
+    let cancelled = Arc::new(Count(AtomicUsize::new(0)));
+    timers.register(deadline, live.clone().into()).unwrap();
+    let id = timers
+        .register(deadline + Duration::from_secs(1), cancelled.clone().into())
+        .unwrap();
+    timers.cancel(id);
+    timers.cancel(id);
+    timers.cancel(u64::MAX);
+    assert_eq!(timers.active_count(), 1);
+    assert_eq!(Arc::strong_count(&cancelled), 1);
+    timers.shutdown();
+    assert_eq!(timers.active_count(), 0);
+    assert_eq!(live.0.load(Ordering::SeqCst), 1);
+    assert_eq!(cancelled.0.load(Ordering::SeqCst), 0);
+    assert!(timers.register(deadline, live.clone().into()).is_none());
+    assert_eq!(live.0.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn blocking_shutdown_drains_accepted_jobs_and_stops_idle_workers() {
+    let (done, completion) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        for _ in 0..64 {
+            let pool = BlockingPool::new(2, 4, Arc::new(RuntimeMetrics::new()));
+            std::thread::scope(|scope| {
+                scope.spawn(|| pool.shutdown());
+                match pool.spawn_blocking(|| 42) {
+                    Ok(handle) => assert_eq!(handle.join_blocking().unwrap(), 42),
+                    Err(SpawnError::RuntimeShutdown) => (),
+                    _ => panic!("unexpected blocking task rejection"),
+                }
+            });
+            assert!(matches!(
+                pool.spawn_blocking(|| ()),
+                Err(SpawnError::RuntimeShutdown)
+            ));
+            TimerReactor::new().shutdown();
+        }
+        done.send(()).unwrap();
+    });
+    completion
+        .recv_timeout(Duration::from_secs(30))
+        .expect("shutdown stalled");
+    worker.join().unwrap();
+}

@@ -1005,6 +1005,10 @@ impl BlockingPool {
 
         {
             let mut q = self.inner.queue.lock().unwrap_or_else(|e| e.into_inner());
+            // Admission and worker exit must agree on the last accepted job.
+            if self.inner.shutdown.load(Ordering::Acquire) {
+                return Err(SpawnError::RuntimeShutdown);
+            }
             if q.len() >= self.inner.max_queue {
                 return Err(SpawnError::CapacityExceeded);
             }
@@ -1027,7 +1031,12 @@ impl BlockingPool {
     }
 
     pub fn shutdown(&self) {
-        self.inner.shutdown.store(true, Ordering::Release);
+        // Serialize with the worker's predicate check and Condvar::wait.
+        // Otherwise the last notification can precede the worker parking.
+        {
+            let _queue = self.inner.queue.lock().unwrap_or_else(|e| e.into_inner());
+            self.inner.shutdown.store(true, Ordering::Release);
+        }
         self.inner.cv.notify_all();
         if let Ok(mut ws) = self.workers.lock() {
             for handle in ws.drain(..) {
