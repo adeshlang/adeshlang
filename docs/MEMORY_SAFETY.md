@@ -8192,3 +8192,23 @@ The implementation provides the foundation for Phase 3's advanced memory analysi
 **Build Status**: 0 errors, 0 warnings  
 **Test Status**: 21/21 passing
 
+
+### Integration checks for weak returns, field writes and task joins
+
+A function returning a local ARC weak observer transfers the observer even
+when the final strong owner leaves scope before the caller inspects it.
+The native compiler recognizes straight-line weak bindings with intervening
+expressions. Branch-dependent returns and captures still need separate
+coverage. See `returned_weak_survives_intervening_call` and
+`nested_share_scopes_and_weak_death_match_across_engines`.
+
+A rejected store to a narrow integer field must preserve its prior value.
+The host differential suite checks dynamically supplied strings and booleans
+on classes and an out-of-range integer on a struct. These cases exercise
+specialized setters as well as ordinary field assignment.
+
+On panic or cancellation, the executor updates the terminal and active task
+counters before notifying the join waiter. The callback runs outside its
+callback mutex. The test `join_wake_observes_failure_and_cancellation_accounting`
+samples the counters synchronously at wake. This test does not establish the
+ordering of normal completion or competing polls of ABI future handles.

@@ -420,6 +420,13 @@ pub(super) fn install_array_init(i: &mut Interpreter) {
         }
     }
 
+    i.define_builtin("__weak", |_ctx, mut args| {
+        if args.len() != 1 {
+            return Err("weak takes one value".to_string());
+        }
+        crate::memory::arc::weak_of(args.remove(0))
+    });
+
     i.define_builtin("__array_init", |_ctx, args| {
         if args.len() < 2 {
             return Err("__array_init requires 2 arguments: (default_val, count)".to_string());

@@ -503,6 +503,32 @@ impl Slots {
         }
     }
 
+    #[inline(always)]
+    fn retire_field(&mut self, field: Field, next: &mut u32, rest: &mut Vec<Dropped>) {
+        match field {
+            Field::Instance { handle, .. } => {
+                let Some(child) = self.index(handle) else {
+                    // It moved to the table since it was stored.
+                    rest.push(Dropped(field));
+                    return;
+                };
+                let slot = &mut self.slots[child];
+                if slot.owners > 1 {
+                    // A count that reached the limit stays there.
+                    if slot.owners != u32::MAX {
+                        slot.owners -= 1;
+                    }
+                } else {
+                    slot.handle = 0;
+                    slot.shape = *next;
+                    *next = child as u32;
+                }
+            }
+            Field::Other(_) => rest.push(Dropped(field)),
+            _ => {}
+        }
+    }
+
     /// Free the slot, whose last owner is gone, and all instances that only it
     /// owned. What else the fields had goes to `rest`.
     fn destroy(&mut self, index: usize, rest: &mut Vec<Dropped>) {
@@ -514,30 +540,17 @@ impl Slots {
         loop {
             let at = dead;
             let mut next = self.slots[at].shape;
-            for field in 0..usize::from(self.slots[at].written) {
-                // Compiled code takes what is not absent for written.
-                let field = std::mem::replace(self.field_mut(at, field), Field::Absent);
-                match field {
-                    Field::Instance { handle, .. } => {
-                        let Some(child) = self.index(handle) else {
-                            // It moved to the table since it was stored.
-                            rest.push(Dropped(field));
-                            continue;
-                        };
-                        let slot = &mut self.slots[child];
-                        if slot.owners > 1 {
-                            // A count that reached the limit stays there.
-                            if slot.owners != u32::MAX {
-                                slot.owners -= 1;
-                            }
-                        } else {
-                            slot.handle = 0;
-                            slot.shape = next;
-                            next = child as u32;
-                        }
-                    }
-                    Field::Other(_) => rest.push(Dropped(field)),
-                    _ => {}
+            let written = usize::from(self.slots[at].written);
+            if written == SLOT_FIELDS {
+                // A full row can be detached at once. Both child handles
+                // still go through the ordinary generation and owner checks.
+                let [first, second] = std::mem::take(&mut self.slots[at].fields);
+                self.retire_field(first, &mut next, rest);
+                self.retire_field(second, &mut next, rest);
+            } else {
+                for field in 0..written {
+                    let value = std::mem::take(self.field_mut(at, field));
+                    self.retire_field(value, &mut next, rest);
                 }
             }
             self.free(at);
@@ -871,7 +884,11 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
     } else {
         CLASS_TAG_KEY
     };
-    fields.insert(tag, RuntimeValue::String(class.to_string()));
+    // A class tag is hidden. A struct tag is printed, after the fields, the
+    // same way the interpreter builds the value.
+    if !is_struct {
+        fields.insert(tag, RuntimeValue::String(class.to_string()));
+    }
     let mut record =
         (!is_struct).then(|| ObjectRecord::new(class, complete.construction, complete.parent));
     for (at, field) in taken.fields.into_iter().enumerate() {
@@ -881,6 +898,9 @@ pub(crate) fn move_out(handle: u64) -> Option<Moved> {
             record.note_field(&Name::Static(name));
         }
         fields.insert(name, value);
+    }
+    if is_struct {
+        fields.insert(tag, RuntimeValue::String(class.to_string()));
     }
     if let Some(record) = &mut record
         && is_dying
@@ -1311,7 +1331,8 @@ pub(crate) fn load_float(handle: u64, name: u64) -> Option<u64> {
 /// for reads and writes.
 #[cold]
 pub(crate) unsafe fn remember(handle: u64, name: u64, cache: *mut FieldCache) {
-    if !may_be_in_slot(handle) {
+    // Compiled code does not look at `cache` while there are other threads.
+    if !may_be_in_slot(handle) || !crate::typed_array::is_single_threaded() {
         return;
     }
     let slots = SLOTS.lock();
@@ -1344,6 +1365,16 @@ pub(crate) unsafe fn remember(handle: u64, name: u64, cache: *mut FieldCache) {
 pub(crate) fn end_inline_access() {
     let _slots = SLOTS.lock();
     adesh_rt_slots.bytes.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
+pub(crate) fn has_inline_access() -> bool {
+    adesh_rt_slots.bytes.load(Ordering::Acquire) != 0
+}
+
+/// The other threads have ended, and compiled code may use the slots again.
+pub(crate) fn resume_inline_access() {
+    SLOTS.lock().publish();
 }
 
 /// Store a word of one of the kinds in [`crate::words::kind`] in the field
@@ -1681,6 +1712,33 @@ mod tests {
             assert!(release(head.unwrap()));
             assert!(SEEN.lock().iter().rev().copied().eq(0..100_000));
             assert_eq!(count(), 0);
+        });
+    }
+
+    #[test]
+    fn releasing_full_slots_preserves_shared_children_and_generation() {
+        alone(|| {
+            let child = instance("SharedLeaf");
+            for _ in 0..512 {
+                let parent = instance("TwoOwners");
+                drop(store_instance(parent, "left", child, false).unwrap());
+                drop(store_instance(parent, "right", child, false).unwrap());
+                assert!(release(parent));
+                assert!(!contains(parent));
+                assert!(contains(child));
+            }
+            assert!(release(child));
+            assert_eq!(count(), 0);
+
+            let leaf = instance("Leaf");
+            let root = instance("TwoOwners");
+            drop(store_instance(root, "left", leaf, false).unwrap());
+            drop(store_instance(root, "right", leaf, true).unwrap());
+            assert!(release(root));
+            assert_eq!(count(), 0);
+            let next = instance("Leaf");
+            assert!(!contains(leaf) && !contains(root));
+            assert!(release(next));
         });
     }
 

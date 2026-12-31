@@ -611,15 +611,15 @@ fn lower_vir_instruction(
             ctx.emit_runtime_call("adesh_rt_arc_drop", &[p]);
         }
         VirInstruction::Alloc { dest, size, .. } => {
-            // Prefer the tracked-scope allocator so VIR paths share Phase 19
-            // lifetime semantics with HIR lowering (`adesh_rt_alloc_tracked`).
+            // Raw memory stays in a tracked scope, and only these blocks are
+            // pointers that `is_tracked_pointer` accepts.
             let sz_v = ctx.val_map[size];
             let meta = ctx.func.alloc_vreg();
             ctx.emit(MachineInstruction::Move {
                 dst: MachineOperand::Register(MachineRegister::Virtual(meta)),
                 src: MachineOperand::Immediate(0),
             });
-            let out_v = ctx.emit_runtime_call("adesh_rt_alloc_tracked", &[sz_v, meta]);
+            let out_v = ctx.emit_runtime_call("adesh_rt_alloc_raw", &[sz_v, meta]);
             ctx.val_map.insert(*dest, out_v);
         }
         VirInstruction::Free { ptr } => {

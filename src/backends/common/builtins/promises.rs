@@ -712,7 +712,7 @@ pub(crate) fn runtime_promise_all_settled(args: &[RuntimeValue]) -> RuntimeValue
             if let Some(state) = PROMISE_RUNTIME.get_state(*pid) {
                 match state {
                     PromiseState::Fulfilled(value) => {
-                        let mut obj = FastMap::default();
+                        let mut obj = crate::utils::collections::ObjectMap::default();
                         obj.insert(
                             "status".to_string(),
                             RuntimeValue::String("fulfilled".to_string()),
@@ -721,7 +721,7 @@ pub(crate) fn runtime_promise_all_settled(args: &[RuntimeValue]) -> RuntimeValue
                         results.push(RuntimeValue::Object(obj));
                     }
                     PromiseState::Rejected(reason) => {
-                        let mut obj = FastMap::default();
+                        let mut obj = crate::utils::collections::ObjectMap::default();
                         obj.insert(
                             "status".to_string(),
                             RuntimeValue::String("rejected".to_string()),
@@ -976,7 +976,7 @@ pub(crate) fn runtime_await(args: &[RuntimeValue]) -> RuntimeValue {
                 }
                 PromiseState::Rejected(reason) => {
                     // In real async, this would throw. For now, return error value
-                    let mut obj = FastMap::default();
+                    let mut obj = crate::utils::collections::ObjectMap::default();
                     obj.insert("error".to_string(), (*reason).clone());
                     return RuntimeValue::Object(obj);
                 }

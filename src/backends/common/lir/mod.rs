@@ -391,6 +391,8 @@ pub struct LirModule {
     pub class_ctors: FastSet<String>,
     /// The fields that each class or struct declares as floats.
     pub float_fields: FastMap<String, Vec<String>>,
+    /// Class fields declared as narrow integers.
+    pub narrow_fields: crate::parsing::narrow_fields::NarrowFields,
     /// Whether the program names a field like the count of a container, for
     /// example `length`. Then only the value tells what `x.length` is.
     pub has_count_fields: bool,
@@ -421,6 +423,7 @@ impl LirModule {
             class_parents: FastMap::default(),
             class_ctors: FastSet::default(),
             float_fields: FastMap::default(),
+            narrow_fields: Default::default(),
             has_count_fields: false,
             field_defaults: FastMap::default(),
             kept_values: Default::default(),

@@ -97,6 +97,7 @@ CACHING & INCREMENTAL:
     --incremental         Enable incremental linking cache
     --cache-dir <dir>     Directory for link cache [.adesh/link-cache]
     --no-cache            Disable caching
+    --threads <n>         Number of threads [default: one for each processor]
 
 DIAGNOSTICS & HELP:
     -v, --verbose         Enable verbose diagnostic logging
@@ -478,6 +479,18 @@ fn main() {
                 if i < args.len() {
                     config.cache_dir = Some(PathBuf::from(&args[i]));
                 }
+            }
+            "--threads" => {
+                i += 1;
+                let count = args
+                    .get(i)
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .filter(|&n| n > 0);
+                if count.is_none() {
+                    eprintln!("error: --threads requires a number of at least 1");
+                    process::exit(1);
+                }
+                config.threads = count;
             }
             "--no-cache" => {
                 config.incremental = false;
@@ -885,7 +898,7 @@ fn handle_strip(args: &[String]) -> Result<(), LinkError> {
     // into a different format.
     if &bytes[0..4] == b"ADOB" {
         let target = Target::host();
-        let mut obj = ObjectReader::read_from_file(&inp, &target, 0)?;
+        let mut obj = ObjectReader::read_from_memory(&bytes, &inp, &target, 0)?;
 
         // Strip debug sections (.debug_*, .zdebug_*, .comment)
         obj.sections.retain(|sec| {

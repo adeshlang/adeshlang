@@ -201,3 +201,143 @@ fn test_elf_tls_sections_link_into_a_placed_tls_block() {
         "the merged TLS block must be placed"
     );
 }
+
+/// An object with one function for each name in `functions`, each of which
+/// calls `callee`, and a function `callee`.
+fn callers(file: usize, functions: &[&str], callee: &str, binding: SymbolBinding) -> ObjectFile {
+    let mut obj = ObjectFile::new(
+        PathBuf::from(format!("f{file}.o")),
+        Target::x86_64_linux(),
+        file,
+    );
+    let callee_section = obj.add_section(Section::new_code(
+        ".text.callee",
+        vec![0x90, file as u8, 0xC3],
+        16,
+    ));
+    let callee_index = obj.add_symbol(Symbol::new_defined(
+        callee,
+        binding,
+        SymbolType::Function,
+        callee_section,
+        0,
+        3,
+        file,
+    ));
+    for name in functions {
+        let mut sec = Section::new_code(".text", vec![0xE8, 0, 0, 0, 0, 0xC3], 16);
+        let mut reloc = Relocation::new(1, callee, RelocationKind::PcRelative32, -4);
+        reloc.symbol_index = Some(callee_index);
+        reloc.file_index = Some(file);
+        sec.relocations.push(reloc);
+        let index = obj.add_section(sec);
+        obj.add_symbol(Symbol::new_defined(
+            *name,
+            SymbolBinding::Global,
+            SymbolType::Function,
+            index,
+            0,
+            6,
+            file,
+        ));
+    }
+    obj
+}
+
+#[test]
+fn icf_folds_functions_that_call_the_same_function() {
+    let mut objects = vec![callers(0, &["a", "b"], "callee", SymbolBinding::Local)];
+    let folded = IcfEngine::fold_sections(&mut objects, IcfMode::Safe, false);
+    assert_eq!(folded, 1);
+    assert!(!objects[0].sections[1].is_folded);
+    assert_eq!(objects[0].sections[2].folded_into.as_deref(), Some("a"));
+}
+
+#[test]
+fn icf_keeps_functions_that_call_different_local_functions() {
+    // Both relocations have the same name and the same index in their files.
+    let mut objects = vec![
+        callers(0, &["a"], "helper", SymbolBinding::Local),
+        callers(1, &["b"], "helper", SymbolBinding::Local),
+    ];
+    for obj in &mut objects {
+        obj.sections[1].relocations[0].file_index = None;
+    }
+    assert_eq!(
+        IcfEngine::fold_sections(&mut objects, IcfMode::All, false),
+        0
+    );
+
+    // The same without indices.
+    for obj in &mut objects {
+        obj.sections[1].relocations[0].symbol_index = None;
+    }
+    assert_eq!(
+        IcfEngine::fold_sections(&mut objects, IcfMode::All, false),
+        0
+    );
+}
+
+#[test]
+fn icf_folds_across_files_that_call_one_global_function() {
+    let first = callers(0, &["a"], "shared", SymbolBinding::Global);
+    let mut second = callers(1, &["b"], "other", SymbolBinding::Local);
+    let index = second.add_symbol(Symbol::new_undefined("shared", 1));
+    let reloc = &mut second.sections[1].relocations[0];
+    reloc.symbol_name = "shared".to_string();
+    reloc.symbol_index = Some(index);
+    let mut objects = vec![first, second];
+    assert_eq!(
+        IcfEngine::fold_sections(&mut objects, IcfMode::Safe, false),
+        1
+    );
+    assert_eq!(objects[1].sections[1].folded_into.as_deref(), Some("a"));
+
+    let mut resolver = SymbolResolver::new();
+    let target = Target::x86_64_linux();
+    resolver.resolve(&mut objects, &[]).unwrap();
+    let mut layout = LayoutEngine::new();
+    layout
+        .layout_and_relocate(&objects, &resolver, &target, "a", false, false)
+        .unwrap();
+    let address = |name: &str| {
+        layout
+            .resolved_symbols
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .value
+    };
+    assert_eq!(address("a"), address("b"));
+}
+
+#[test]
+fn safe_icf_keeps_a_function_whose_address_another_file_takes() {
+    let first = callers(0, &["a", "b"], "callee", SymbolBinding::Local);
+    let mut second = ObjectFile::new(PathBuf::from("g.o"), Target::x86_64_linux(), 1);
+    let index = second.add_symbol(Symbol::new_undefined("b", 1));
+    // lea rax, [rip + b]
+    let mut sec = Section::new_code(".text", vec![0x48, 0x8D, 0x05, 0, 0, 0, 0, 0xC3], 16);
+    let mut reloc = Relocation::new(3, "b", RelocationKind::PcRelative32, -4);
+    reloc.symbol_index = Some(index);
+    sec.relocations.push(reloc);
+    second.add_section(sec);
+    second.add_symbol(Symbol::new_defined(
+        "taker",
+        SymbolBinding::Global,
+        SymbolType::Function,
+        0,
+        0,
+        8,
+        1,
+    ));
+    let mut objects = vec![first, second];
+    assert_eq!(
+        IcfEngine::fold_sections(&mut objects, IcfMode::Safe, false),
+        0
+    );
+    assert_eq!(
+        IcfEngine::fold_sections(&mut objects, IcfMode::All, false),
+        1
+    );
+}

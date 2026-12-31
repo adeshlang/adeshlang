@@ -70,6 +70,7 @@ pub mod typed_array;
 pub mod unwind_abi;
 pub mod url;
 pub mod wasm_alloc;
+pub mod weak_instance;
 pub mod words;
 
 pub use abi::*;
@@ -611,6 +612,9 @@ impl RuntimeValue {
             }
             RuntimeValue::Enum(value) => value.to_string(),
             RuntimeValue::Object(obj) => {
+                if weak_instance::observed(self).is_some() {
+                    return "<weak>".to_string();
+                }
                 if let Some(RuntimeValue::String(class_name)) = obj.get(CLASS_TAG_KEY) {
                     let message = native_abi::is_error_class(class_name)
                         .then(|| error_message(self))
@@ -661,7 +665,7 @@ impl RuntimeValue {
             }
             RuntimeValue::BTreeMap(m) => {
                 let mut out = String::from("BTreeMap({");
-                for (i, (k, v)) in m.iter().enumerate() {
+                for (i, (k, v)) in m.sorted().into_iter().enumerate() {
                     if i > 0 {
                         out.push_str(", ");
                     }
@@ -1263,6 +1267,19 @@ pub fn with_value<R>(handle: u64, f: impl FnOnce(&RuntimeValue) -> R) -> Option<
         return Some(f(&value));
     }
     lock_shard(handle).get(&handle).map(f)
+}
+
+/// Look at the value of a table handle without changing how it is stored. A
+/// typed array is seen as an empty array. Instances in slots are not seen.
+pub(crate) fn peek_value<R>(handle: u64, f: impl FnOnce(&RuntimeValue) -> R) -> Option<R> {
+    if !is_handle_tagged(handle) {
+        return None;
+    }
+    if let Some(value) = immediate::decode(handle) {
+        return Some(f(&value));
+    }
+    let shard = HANDLE_SHARDS[shard_index(handle)].lock();
+    shard.values.get(&handle).map(|entry| f(&entry.value))
 }
 
 /// The integer that a table handle stands for. Instances and typed arrays are
@@ -1969,6 +1986,10 @@ pub fn unpack_aot_arg(raw: u64) -> RuntimeValue {
     if let Some(v) = arc_get_runtime_value(raw) {
         return v;
     }
+    // A block from `alloc` is an address, even when its bytes look like text.
+    if raw_memory::is_tracked_pointer(raw) {
+        return RuntimeValue::U64(raw);
+    }
     if let Some(s) = guess_string(raw) {
         return RuntimeValue::String(s);
     }
@@ -2373,6 +2394,9 @@ fn pretty_print_inner(
                 );
             }
         }
+        RuntimeValue::Object(obj) if obj.len() == 1 && obj.contains_key(weak_instance::KEY) => {
+            output.push_str("<weak>");
+        }
         RuntimeValue::Object(obj) => {
             if obj.keys().all(|k| k == CLASS_TAG_KEY) {
                 let _ = write!(
@@ -2426,7 +2450,11 @@ fn pretty_print_inner(
             print_array_impl(&items, options, output, depth, current_indent);
         }
         RuntimeValue::BTreeMap(m) => {
-            print_object_impl(m, options, output, depth, current_indent);
+            let mut ordered = crate::fields::FieldMap::new();
+            for (name, value) in m.sorted() {
+                ordered.insert(name.clone(), value.clone());
+            }
+            print_object_impl(&ordered, options, output, depth, current_indent);
         }
         RuntimeValue::BinaryHeap(_) => {
             let _ = write!(
@@ -2541,8 +2569,7 @@ fn print_object_impl(
     );
 
     let new_indent = current_indent + 1;
-    let mut keys: Vec<_> = obj.keys().filter(|k| k.as_str() != CLASS_TAG_KEY).collect();
-    keys.sort();
+    let keys: Vec<_> = obj.keys().filter(|k| k.as_str() != CLASS_TAG_KEY).collect();
 
     let max_key_len = if options.align_values {
         keys.iter().map(|k| k.len()).max().unwrap_or(0)
@@ -2613,7 +2640,7 @@ pub unsafe extern "C" fn aot_make_object(args_ptr: *const u64, arg_count: usize)
         }
 
         let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
-        let mut obj = BTreeMap::new();
+        let mut obj = FieldMap::new();
         let mut replaced = Vec::new();
 
         for chunk in args.chunks(2) {
@@ -2926,6 +2953,9 @@ pub unsafe extern "C" fn aot_unbox(handle: u64) -> u64 {
     // Callers use this for untyped values. The bits of a float, or a zero for
     // null, would be indistinguishable from an integer, and a container stays
     // the handle it is.
+    if immediate::is_text(handle) {
+        return handle;
+    }
     match with_value(handle, scalar_word) {
         Some(Some(word)) => word,
         Some(None) => handle,
@@ -2940,6 +2970,9 @@ pub unsafe extern "C" fn aot_unbox(handle: u64) -> u64 {
 pub extern "C" fn aot_unbox_caught(handle: u64) -> u64 {
     let is_other =
         |value: &RuntimeValue| matches!(value, RuntimeValue::Bool(_) | RuntimeValue::Char(_));
+    if immediate::is_text(handle) {
+        return handle;
+    }
     if immediate::is_immediate(handle) && with_arg(handle, is_other) {
         handle
     } else {
@@ -3629,6 +3662,9 @@ pub extern "C" fn aot_print_string(value: u64, newline: i64) -> u64 {
             return 0;
         }
 
+        if raw_memory::is_tracked_pointer(value) {
+            return crate::native_output::aot_print_u64(value, newline);
+        }
         if value >= 0x10000 {
             crate::native_output::aot_print_cstr(value as *const c_char, newline);
         } else if newline != 0 {
@@ -4236,6 +4272,23 @@ pub(crate) fn named_element(container: u64, key: &str) -> Option<RuntimeValue> {
     }
 }
 
+/// Run `f` on `container[key]` of an object, null if there is no such key. The
+/// rules of [`with_value`] apply.
+pub(crate) fn with_named_element<R>(
+    container: u64,
+    key: &str,
+    f: impl FnOnce(&RuntimeValue) -> R,
+) -> Option<R> {
+    if !is_plain(container) {
+        return None;
+    }
+    let shard = lock_shard(container);
+    match &shard.values.get(&container)?.value {
+        RuntimeValue::Object(fields) => Some(f(fields.get(key).unwrap_or(&RuntimeValue::Null))),
+        _ => None,
+    }
+}
+
 /// `container[key]` of an object, without a copy of either.
 pub(crate) fn keyed_element(container: u64, key: u64) -> Option<RuntimeValue> {
     if !is_plain(container) {
@@ -4265,6 +4318,17 @@ pub(crate) fn element_at(
 }
 
 fn aot_get_index_impl(container_handle: u64, index_handle: u64) -> u64 {
+    if raw_memory::is_tracked_pointer(container_handle) {
+        let index = match unpack_index(index_handle) {
+            RuntimeValue::Int(index) => index,
+            other => other.as_i64().unwrap_or(i64::MIN),
+        };
+        let loaded = raw_memory::aot_pointer_load(container_handle, index);
+        if loaded == INDEX_ERROR_WORD {
+            return loaded;
+        }
+        return aot_store_value(RuntimeValue::Int(loaded as i64));
+    }
     if let Some(element) = keyed_element(container_handle, index_handle) {
         return aot_store_value(element);
     }
@@ -4327,6 +4391,21 @@ pub unsafe extern "C" fn aot_set_index(
 }
 
 fn aot_set_index_impl(container_handle: u64, index_handle: u64, val_handle: u64) -> u64 {
+    if raw_memory::is_tracked_pointer(container_handle) {
+        let index = match unpack_index(index_handle) {
+            RuntimeValue::Int(index) => index,
+            other => other.as_i64().unwrap_or(i64::MIN),
+        };
+        let value = stored_value(val_handle);
+        let Some(value) = value.as_i64() else {
+            return fail_invalid_index("pointer store requires a number");
+        };
+        let stored = raw_memory::aot_pointer_store(container_handle, index, value);
+        if stored == INDEX_ERROR_WORD {
+            return stored;
+        }
+        return container_handle;
+    }
     set_index_value(
         container_handle,
         &unpack_index(index_handle),
@@ -5149,6 +5228,8 @@ pub extern "C" fn adesh_rt_weak_drop(handle: u64) -> u64 {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TrackedKind {
     Scope,
+    /// Memory from `alloc`. Only these blocks are raw pointers.
+    Raw,
     Closure,
     Enum,
 }
@@ -5157,6 +5238,8 @@ enum TrackedKind {
 struct TrackedAllocation {
     scope_token: u64,
     size: usize,
+    /// Width of one element. `alloc` and `alloc<u8>` use 1.
+    elem_size: usize,
     kind: TrackedKind,
     /// OS thread key from `thread_key()` — never `std::thread::ThreadId`
     /// (that path needs Rust TLS, which freestanding Mach-O lacks).
@@ -5240,33 +5323,60 @@ pub extern "C" fn adesh_rt_scope_enter_i686(scope_id: u32) -> u32 {
     adesh_rt_scope_enter(i64::from(scope_id)) as u32
 }
 
+fn alloc_tracked_kind(size: i64, kind: TrackedKind) -> i64 {
+    let Ok(size) = usize::try_from(size) else {
+        return 0;
+    };
+    if size == 0 {
+        return 0;
+    }
+    let ptr = unsafe { crate::wasm_alloc::raw_malloc(size) };
+    if ptr.is_null() {
+        return 0;
+    }
+    let (_scope_id, scope_token) =
+        with_tracked_scope_stack(|stack| stack.last().copied().unwrap_or((0, 0)));
+    lock_tracked_allocations().insert(
+        ptr as usize,
+        TrackedAllocation {
+            scope_token,
+            size,
+            elem_size: 1,
+            kind,
+            thread_id: thread_key(),
+            enum_names: None,
+        },
+    );
+    ptr as i64
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_alloc_tracked(size: i64, _metadata_ptr: i64) -> i64 {
-    ffi_guard(|| {
-        let Ok(size) = usize::try_from(size) else {
-            return 0;
-        };
-        if size == 0 {
-            return 0;
-        }
-        let ptr = unsafe { crate::wasm_alloc::raw_malloc(size) };
-        if ptr.is_null() {
-            return 0;
-        }
-        let (_scope_id, scope_token) =
-            with_tracked_scope_stack(|stack| stack.last().copied().unwrap_or((0, 0)));
-        lock_tracked_allocations().insert(
-            ptr as usize,
-            TrackedAllocation {
-                scope_token,
-                size,
-                kind: TrackedKind::Scope,
-                thread_id: thread_key(),
-                enum_names: None,
-            },
-        );
-        ptr as i64
-    })
+    ffi_guard(|| alloc_tracked_kind(size, TrackedKind::Scope))
+}
+
+/// Memory from `alloc(n)`: `n` bytes that a raw pointer may read and write.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_rt_alloc_raw(size: i64, _metadata_ptr: i64) -> i64 {
+    ffi_guard(|| alloc_tracked_kind(size, TrackedKind::Raw))
+}
+
+/// `count` elements of `elem_size` bytes. `p[i]` is then element `i`.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_rt_alloc_elements(count: i64, elem_size: i64) -> i64 {
+    let Some(bytes) = count.checked_mul(elem_size) else {
+        return 0;
+    };
+    if elem_size <= 0 {
+        return 0;
+    }
+    let pointer = adesh_rt_alloc_raw(bytes, 0);
+    if pointer != 0
+        && let Some(block) = lock_tracked_allocations().get_mut(&(pointer as usize))
+    {
+        block.elem_size = elem_size as usize;
+    }
+    pointer
 }
 
 /// Allocate and track a closure environment `[fn_ptr, captures...]` that may
@@ -5291,6 +5401,7 @@ pub extern "C" fn adesh_rt_alloc_closure(size: i64) -> *mut core::ffi::c_void {
             TrackedAllocation {
                 scope_token: 0,
                 size,
+                elem_size: 1,
                 kind: TrackedKind::Closure,
                 thread_id: thread_key(),
                 enum_names: None,
@@ -5324,6 +5435,7 @@ pub extern "C" fn adesh_rt_alloc_scoped_closure(size: i64) -> *mut core::ffi::c_
             TrackedAllocation {
                 scope_token,
                 size,
+                elem_size: 1,
                 kind: TrackedKind::Closure,
                 thread_id: thread_key(),
                 enum_names: None,
@@ -5354,6 +5466,7 @@ pub extern "C" fn adesh_rt_alloc_enum(size: i64) -> *mut core::ffi::c_void {
             TrackedAllocation {
                 scope_token: 0,
                 size,
+                elem_size: 1,
                 kind: TrackedKind::Enum,
                 thread_id: thread_key(),
                 enum_names: None,
@@ -5823,6 +5936,9 @@ pub extern "C" fn aot_typeof(handle: u64) -> *const c_char {
         };
         return name.as_ptr();
     }
+    if weak_instance::observed(&val).is_some() {
+        return c"weak".as_ptr();
+    }
     if let RuntimeValue::Object(map) = &val
         && let Some(RuntimeValue::String(name)) =
             map.get("__type__").or_else(|| map.get(CLASS_TAG_KEY))
@@ -6222,6 +6338,7 @@ pub extern "C" fn aot_parallel_for_each(start: i64, end: i64, callback: u64) -> 
         let chunk = total / threads + i64::from(total % threads != 0);
         let error = std::sync::Arc::new(RuntimeMutex::new(None));
         let first_error = std::sync::Arc::clone(&error);
+        let _threads = typed_array::OtherThreads::enter();
         AdeshThreadPool::global().parallel_for_each(start, end, chunk, move |i| {
             if callback.try_call(&[i]).is_some() {
                 return true;
@@ -6233,6 +6350,7 @@ pub extern "C" fn aot_parallel_for_each(start: i64, end: i64, callback: u64) -> 
             }
             false
         });
+        drop(_threads);
         let thrown = error.lock().take();
         if thrown.is_none() {
             return 0;
@@ -6486,13 +6604,18 @@ fn method_in_place(
             "len" | "length" => RuntimeValue::Int(map.len() as i64),
             "keys" => {
                 let keys = map
-                    .keys()
-                    .map(|k| RuntimeValue::String(k.to_string()))
+                    .sorted()
+                    .into_iter()
+                    .map(|(k, _)| RuntimeValue::String(k.to_string()))
                     .collect();
                 RuntimeValue::Array(keys)
             }
             "values" => {
-                let vals = map.values().cloned().collect();
+                let vals = map
+                    .sorted()
+                    .into_iter()
+                    .map(|(_, value)| value.clone())
+                    .collect();
                 RuntimeValue::Array(vals)
             }
             "clear" => {
@@ -6833,7 +6956,10 @@ fn call_text_method(target: u64, method: &str, raw_args: &[u64]) -> Option<u64> 
         [pattern_word] => immediate::text(*pattern_word, &mut pattern),
         _ => None,
     };
-    let search = |text: &str| sequence_methods::search(text, method, pattern?);
+    let search = |text: &str| match method {
+        "split" => Some(sequence_methods::split(text, pattern?)),
+        _ => sequence_methods::search(text, method, pattern?),
+    };
     let found = match short {
         Some(text) => search(text),
         None => match &lock_shard(target).values.get(&target)?.value {
@@ -6877,6 +7003,56 @@ fn call_text_method(target: u64, method: &str, raw_args: &[u64]) -> Option<u64> 
     })
 }
 
+/// `push` and `pop` of an array in the handle table. `None`, and nothing
+/// happened, for everything else.
+fn call_array_method(
+    target: u64,
+    method: &str,
+    raw_args: &[u64],
+    want_result: bool,
+) -> Option<u64> {
+    if !is_plain(target) {
+        return None;
+    }
+    match (method, raw_args) {
+        ("push" | "append", [item]) => {
+            let is_array = matches!(
+                lock_shard(target).values.get(&target)?.value,
+                RuntimeValue::Array(_)
+            );
+            if !is_array {
+                return None;
+            }
+            let mut item = Some(stored_value(*item));
+            let outcome = with_value_mut(target, |value| {
+                let RuntimeValue::Array(items) = value else {
+                    return None;
+                };
+                items.extend(item.take());
+                Some(if want_result {
+                    RuntimeValue::Array(items.clone())
+                } else {
+                    RuntimeValue::Null
+                })
+            });
+            // An item that was not stored is dropped here, after the lock.
+            drop(item);
+            outcome.flatten().map(aot_store_value)
+        }
+        ("pop", []) => {
+            let outcome = with_value_mut(target, |value| match value {
+                RuntimeValue::Array(items) => Some(items.pop()),
+                _ => None,
+            });
+            Some(match outcome.flatten()? {
+                Some(last) => aot_store_value(last),
+                None => fail_invalid_index("Cannot pop from empty array"),
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Call a method of a runtime value. `want_result` is false when the caller
 /// drops the result: a changed receiver is then not returned a second time.
 fn call_named_method(
@@ -6885,7 +7061,12 @@ fn call_named_method(
     raw_args: &[u64],
     want_result: bool,
 ) -> u64 {
-    if let Some(result) = call_text_method(target_handle, method_name, raw_args) {
+    if weak_instance::is_operation(method_name) {
+        return weak_instance::call(target_handle, method_name);
+    }
+    if let Some(result) = call_array_method(target_handle, method_name, raw_args, want_result)
+        .or_else(|| call_text_method(target_handle, method_name, raw_args))
+    {
         return result;
     }
     let args: Vec<RuntimeValue> = raw_args.iter().map(|&h| stored_value(h)).collect();

@@ -1044,7 +1044,7 @@ pub enum Value {
     /// Dynamic array with metadata tracking (length, capacity, element type)
     DynArray(Box<DynamicArray>), // DynArray is used for dynamic arrays
     Tuple(Vec<Value>), // Tuple is used for tuples
-    Object(std::sync::Arc<HashMap<String, Value>>), // Object is used for objects
+    Object(std::sync::Arc<crate::utils::collections::ObjectMap<Value>>), // insertion order
     Set(Vec<Value>),   // Set is used for sets
     Complex(f64, f64), // Complex is used for complex numbers
     // Fixed-width integer types (unsigned)
@@ -1087,6 +1087,11 @@ pub enum Value {
     Weak(WeakRef),
     /// Lazy range iterator (start, end, step) — avoids allocating a full Vec
     LazyRange(f64, f64, f64),
+}
+
+/// Whether `map` holds a weak reference to an instance made by compiled code.
+pub(crate) fn is_weak_instance_object(map: &crate::utils::collections::ObjectMap<Value>) -> bool {
+    map.len() == 1 && map.contains_key(adesh_runtime::weak_instance::KEY)
 }
 
 impl fmt::Debug for Value {
@@ -1186,6 +1191,7 @@ impl Value {
                     write!(f, ")")
                 }
             }
+            Object(map) if is_weak_instance_object(map) => write!(f, "<weak>"),
             Object(map) => {
                 let is_method_instance = !map.is_empty()
                     && map
@@ -1195,7 +1201,7 @@ impl Value {
                     write!(f, "<Collection Instance>")
                 } else {
                     write!(f, "{{")?;
-                    let fields = adesh_runtime::fields::in_print_order(map);
+                    let fields = adesh_runtime::fields::in_print_order(map.iter());
                     let mut first = true;
                     for (k, v) in fields {
                         if !first {
@@ -1246,6 +1252,7 @@ impl Value {
                     strong, weak, val
                 )
             }
+            Weak(wr) if wr.is_of_instance() => write!(f, "<weak>"),
             Weak(wr) => {
                 let strong = wr.strong_count();
                 let weak = wr.weak_count();
@@ -1724,7 +1731,7 @@ pub struct UserInterface {
 #[derive(Clone)]
 pub struct UserInstance {
     pub class_name: String,
-    pub fields: Arc<RwLock<HashMap<String, Value>>>,
+    pub fields: Arc<RwLock<crate::utils::collections::ObjectMap<Value>>>,
     pub class: Arc<UserClass>,
     pub prop_cache: Arc<RwLock<HashMap<String, Value>>>,
     /// Optional optimized field storage using computed layout
@@ -1799,7 +1806,7 @@ impl UserInstance {
         let field_order = class.declared_field_order();
         Self {
             class_name,
-            fields: Arc::new(RwLock::new(HashMap::default())),
+            fields: Arc::new(RwLock::new(crate::utils::collections::ObjectMap::default())),
             class: Arc::new(class),
             prop_cache: Arc::new(RwLock::new(HashMap::default())),
             layout: None,
@@ -2061,7 +2068,7 @@ mod instance_packing_tests {
 
         let mut inst = UserInstance {
             class_name: "Test".into(),
-            fields: Arc::new(RwLock::new(HashMap::default())),
+            fields: Arc::new(RwLock::new(crate::utils::collections::ObjectMap::default())),
             class: Arc::new(UserClass {
                 name: "Test".into(),
                 methods: HashMap::default(),

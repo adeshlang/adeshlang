@@ -1705,8 +1705,8 @@ b.t.push(3);
 print(b);
 print(Big { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }.g);
 "#,
-        "190 31.5\ntrue false\n4 s7\n{__struct: \"L\", a: {__struct: \"P\", n: 4, x: 1.5}, s: \"s7\"}\n\
-         8 3 3\n1\ncaught\n4\n{__struct: \"B\", flag: true, small: 200, t: [1, 2, 3]}\n7",
+        "190 31.5\ntrue false\n4 s7\n{a: {x: 1.5, n: 4, __struct: \"P\"}, s: \"s7\", __struct: \"L\"}\n\
+         8 3 3\n1\ncaught\n4\n{small: 200, flag: true, t: [1, 2, 3], __struct: \"B\"}\n7",
     );
 }
 
@@ -1718,8 +1718,8 @@ fn an_integer_in_a_float_field_of_a_struct_literal_is_a_float() {
          let p = P { x: 3, n: 2 }; print(p.x / 2, p);\n\
          let q = make(); print(q.x / 2, q);\n\
          q.x = 7; print(q.x / 2, q);",
-        "1.5 {__struct: \"P\", n: 2, x: 3.0}\n2.5 {__struct: \"P\", n: 1, x: 5.0}\n\
-         3.5 {__struct: \"P\", n: 1, x: 7.0}",
+        "1.5 {x: 3.0, n: 2, __struct: \"P\"}\n2.5 {x: 5.0, n: 1, __struct: \"P\"}\n\
+         3.5 {x: 7.0, n: 1, __struct: \"P\"}",
     );
 }
 
@@ -2230,6 +2230,47 @@ print(x_of(a), a.next.x);
         r#"6 5
 11 5"#,
     );
+}
+
+/// Fast arrays and slots come back once every thread has been joined.
+#[test]
+fn arrays_and_fields_work_after_threads_were_joined() {
+    let source = r#"
+class A { x: i64; constructor(x) { this.x = x; } }
+fn work(xs: [i64], a: A) {
+    for (i in 0..xs.length) { xs[i] = xs[i] + 1; a.x = a.x + xs[i]; }
+    xs.push(a.x);
+    return new A(a.x);
+}
+let xs: [i64] = [1, 2, 3];
+let a = work(xs, new A(0));
+print(xs, a.x);
+let t = spawn(fn() { let ys: [i64] = [4, 5]; let b = work(ys, new A(1)); return b.x + ys.length; });
+print(t.join());
+a = work(xs, a);
+print(xs, a.x);
+Parallel.forEach(0, 64, fn(i) { let zs: [i64] = [i, i]; work(zs, new A(0)); });
+a = work(xs, a);
+print(xs, a.x);
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    for opt in ["-O0", "-O2", "-O3", "--adesh-njit"] {
+        let output = if opt.starts_with("--") {
+            let mut run = adesh();
+            run.args(["run", "--quiet", opt]).arg(&program);
+            run.output().unwrap()
+        } else {
+            build_and_run(&program, dir.path(), opt)
+        };
+        assert!(output.status.success(), "{opt}: {}", text(&output.stderr));
+        assert_eq!(
+            text(&output.stdout),
+            "[2, 3, 4, 9] 9\n15\n[3, 4, 5, 10, 31] 31\n[4, 5, 6, 11, 32, 89] 89",
+            "{opt}"
+        );
+    }
 }
 
 /// `true` became `1` and a character its code where no type was known.
@@ -3909,7 +3950,7 @@ fn characters_are_texts_on_every_engine() {
     assert_prints(
         r#"struct T { c: char, n: int } let t = T { c: 'x', n: 1 }; print(t.c, t); let z = t.c; print(z); let h = fn(c: char): bool { return c > 'm'; }; print(h('z'), h('a')); for c in "hi" { let d: char = 'h'; print(c == d); }
 "#,
-        "x {__struct: \"T\", c: 'x', n: 1}\nx\ntrue false\ntrue\nfalse",
+        "x {c: 'x', n: 1, __struct: \"T\"}\nx\ntrue false\ntrue\nfalse",
     );
     assert_prints(
         r#"print('a' + "b", "a" + 'b', 'a' == 'a', 'a' == "a", "a" == 'a', 'a' != 'b'); let c = 'x'; print(c, c + "y", typeof(c)); let l = [c, 'y']; print(l, l.indexOf('y'), l.includes('x')); let d = {"k": 'z'}; print(d, d["k"] == 'z');
@@ -6189,7 +6230,7 @@ fn main() {
 main();
 "#,
         "{a: 9, b: \"x\", c: \"text that is long\", k1: 4} 9 null 4 9\n590\n\
-         {m: 1, n: 2} 4 14\n5 5\n{a: {b: 7, c: [1, 2]}} 2\n\
+         {n: 2, m: 1} 4 14\n5 5\n{a: {b: 7, c: [1, 2]}} 2\n\
          [6, 2, 4] [0.5, \"s\", null, true]\ncaught no",
     );
 }
@@ -6653,6 +6694,57 @@ fn a_function_can_return_raw_memory() {
     }
 }
 
+/// `*p` is the first element, `alloc<T>` keeps elements of `T`, a `*u8`
+/// parameter can be indexed, and printing a pointer shows its address.
+#[test]
+fn raw_pointers_agree_on_every_engine() {
+    assert_prints(
+        r#"unsafe {
+            let p = alloc(2);
+            p[0] = 7;
+            *p = 9;
+            print(*p, p[0]);
+            free(p);
+        }"#,
+        "9 9",
+    );
+    assert_prints(
+        r#"unsafe {
+            let p = alloc<i32>(2);
+            p[0] = 1000;
+            p[1] = -2;
+            print(p[0], p[1], *p);
+            free(p);
+        }"#,
+        "1000 -2 1000",
+    );
+    assert_prints(
+        r#"fn first(p: *u8): int { unsafe { return p[0]; } }
+        unsafe {
+            let p = alloc(1);
+            p[0] = 4;
+            print(first(p));
+            free(p);
+        }"#,
+        "4",
+    );
+    // The address is a number. An empty text was what `--adesh-njit` printed.
+    let source = r#"unsafe { let p = alloc(1); print(p); free(p); }"#;
+    for (engine, output) in on_every_engine(source) {
+        let printed = text(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{engine}: {:?}\n{}",
+            output.status,
+            text(&output.stderr)
+        );
+        assert!(
+            printed.parse::<u64>().is_ok_and(|address| address != 0),
+            "{engine} printed `{printed}` for a pointer"
+        );
+    }
+}
+
 /// Destructors of what a container holds run when it ends, the last one first.
 /// The interpreter ran none of them, and executables the first one first.
 #[test]
@@ -6694,4 +6786,455 @@ fn a_container_destroys_its_instances() {
         };
         assert_eq!(text(&output.stdout), expected, "{engine}");
     }
+}
+
+/// Float operations have an encoding on AArch64 and RISC-V.
+#[test]
+fn floats_compile_for_aarch64_and_riscv() {
+    let source = r#"
+struct P { x: f64; y: f32; };
+fn mix(a: f64, b: f64) -> f64 {
+    let c = (a + b) * (a - b) / 2.0;
+    return -c;
+}
+fn single(a: f32, b: f32) -> f32 {
+    let c: f32 = a * b + 0.5;
+    return -c;
+}
+fn compare(a: f64, b: f64) -> i64 {
+    let n: i64 = 0;
+    if (a == b) { n = n + 1; }
+    if (a != b) { n = n + 2; }
+    if (a < b) { n = n + 4; }
+    if (a <= b) { n = n + 8; }
+    if (a > b) { n = n + 16; }
+    if (a >= b) { n = n + 32; }
+    return n;
+}
+fn convert(n: i64, u: u64, x: f64, s: f32) -> i64 {
+    let a = n as f64;
+    let b = u as f64;
+    let c = n as f32;
+    let d = x as f32;
+    let e = s as f64;
+    print(a, b, c, d, e, x as u64, s as i64);
+    return x as i64;
+}
+fn many(n: i64) -> f64 {
+    let a: [f64] = [1.5, 2.5, 3.5];
+    let total: f64 = 0.0;
+    for (i in 0..n) { total = total + a[i] * 0.5; }
+    return total;
+}
+class C { v: f64; constructor(v: f64) { this.v = v; } };
+fn grow(start: f64) -> f64 {
+    let c = new C(start);
+    let x: f64 = c.v;
+    while (x < 10.0) { x = x + 1.0; }
+    let add = fn(y: f64) -> f64 { return y + x; };
+    let t = x > 1.0 && x != 4.0 ? add(1.0) : 0.0;
+    let f: [f32] = [1.0, 2.0];
+    f[0] = f[1] + 0.25;
+    print(f[0] < f[1], x % 3.0);
+    return t;
+}
+fn main() {
+    let p = P { x: 1.25, y: 2.5 };
+    print(mix(p.x, 3.0), single(p.y, 1.5), compare(p.x, 1.0));
+    print(convert(3, 4, p.x, p.y), many(3), grow(p.x));
+}
+main();
+"#;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let program = dir.path().join("program.adesh");
+    std::fs::write(&program, source).unwrap();
+    for target in ["aarch64-unknown-linux-gnu", "riscv64gc-unknown-linux-gnu"] {
+        for opt in ["-O0", "-O2", "-O3"] {
+            let build = adesh()
+                .args(["build", opt, "--emit=obj", "--target", target, "-o"])
+                .arg(dir.path().join("program.o"))
+                .arg(&program)
+                .output()
+                .unwrap();
+            assert!(
+                build.status.success(),
+                "{target} {opt}: {}{}",
+                text(&build.stdout),
+                text(&build.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn weak_references_to_instances_do_not_keep_them() {
+    let program = |body: &str| {
+        format!(
+            r#"class N {{
+            fn init(n) {{ this.n = n; this.next = null; this.back = null; }}
+            fn me() {{ return weak this; }}
+            fn drop() {{ print("drop", this.n); }}
+        }}
+        fn alive(w) {{ return w.is_alive(); }}
+        {body}
+        print("end");"#
+        )
+    };
+    let run = |body: &str, expected: &str| assert_prints(&program(body), expected);
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let b = new N(2);
+            a.next = b;
+            b.back = weak a;
+            print(b.back.is_alive(), alive(b.back));
+            let up = b.back.upgrade();
+            print(up.n, b.back.upgrade().n);
+            weak w = b;
+            print(w.is_alive(), w == (weak b));
+        } f();"#,
+        "true true\n1 1\ntrue true\ndrop 1\ndrop 2\nend",
+    );
+    run(
+        r#"fn f() {
+            let holder = new N(9);
+            {
+                let c = new N(3);
+                holder.back = weak c;
+                print(holder.back.is_alive());
+            }
+            print(holder.back.is_alive(), holder.back.upgrade());
+        } f();"#,
+        "true\ndrop 3\nfalse null\ndrop 9\nend",
+    );
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let w = a.me();
+            let ws = [weak a];
+            print(w.upgrade().n, ws[0].is_alive(), ws[0].upgrade().n);
+            w.upgrade();
+            let u = w.upgrade();
+            if (u != null) { print(u.n); }
+        } f();
+        fn g() {
+            let list = [new N(2)];
+            let v = weak list[0];
+            print(v.is_alive());
+        } g();"#,
+        "1 true 1\n1\ndrop 1\ntrue\ndrop 2\nend",
+    );
+    run(
+        r#"fn f() {
+            try { print(weak 5); } catch (e) { print("not an instance"); }
+            let a = new N(1);
+            let w = weak a;
+            try { print(w.strong_count()); } catch (e) { print("no count"); }
+            let x = 3;
+            try { print(x.is_alive()); } catch (e) { print("no reference"); }
+            try { print(null.upgrade()); } catch (e) { print("null"); }
+        } f();"#,
+        "not an instance\nno count\nno reference\nnull\ndrop 1\nend",
+    );
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let w = weak a;
+            print(w);
+            print(typeof w);
+            print([w]);
+        } f();"#,
+        "<weak>\nweak\n[<weak>]\ndrop 1\nend",
+    );
+    run(
+        r#"fn f() {
+            let a = new N(1);
+            let w = weak a;
+            weak v = a;
+            print(alive(w), alive(w), alive(v), alive(v));
+            let u = w.upgrade();
+            print(u.n);
+        } f();"#,
+        "true true true true\n1\ndrop 1\nend",
+    );
+    // Shared references keep their meaning in the same program.
+    run(
+        r#"fn f() {
+            share s = 5;
+            weak sw = s;
+            print(sw.is_alive(), alive(sw));
+            let up = sw.upgrade();
+            print(up.strong_count());
+            let a = new N(1);
+            a.back = weak a;
+            print(a.back.is_alive(), alive(a.back), a.back.upgrade().n);
+        } f();"#,
+        "true true\n2\ntrue true 1\ndrop 1\nend",
+    );
+    // What such an upgrade gives is released like any other.
+    run(
+        r#"fn count(w) { let u = w.upgrade(); return u.strong_count(); }
+        fn observe(x) { let seen = weak x; return seen.is_alive(); }
+        fn f() {
+            share s = 5;
+            weak sw = s;
+            print(count(sw), s.strong_count());
+            { let u = (weak s).upgrade(); print(u.strong_count()); }
+            print(observe(sw), s.strong_count(), s.weak_count());
+            let a = new N(1);
+            let w = weak a;
+            let b = w.upgrade();
+            print(b.n, observe(a));
+        } f();"#,
+        "2 1\n2\ntrue 1 1\n1 true\ndrop 1\nend",
+    );
+}
+
+/// A class field declared as a narrow integer refuses a number that does not
+/// fit, whoever stores it.
+#[test]
+fn narrow_class_fields_check_their_range() {
+    assert_prints(
+        r#"
+class Byte {
+  v: u8 = 0;
+  w: i16;
+  constructor(x) { this.w = x; }
+  fn set(n) { this.v = n; }
+}
+class Sub extends Byte { constructor(x) { super(x); } }
+class Other { v: i64 = 0; }
+class Pair { p: u8; q: i8; constructor(p, q) { this.p = p; this.q = q; } }
+class Bad { z: u8 = id(256); }
+fn id(x) { return x; }
+fn put(o, n) { o.v = n; return o.v; }
+fn main() {
+  let b = new Byte(id(5));
+  print(b.w);
+  b.v = id(255);
+  try { b.v = id(256); print("no"); } catch (e) { print("range", b.v); }
+  try { b.v++; print("no"); } catch (e) { print("inc", b.v); }
+  try { b.v += 1; print("no"); } catch (e) { print("add", b.v); }
+  try { b.set(id(-1)); print("no"); } catch (e) { print("method", b.v); }
+  try { b.v = id(1.5); print("no"); } catch (e) { print("fraction", b.v); }
+  b.v = id(7.0); print(b.v);
+  try { print(put(new Sub(1), id(300))); } catch (e) { print("sub"); }
+  print(put(new Other(), id(300)));
+  let o = {v: 1}; o.v = id(300); print(o.v);
+  try { let p = new Pair(id(1), id(128)); print(p.q); } catch (e) { print("pair"); }
+  let p = new Pair(id(9), id(-128)); print(p.p, p.q);
+  try { let x = new Bad(); print(x.z); } catch (e) { print("default"); }
+  let n: i64 = 40000;
+  try { b.w = n; print("no"); } catch (e) { print("typed", b.w); }
+}
+main();
+"#,
+        "5\nrange 255\ninc 255\nadd 255\nmethod 255\nfraction 255\n7\nsub\n300\n300\n\
+         pair\n9 -128\ndefault\ntyped 5",
+    );
+    let types: [(&str, i64, i64); 6] = [
+        ("i8", -128, 127),
+        ("i16", -32768, 32767),
+        ("i32", -2147483648, 2147483647),
+        ("u8", 0, 255),
+        ("u16", 0, 65535),
+        ("u32", 0, 4294967295),
+    ];
+    let mut source = String::from("fn id(x) { return x; }\n");
+    let mut expected = Vec::new();
+    for (ty, lo, hi) in types {
+        source.push_str(&format!(
+            "class F{ty} {{ f: {ty} = 0; }}\n\
+             fn t{ty}() {{ let c = new F{ty}();\n\
+             for (n in [{lo}, {hi}, {}, {}]) {{\n\
+             try {{ c.f = id(n); print(c.f); }} catch (e) {{ print(\"error\", c.f); }} }} }}\n\
+             t{ty}();\n",
+            lo - 1,
+            hi + 1
+        ));
+        expected.push(format!("{lo}\n{hi}\nerror {hi}\nerror {hi}"));
+    }
+    assert_prints(&source, &expected.join("\n"));
+    assert_fails(
+        "class C { a: u8 = 0; }\nfn id(x) { return x; }\nlet c = new C(); print(\"start\");\n\
+         c.a = id(256); print(\"UNREACHABLE\");",
+        "start",
+        "out of range for u8",
+    );
+}
+
+#[test]
+fn dictionaries_keep_insertion_order() {
+    assert_prints(
+        r#"
+        let o = {b: 1, a: 2, c: 3};
+        println(o);
+        println(o.keys());
+        println(o.values());
+        o.a = 9;
+        println(o);
+        o.d = 4;
+        println(o.keys());
+        println({a: 1, b: 2} == {b: 2, a: 1});
+        "#,
+        "{b: 1, a: 2, c: 3}\n[\"b\", \"a\", \"c\"]\n[1, 2, 3]\n{b: 1, a: 9, c: 3}\n[\"b\", \"a\", \"c\", \"d\"]\ntrue",
+    );
+}
+
+#[test]
+fn json_keeps_object_key_order() {
+    let source = r#"
+        let o = {b: 1, a: 2};
+        println(JSON.stringify(o));
+        let parsed = JSON.parse("{\"z\":1,\"y\":2,\"x\":3}");
+        println(parsed.keys());
+    "#;
+    let expected = "{\"b\":1,\"a\":2}\n[\"z\", \"y\", \"x\"]";
+    for args in [
+        ["run", "--backend=interpreter", "--quiet"],
+        ["run", "--njit", "--quiet"],
+        ["run", "--adesh-njit", "--quiet"],
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("program.adesh");
+        std::fs::write(&program, source).unwrap();
+        let output = adesh().args(args).arg(&program).output().unwrap();
+        assert_eq!(text(&output.stdout), expected, "{}", args[1]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+    }
+}
+
+/// `split`, `push` and `pop` of untyped arrays, keys of dictionaries and caught
+/// short texts.
+#[test]
+fn split_untyped_containers_and_caught_texts() {
+    assert_prints(
+        r#"fn id(x) { return x; }
+fn main() {
+  print("a b  c".split(" "));
+  print("a--b--".split("--"));
+  print("é,ü".split(","));
+  print("".split(","));
+  let a = id([1, "two"]);
+  a.push(3);
+  print(a.push("four"));
+  print(a.pop(), a.pop(), a);
+  a[0] = 9;
+  print(a[0]);
+  let d = id({ x: 1 });
+  d["x"] = 2;
+  d["y"] = "z";
+  print(d["x"], d["y"], d["q"]);
+  try { throw "x"; } catch (e) { print(e, e.len()); }
+  try { throw "é"; } catch (e) { print(e); }
+  try { throw true; } catch (e) { print(e); }
+  try { throw 5; } catch (e) { print(e + 1); }
+  let none = id([]);
+  try { none.pop(); } catch (e) { print(e); }
+}
+main();
+"#,
+        r#"["a", "b", "", "c"]
+["a", "b", ""]
+["é", "ü"]
+[""]
+[1, "two", 3, "four"]
+four 3 [1, "two"]
+9
+2 z null
+x 1
+é
+true
+6
+Cannot pop from empty array"#,
+    );
+}
+
+#[test]
+fn ordered_fields_survive_untyped_array_round_trip() {
+    assert_prints(
+        r#"
+        let items = [];
+        items.push({z: 7, a: 2});
+        let item = items.pop();
+        print(item.z, item.a);
+        "#,
+        "7 2",
+    );
+}
+
+#[test]
+fn weak_declarations_distinguish_instances_from_shared_values() {
+    assert_prints(
+        r#"class N {
+            fn init(n) { this.n = n; }
+            fn drop() { print("drop", this.n); }
+        }
+        fn other() {
+            share a = 42;
+            weak v = a;
+            print(v.is_alive());
+        }
+        fn f() {
+            share s = 5;
+            weak sw = s;
+            let a = new N(1);
+            weak v = a;
+            print(v.is_alive(), sw.is_alive(), v.upgrade().n);
+        }
+        other();
+        f();
+        print("end");"#,
+        "true\ntrue true 1\ndrop 1\nend",
+    );
+}
+
+#[test]
+fn returned_weak_survives_intervening_call() {
+    assert_prints(
+        r#"fn observe() {
+            share x = 5;
+            weak w = x;
+            print(w.is_alive());
+            return w;
+        }
+        fn main() {
+            weak dead = observe();
+            print(dead.is_alive());
+        }
+        main();"#,
+        "true\nfalse",
+    );
+}
+
+#[test]
+fn narrow_class_rejects_dynamic_strings_without_mutating() {
+    assert_prints(
+        r#"class B { v: u8 = 1; }
+        fn id(n) { return n; }
+        fn main() {
+            let q = new B();
+            try { q.v = id("bad"); print("accepted"); }
+            catch(e) { print("rejected", q.v); }
+            try { q.v = id(true); print("accepted"); }
+            catch(e) { print("rejected", q.v); }
+        }
+        main();"#,
+        "rejected 1\nrejected 1",
+    );
+}
+
+#[test]
+fn narrow_struct_rejects_dynamic_overflow_without_mutating() {
+    assert_prints(
+        r#"struct Q { a: i64; u: u8; };
+        fn id(n) { return n; }
+        fn main() {
+            let q = Q { a: 7, u: 1 };
+            try { q.u = id(300); print("accepted"); }
+            catch(e) { print("rejected", q.u); }
+        }
+        main();"#,
+        "rejected 1",
+    );
 }

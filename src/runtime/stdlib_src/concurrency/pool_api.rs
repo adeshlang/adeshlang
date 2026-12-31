@@ -4,7 +4,6 @@
 use super::helpers::*;
 use crate::parsing::ast::{BuiltinEnv, Value};
 use crate::runtime::thread;
-use rustc_hash::FxHashMap as HashMap;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -31,7 +30,7 @@ struct PoolInner {
 }
 
 pub fn thread_pool_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, args| {
         let n = args
             .first()
@@ -74,7 +73,7 @@ fn make_pool(workers: usize) -> Value {
             inner.cvar.notify_all();
         }
     }
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let p = inner.clone();
     insert_fn(&mut m, "execute", move |_env, args| {
         let func = require_fn(&args, 0, "ThreadPool.execute")?;
@@ -271,7 +270,7 @@ fn run_job(job: Job) {
 }
 
 fn make_future(jr: Arc<JobResult>) -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     let j = jr.clone();
     insert_fn(&mut m, "get", move |_env, _args| {
         let mut g = j.value.lock().map_err(|e| e.to_string())?;
@@ -474,10 +473,10 @@ pub fn builtin_parallel_each(env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Resu
 }
 
 pub fn concurrent_queue_type() -> Value {
-    let mut m = HashMap::default();
+    let mut m = crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, "new", |_env, _args| {
         let q: Arc<Mutex<VecDeque<CrossThread>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let mut o = HashMap::default();
+        let mut o = crate::utils::collections::ObjectMap::default();
         let qq = q.clone();
         insert_fn(&mut o, "push", move |_env, args| {
             qq.lock()

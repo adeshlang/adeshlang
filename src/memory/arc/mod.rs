@@ -7,6 +7,7 @@ pub mod shared_object;
 pub use shared_object::{
     SharedObject, StrongRef, WeakRef, allocate_share, clone_weak, create_weak_from_strong,
     invoke_arc_method, is_alive, is_arc_method, strong_count, try_upgrade_weak, weak_count,
+    weak_instance, weak_of,
 };
 
 pub type ArcId = u64;

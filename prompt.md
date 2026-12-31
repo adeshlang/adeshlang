@@ -98,8 +98,6 @@ that an engine never gives up, so their destructor does not run:
 The rules are in `src/parsing/kept_values.rs`. When in doubt it keeps a value: never
 trade that for a use after release.
 
-A3. **Order of dictionaries**: `docs/OBJECT_KEY_ORDER_PLAN.md`.
-
 A4. **A second error during cleanup.** When a `defer` throws while another error is on
 its way, the interpreter and the JITs go on with the newer error; executables stop with
 "double exception during unwind cleanup". Tests expect that stop
@@ -113,25 +111,58 @@ but of other types (a compile error in compiled code; in the interpreter, a lite
 `1` counts as `f64` and does not match `int`), and overloaded functions outside of
 classes, which no engine has: the last declaration wins in the type checker.
 
-A6. **Raw pointers.** `p[i]` is byte `i` of the block, checked against its size, on
-every engine (`crates/adesh-runtime/src/raw_memory.rs`, test
-`raw_memory_is_checked_byte_by_byte`), and a function can return a block. Left: in
-`--njit`, `*p` gives the pointer; `alloc<T>(n)` with elements wider than a byte works only
-in `--njit`; the interpreter refuses to read `*p`; and `--adesh-njit` prints a pointer from
-`alloc` as an empty text.
+A6. **Raw pointers.** Done on this branch: `*p` reads the first element, `alloc<T>(n)`
+reserves `n` elements on every engine, a `*u8` parameter can be indexed, and printing
+a pointer shows its address. Tests: `raw_pointers_agree_on_every_engine`.
 
 ## Group B: after the merge, one PR each
 
-B1. Objects that refer to each other in a circle are never freed. Write a design
-first: weak references exist, a cycle collector is a decision for the user.
-B2. Fast arrays and slots end when the program starts a thread. This is the largest
-gain left for real programs, and the riskiest: show that no data race is possible.
-B3. `split`, `throw` and `catch`, untyped arrays and dictionaries are slow.
-B4. Floating point on AArch64 and RISC-V, where most such programs are rejected.
-B5. Range checks for numbers in class fields of a narrow type.
-B6. Linker: read each input once, link in parallel with the same output for any
-number of threads, fold sections by comparing relocations, and use or delete
-`IncrementalState`.
+B1. `weak instance` observes a class instance without keeping it alive, on every
+engine (`src/parsing/weak_instances.rs`, `crates/adesh-runtime/src/weak_instance.rs`,
+`src/backends/common/builtins/weak_instance.rs`, test
+`weak_references_to_instances_do_not_keep_them`). `is_alive()` and `upgrade()` work;
+`strong_count()` and `weak_count()` are errors. Left: cycles without a weak link are
+still never freed (a cycle collector is a decision for the user); compiled code mishandles
+class methods named `is_alive`, `upgrade`, `strong_count` or `weak_count`, and in
+such a program also those of a weak instance reference; and
+`--adesh-njit` keeps an instance that an untyped variable got from a function that
+returns `w.upgrade()`.
+B2. Fast arrays and slots come back once every started thread has been joined and
+after `Parallel.forEach` (`enter_threads` and `exit_threads` in
+`crates/adesh-runtime/src/typed_array.rs`, test
+`arrays_and_fields_work_after_threads_were_joined`, on executables and
+`--adesh-njit`; the interpreter has no `join` for a spawned thread). Left: they are off while other
+threads run, for good if a thread is never joined or the async runtime starts, and
+`Parallel.forEach` is a compile error in executables after `import Parallel`. A
+change here must show that no data race is possible.
+B3. In executables, splitting at one character, catching a text of at most eight bytes,
+`push` and `pop` of an untyped array, and reading a dictionary field copy less
+(`crates/adesh-runtime/src/sequence_methods.rs`, `words.rs`, `lib.rs`, test
+`split_untyped_containers_and_caught_texts`). At `-O2`, 20,000 rounds took 71.2, 5.66, 68.9 and 21.8 million instructions for
+those programs, from 92.3, 35.3, 90.7 and 28.4 million at `7c79f5b0`.
+Left: a longer pattern, a longer caught text, writing a field and indexing an untyped array
+still copy, and both JITs give `["a", "b"]` for `"ab".split("")` where the interpreter
+and executables give `["", "a", "b", ""]`.
+B4. Floating point on AArch64 and RISC-V is encoded
+(`crates/adesh-codegen/src/targets/`, tests `*_floats_compute_what_the_machine_ir_says`
+and `floats_compile_for_aarch64_and_riscv`). Left: AArch64 has no `Mod` and no `And`,
+`Or` or `Xor` with a constant, which conversions to and from narrow integers need;
+RISC-V rejects conditional branches farther than 4 KiB and flags from another block;
+both reject a stack parameter kept in a stack slot; and no floating-point source
+program was run on either. A float outside the range of an integer type saturates in
+the interpreter and on these two targets, wraps or gives the smallest `i64` on x86-64
+in the Adesh JIT and executables, and ends `--njit` with an illegal instruction.
+B5. Range checks for numbers in class fields declared `i8`, `i16`, `i32`, `u8`, `u16`
+or `u32` work on every engine (`src/parsing/narrow_fields.rs`, test
+`narrow_class_fields_check_their_range`). Left: `--njit` does not check narrow struct
+fields; compiled code does not check class fields declared `u64`, `i64`, `u128` or
+`i128`; and compiled code stores `null`, text or a boolean in a narrow class field
+where the interpreter sometimes raises "found another type".
+B6. Linker: each input is read once, inputs and archive members are parsed in
+parallel with the same output for any number of threads (`linker/src/parallel.rs`,
+`linker/tests/link_inputs_test.rs`), folding compares relocations and unwind
+information (`linker/src/icf.rs`), and `IncrementalState` keys a cache of linked
+output for `adeshlink --incremental`. Left: layout and relocation use one thread.
 B7. Release builds on Windows and macOS were never tested. Someone has to run them
 there; exceptions are the risk, see 1.4 of the guide.
 

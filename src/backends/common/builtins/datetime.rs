@@ -488,7 +488,7 @@ pub(crate) fn runtime_time_parse(args: &[RuntimeValue]) -> RuntimeValue {
                     .and_then(|n| Some(n.and_utc().fixed_offset()))
             })
     {
-        let mut obj = crate::utils::collections::FastMap::default();
+        let mut obj = crate::utils::collections::ObjectMap::default();
         obj.insert(
             "epoch_sec".to_string(),
             RuntimeValue::BigInt(num_bigint::BigInt::from(ndt.timestamp())),
@@ -510,7 +510,7 @@ pub(crate) fn runtime_time_parse_rfc3339(args: &[RuntimeValue]) -> RuntimeValue 
 
     use chrono::{DateTime, Offset};
     if let Ok(dt) = DateTime::parse_from_rfc3339(&input) {
-        let mut obj = crate::utils::collections::FastMap::default();
+        let mut obj = crate::utils::collections::ObjectMap::default();
         obj.insert(
             "epoch_sec".to_string(),
             RuntimeValue::BigInt(num_bigint::BigInt::from(dt.timestamp())),

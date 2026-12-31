@@ -477,7 +477,7 @@ fn test_linux_elf_archive_symbol_index_resolution() {
     let mut archive = adesh_linker::archive::ar::Archive {
         path: test_dir.join("libhelper.a"),
         members: Vec::new(),
-        symbol_index: std::collections::HashMap::new(),
+        symbol_index: Default::default(),
     };
     archive.add_file("helper.adob", helper_bytes);
     let ar_bytes = archive.encode_gnu();

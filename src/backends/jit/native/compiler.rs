@@ -367,6 +367,7 @@ impl NativeJitCompiler {
         // Phase 3: Finalize the module
         self.module.finalize_definitions().unwrap();
 
+        super::runtime_bridge::register_jit_narrow_fields(&lir_module.narrow_fields);
         for class in lir_module.class_names.iter() {
             let mut fields = Vec::new();
             let mut next = Some(class);
@@ -4786,6 +4787,21 @@ impl NativeJitCompiler {
                             };
                             Self::call_runtime_fn_1(builder, module, symbol, value)?;
                         }
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        value_map.insert(*dst, zero);
+                        value_types.insert(*dst, AotValueType::Int);
+                    }
+                    "aot_release_upgraded" | "aot_release_weak" => {
+                        let handle = args
+                            .first()
+                            .and_then(|id| value_map.get(id).copied())
+                            .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                        let symbol = if builtin_name == "aot_release_upgraded" {
+                            "jit_release_upgraded"
+                        } else {
+                            "jit_release_weak"
+                        };
+                        let _ = Self::call_runtime_fn_1(builder, module, symbol, handle)?;
                         let zero = builder.ins().iconst(types::I64, 0);
                         value_map.insert(*dst, zero);
                         value_types.insert(*dst, AotValueType::Int);

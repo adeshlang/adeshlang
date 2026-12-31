@@ -6,7 +6,6 @@
 //! standalone AOT execute with identical native networking and async semantics.
 
 use crate::parsing::ast::Value;
-use crate::utils::collections::StringMap;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::phase20_async::{arg_i64, arg_string, insert_fn, tag_int_future, tag_str_future};
@@ -49,7 +48,7 @@ pub fn resolve_phase21_stdlib_module(path: &str) -> Option<Value> {
 
 /// Extend the `std:net` namespace map with Phase 21 TCP/UDP/error APIs.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn extend_net_namespace(m: &mut StringMap<Value>) {
+pub fn extend_net_namespace(m: &mut crate::utils::collections::ObjectMap<Value>) {
     use adesh_runtime::net::c_abi::*;
 
     insert_fn(m, &["last_error", "lastError"], |_, _| {
@@ -149,12 +148,13 @@ pub fn extend_net_namespace(m: &mut StringMap<Value>) {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn extend_net_namespace(_m: &mut StringMap<Value>) {}
+pub fn extend_net_namespace(_m: &mut crate::utils::collections::ObjectMap<Value>) {}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn build_dns_namespace() -> Value {
     use adesh_runtime::net::c_abi::*;
-    let mut m: StringMap<Value> = StringMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, &["lookup"], |_, args| {
         Ok(tag_str_future(adesh_dns_lookup(str_arg(&args, 0))))
     });
@@ -193,7 +193,8 @@ pub fn build_dns_namespace() -> Value {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn build_tls_namespace() -> Value {
     use adesh_runtime::net::c_abi::*;
-    let mut m: StringMap<Value> = StringMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, &["client_config_new", "clientConfigNew"], |_, _| {
         Ok(Value::I64(adesh_tls_client_config_new()))
     });
@@ -313,7 +314,8 @@ pub fn build_tls_namespace() -> Value {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn build_http_namespace() -> Value {
     use adesh_runtime::net::c_abi::*;
-    let mut m: StringMap<Value> = StringMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, &["client_new", "clientNew"], |_, _| {
         Ok(Value::I64(adesh_http_client_new()))
     });
@@ -704,7 +706,8 @@ pub fn build_http_namespace() -> Value {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn build_atp_namespace() -> Value {
     use adesh_runtime::net::c_abi::*;
-    let mut m: StringMap<Value> = StringMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, &["listen"], |_, args| {
         if args.len() >= 2 {
             Ok(Value::I64(adesh_atp_listen_host_port(
@@ -788,7 +791,8 @@ pub fn build_atp_namespace() -> Value {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn build_websocket_namespace() -> Value {
     use adesh_runtime::net::c_abi::*;
-    let mut m: StringMap<Value> = StringMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     insert_fn(&mut m, &["connect"], |_, args| {
         Ok(tag_int_future(adesh_ws_connect(
             str_arg(&args, 0),
@@ -868,7 +872,8 @@ pub fn build_websocket_namespace() -> Value {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn build_diagnostics_namespace() -> Value {
     use adesh_runtime::net::c_abi::*;
-    let mut m: StringMap<Value> = StringMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     // Thread-local last-error helpers (also on `std:net`) so WASM/WASI
     // programs can read NET-E### codes without importing raw sockets.
     insert_fn(&mut m, &["last_error", "lastError"], |_, _| {

@@ -8,13 +8,12 @@
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::stdlib::registry::BuiltinRegistry;
 use once_cell::sync::Lazy;
-use rustc_hash::FxHashMap as HashMap;
 use std::time::Instant;
 
 /// Shared NativeFn module for `import Time` / Cranelift stdlib lookup.
 /// Exposes wall-clock `epochMillis` / `now_ms` used by three-engine parity.
 pub fn build_time_module_object() -> Value {
-    let mut methods = HashMap::default();
+    let mut methods = crate::utils::collections::ObjectMap::default();
     methods.insert(
         "epochMillis".to_string(),
         Value::Function(NativeFn(std::sync::Arc::new(builtin_time_epoch))),
@@ -62,7 +61,7 @@ pub fn register(registry: &mut BuiltinRegistry) {
         "system",
         "Time namespace",
         |_env: &mut dyn BuiltinEnv, _args: Vec<Value>| {
-            let mut methods = HashMap::default();
+            let mut methods = crate::utils::collections::ObjectMap::default();
             methods.insert(
                 "now".to_string(),
                 Value::Function(NativeFn(std::sync::Arc::new(builtin_time_now))),
@@ -280,7 +279,8 @@ fn builtin_date(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, St
     } else {
         value_to_i128(&args[0]).ok_or_else(|| "Date(ms) expects number or bigint".to_string())?
     };
-    let mut m: HashMap<String, Value> = HashMap::default();
+    let mut m: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     m.insert(
         "__date_ts".into(),
         Value::BigInt(num_bigint::BigInt::from(ts_ms)),
@@ -483,7 +483,7 @@ fn builtin_time_parse(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Val
     let ndt = NaiveDateTime::parse_from_str(input, &translated)
         .map_err(|e| format!("Parse error: {}", e))?;
 
-    let mut methods = HashMap::default();
+    let mut methods = crate::utils::collections::ObjectMap::default();
     methods.insert(
         "epoch_sec".to_string(),
         Value::BigInt(num_bigint::BigInt::from(ndt.and_utc().timestamp())),
@@ -510,7 +510,7 @@ fn builtin_time_parse_rfc3339(
     use chrono::{DateTime, Offset};
     let dt = DateTime::parse_from_rfc3339(input).map_err(|e| format!("Parse error: {}", e))?;
 
-    let mut methods = HashMap::default();
+    let mut methods = crate::utils::collections::ObjectMap::default();
     methods.insert(
         "epoch_sec".to_string(),
         Value::BigInt(num_bigint::BigInt::from(dt.timestamp())),

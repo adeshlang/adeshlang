@@ -1,6 +1,5 @@
 //! Function and method call evaluation, including constructor (New) calls
 
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::Ordering;
 
 use super::super::core::Exec;
@@ -90,7 +89,7 @@ impl Exec {
             inst.lifetime.mark_construction_complete();
             Ok(Value::Instance(inst))
         } else if let Value::Struct(s) = c {
-            let mut obj = HashMap::default();
+            let mut obj = crate::utils::collections::ObjectMap::default();
             for (i, (fname, ftype)) in s.fields.iter().enumerate() {
                 let mut val = if let Some(a) = args.get(i) {
                     self.eval_expr(a)?
@@ -128,7 +127,7 @@ impl Exec {
                 payload = Some(Value::Array(arr));
             }
             // Use default() for FxHashMap - it's already optimized
-            let mut m = HashMap::default();
+            let mut m = crate::utils::collections::ObjectMap::default();
             m.insert("__enum".into(), Value::Str(ue.name.clone()));
             m.insert("tag".into(), Value::Str(variant.clone()));
             if let Some(p) = payload {
@@ -305,7 +304,7 @@ impl Exec {
                 } else if av.len() > 1 {
                     payload = Some(Value::Array(av));
                 }
-                let mut m = HashMap::default();
+                let mut m = crate::utils::collections::ObjectMap::default();
                 m.insert("__enum".into(), Value::Str(ue.name.clone()));
                 m.insert("tag".into(), Value::Str(variant.clone()));
                 if let Some(p) = payload {
@@ -485,7 +484,7 @@ impl Exec {
                     }
                     payload = Some(Value::Array(arr));
                 }
-                let mut m = HashMap::default();
+                let mut m = crate::utils::collections::ObjectMap::default();
                 m.insert("__enum".into(), Value::Str(ue.name.clone()));
                 m.insert("tag".into(), Value::Str(variant.clone()));
                 if let Some(p) = payload {
@@ -575,7 +574,7 @@ impl Exec {
                         let remaining = remaining.clone();
                         let ns_clone = ns.clone();
                         move |env: &mut dyn BuiltinEnv, val: Value, fulfilled: bool| {
-                            let mut obj = HashMap::default();
+                            let mut obj = crate::utils::collections::ObjectMap::default();
                             if fulfilled {
                                 obj.insert("status".into(), Value::Str("fulfilled".into()));
                                 obj.insert("value".into(), val);
@@ -626,7 +625,7 @@ impl Exec {
                         }
                         other => {
                             let mut q = ns.lock().unwrap();
-                            let mut obj = HashMap::default();
+                            let mut obj = crate::utils::collections::ObjectMap::default();
                             obj.insert("status".into(), Value::Str("fulfilled".into()));
                             obj.insert("value".into(), other.clone());
                             let res_val = Value::Object(obj.into());

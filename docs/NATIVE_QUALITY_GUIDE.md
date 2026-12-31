@@ -68,7 +68,7 @@ instructions, a `throw` with its `catch` about 1,700.
 | Linux x86-64 | Tested on all engines, with random programs, and in CI |
 | Windows x64 | CI |
 | macOS, Apple Silicon and Intel | CI |
-| Linux AArch64, RISC-V 64, i686 | Random Machine IR under QEMU, and CI; most floating-point source programs are still rejected on AArch64 and RISC-V |
+| Linux AArch64, RISC-V 64, i686 | Random Machine IR and float operations under QEMU, and CI; floating-point source programs compile for AArch64 and RISC-V but were not run there |
 | i8086, AVR, DSP56000 | Encoding tests and CI |
 | Release profile | Linux x86-64 only, see 1.4 |
 
@@ -136,18 +136,25 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
 2. Overloads: several functions or methods of one name are a compile error in
    compiled code; the interpreter chooses between methods by their arguments.
 3. The differences between engines in `CURRENT_STATE.md`: destructors
-   that do not run in some cases, and the order of dictionaries.
-4. Instances that refer to each other in a circle are never freed. Endless
+   that do not run in some cases.
+4. Instances that refer to each other in a circle are never freed unless one
+   link is a weak reference (`weak instance`). Test mixed ARC and instance
+   observers with overlapping local names. Endless
    recursion can be caught, but in executables only on Linux x86-64: elsewhere
    it still ends the process.
-5. Fast arrays and slots end when a program starts a thread. A change here must
-   show that no data race is possible.
-6. `split`, `throw` and `catch`, and untyped arrays and dictionaries are slow.
-7. Floating point on AArch64 and RISC-V.
-8. Compiled code does not check the range of numbers stored in class fields
-   with a narrow type.
-9. Linker: read each input once, work in parallel, fold sections by comparing
-   their relocations, and use or remove `IncrementalState`.
+5. Fast arrays and slots are off while other threads run, and for good once the
+   async runtime starts. A change here must show that no data race is possible.
+6. A pattern of several characters, a caught text longer than eight bytes, writing a
+   dictionary field, and indexing an untyped array still copy through the handle table.
+   `"ab".split("")` differs on both JITs.
+7. AArch64 has no `%` and no bit operations with a constant, which conversions
+   between floats and narrow integers need; RISC-V rejects conditional branches
+   farther than 4 KiB. Run floating-point source programs on both.
+8. `--njit` does not check the range of numbers stored in struct fields with a
+   narrow type, and compiled code stores values that are no numbers in narrow
+   class fields where the interpreter sometimes raises an error.
+9. Linker: only parsing inputs and archive members, hashing and part of code
+   folding run in parallel; layout and relocation still use one thread.
 10. Not planned until a measurement asks for it: SSA form, splitting of live
    ranges, unrolling of short loops, a section for cold code.
 
@@ -213,6 +220,12 @@ cargo test --test native_phase7_conformance_corpus_test -- --test-threads=1
 cargo test --test phase29_ownership_execution --test phase29_ownership_stress --test phase29_class_async_safety -- --test-threads=1
 cargo test --test native_phase19_memory_lifetime_test --test native_phase19_runtime_bounds_test
 ```
+
+The job `native-quality` in `.github/workflows/ci.yml` runs
+`native_correctness_test`, `native_ownership_test`, `native_untyped_values_test`,
+`backend_parity_test`, `native_integer_semantics_test` and the gate on every pull
+request and on pushes to `main`. Run one of them locally to chase a failure of
+that job.
 
 Random programs, with seeds nobody used before. Add every seed that finds a
 difference to `REGRESSION_SEEDS`:
@@ -318,3 +331,21 @@ log and name the cause. "Flaky" is not a cause.
 A change is **done** when its test failed before and passes now, the checks in
 2.3 pass, the gate passes, all engines agree or the difference is documented,
 and the report is written.
+
+## Adjacent array accesses on x86-64
+
+After register allocation, an LEA can produce an index that differs from a
+live register by a constant. The encoder can use the original register and
+a signed byte displacement for a subsequent load or store. The LEA remains
+available to other users. Control-flow joins, landing pads, unknown effects,
+overwritten registers and unrepresentable displacements stop reuse. No
+bounds check, arithmetic check or conditional store is removed.
+
+On Linux x86-64, the native core bubble sort at size 2,000 produced checksum
+19509. With a debug compiler and runtime and AOT at O2, 101 timed runs per
+executable in shuffled order after four warmups gave medians of 3.02 ms at
+791820f8 and 1.75 ms after the addressing change. The Rust reference took
+2.19 ms. Callgrind reported 18.42 million instructions before and after.
+This is a timing improvement on one host. Keep the existing gate limits.
+The regression is
+`adjacent_indexes_use_displacements_only_while_the_source_is_live`.

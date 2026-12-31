@@ -6,7 +6,6 @@ use super::service::ServiceDiscovery;
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::runtime::stdlib_src::net::ip::IPAddress;
 use crate::stdlib::registry::BuiltinRegistry;
-use crate::utils::collections::FastMap;
 use std::sync::Arc;
 
 pub fn register_all(registry: &mut BuiltinRegistry) {
@@ -80,7 +79,7 @@ fn builtin_dns_query(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Valu
 
     let mut result_array = Vec::new();
     for rec in records {
-        let mut rec_obj = FastMap::default();
+        let mut rec_obj = crate::utils::collections::ObjectMap::default();
         rec_obj.insert(
             "name".to_string(),
             Value::Str(rec.name.to_string_canonical()),
@@ -94,7 +93,7 @@ fn builtin_dns_query(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Valu
                 Value::Str(target.to_string_canonical())
             }
             RData::MX { priority, exchange } => {
-                let mut mx_obj = FastMap::default();
+                let mut mx_obj = crate::utils::collections::ObjectMap::default();
                 mx_obj.insert("priority".to_string(), Value::Number(priority as f64));
                 mx_obj.insert(
                     "exchange".to_string(),
@@ -111,7 +110,7 @@ fn builtin_dns_query(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Valu
                 expire,
                 minimum,
             } => {
-                let mut soa_obj = FastMap::default();
+                let mut soa_obj = crate::utils::collections::ObjectMap::default();
                 soa_obj.insert(
                     "primaryNs".to_string(),
                     Value::Str(mname.to_string_canonical()),
@@ -128,7 +127,7 @@ fn builtin_dns_query(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Valu
                 Value::Object(Arc::new(soa_obj))
             }
             RData::CAA { flags, tag, value } => {
-                let mut caa_obj = FastMap::default();
+                let mut caa_obj = crate::utils::collections::ObjectMap::default();
                 caa_obj.insert("flags".to_string(), Value::Number(flags as f64));
                 caa_obj.insert("tag".to_string(), Value::Str(tag));
                 caa_obj.insert("value".to_string(), Value::Str(value));
@@ -183,7 +182,7 @@ fn builtin_dns_discover(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<V
 
     let mut result_array = Vec::new();
     for ep in endpoints {
-        let mut ep_obj = FastMap::default();
+        let mut ep_obj = crate::utils::collections::ObjectMap::default();
         ep_obj.insert("host".to_string(), Value::Str(ep.host));
         ep_obj.insert("port".to_string(), Value::Number(ep.port as f64));
         ep_obj.insert("priority".to_string(), Value::Number(ep.priority as f64));
@@ -201,7 +200,7 @@ pub fn build_dns_module_object() -> Value {
 
 #[allow(dead_code)]
 fn build_dns_module_object_legacy() -> Value {
-    let mut dns_obj = FastMap::default();
+    let mut dns_obj = crate::utils::collections::ObjectMap::default();
 
     dns_obj.insert(
         "resolve".to_string(),
@@ -224,14 +223,14 @@ fn build_dns_module_object_legacy() -> Value {
     dns_obj.insert(
         "Policy".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut map = FastMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             map.insert("deny_loopback".to_string(), Value::Bool(false));
             map.insert("deny_private".to_string(), Value::Bool(false));
 
             map.insert(
                 "denyLoopback".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _args| {
-                    let mut p_map = FastMap::default();
+                    let mut p_map = crate::utils::collections::ObjectMap::default();
                     p_map.insert("deny_loopback".to_string(), Value::Bool(true));
                     p_map.insert("deny_private".to_string(), Value::Bool(false));
                     Ok(Value::Object(Arc::new(p_map)))
@@ -241,7 +240,7 @@ fn build_dns_module_object_legacy() -> Value {
             map.insert(
                 "denyPrivateNetworks".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _args| {
-                    let mut p_map = FastMap::default();
+                    let mut p_map = crate::utils::collections::ObjectMap::default();
                     p_map.insert("deny_loopback".to_string(), Value::Bool(false));
                     p_map.insert("deny_private".to_string(), Value::Bool(true));
                     Ok(Value::Object(Arc::new(p_map)))
@@ -256,7 +255,7 @@ fn build_dns_module_object_legacy() -> Value {
     dns_obj.insert(
         "Resolver".to_string(),
         Value::Function(NativeFn(Arc::new(|_, _| {
-            let mut res_obj = FastMap::default();
+            let mut res_obj = crate::utils::collections::ObjectMap::default();
             res_obj.insert(
                 "query".to_string(),
                 Value::Function(NativeFn(Arc::new(builtin_dns_query))),
@@ -268,7 +267,7 @@ fn build_dns_module_object_legacy() -> Value {
             res_obj.insert(
                 "servers".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| {
-                    let mut res = FastMap::default();
+                    let mut res = crate::utils::collections::ObjectMap::default();
                     res.insert(
                         "query".to_string(),
                         Value::Function(NativeFn(Arc::new(builtin_dns_query))),
@@ -283,7 +282,7 @@ fn build_dns_module_object_legacy() -> Value {
             res_obj.insert(
                 "timeout".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| {
-                    let mut res = FastMap::default();
+                    let mut res = crate::utils::collections::ObjectMap::default();
                     res.insert(
                         "query".to_string(),
                         Value::Function(NativeFn(Arc::new(builtin_dns_query))),
@@ -298,7 +297,7 @@ fn build_dns_module_object_legacy() -> Value {
             res_obj.insert(
                 "retries".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| {
-                    let mut res = FastMap::default();
+                    let mut res = crate::utils::collections::ObjectMap::default();
                     res.insert(
                         "query".to_string(),
                         Value::Function(NativeFn(Arc::new(builtin_dns_query))),
@@ -313,7 +312,7 @@ fn build_dns_module_object_legacy() -> Value {
             res_obj.insert(
                 "cache".to_string(),
                 Value::Function(NativeFn(Arc::new(|_, _| {
-                    let mut res = FastMap::default();
+                    let mut res = crate::utils::collections::ObjectMap::default();
                     res.insert(
                         "query".to_string(),
                         Value::Function(NativeFn(Arc::new(builtin_dns_query))),
@@ -330,7 +329,7 @@ fn build_dns_module_object_legacy() -> Value {
         }))),
     );
 
-    let mut type_obj = FastMap::default();
+    let mut type_obj = crate::utils::collections::ObjectMap::default();
     type_obj.insert("A".to_string(), Value::Str("A".to_string()));
     type_obj.insert("AAAA".to_string(), Value::Str("AAAA".to_string()));
     type_obj.insert("CNAME".to_string(), Value::Str("CNAME".to_string()));

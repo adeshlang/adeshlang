@@ -978,6 +978,22 @@ println(area(3, 2));  // 6
 
 Methods work the same way: the default value is the one of the method that runs.
 
+### Order of Dictionaries and Objects
+
+A dictionary, object or map keeps the order in which its keys were first
+inserted. Printing it, asking for `keys`, `values` or `entries`, looping with
+`for`, and `JSON.stringify` all follow that order. Updating a key keeps its
+place. A `BTreeMap` is the exception: it prints and lists keys sorted by name.
+Two objects are equal when they have the same keys and values, even if the
+order differs.
+
+```adesh
+let o = {b: 1, a: 2, c: 3};
+println(o);        // {b: 1, a: 2, c: 3}
+println(o.keys()); // ["b", "a", "c"]
+o.a = 9;           // a stays in the middle
+```
+
 ### Arrays and Dictionaries as Arguments
 
 A function works on the array, set or dictionary that the caller's variable

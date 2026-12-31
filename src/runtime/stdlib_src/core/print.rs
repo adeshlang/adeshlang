@@ -1,7 +1,6 @@
 use crate::execution::runtime::pretty_print::{PrettyPrintOptions, pretty_print};
 use crate::parsing::ast::{BuiltinEnv, Value};
 use crate::stdlib::registry::BuiltinRegistry;
-use rustc_hash::FxHashMap as HashMap;
 use std::io::Write as IoWrite;
 
 pub fn register(registry: &mut BuiltinRegistry) {
@@ -161,7 +160,8 @@ fn builtin_print(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, S
 fn builtin_println(env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     // call print with end="\n"
     let mut xs = args.clone();
-    let mut opts: HashMap<String, Value> = HashMap::default();
+    let mut opts: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     opts.insert("end".to_string(), Value::Str("\n".to_string()));
     xs.push(Value::Object(std::sync::Arc::new(opts)));
     builtin_print(env, xs)
@@ -179,7 +179,7 @@ fn builtin_eprint(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, 
     Ok(Value::Null)
 }
 
-fn parse_print_options(args: &[Value]) -> (&[Value], HashMap<String, Value>) {
+fn parse_print_options(args: &[Value]) -> (&[Value], crate::utils::collections::ObjectMap<Value>) {
     if let Some(Value::Object(opts)) = args.last() {
         let is_options = !opts.is_empty()
             && opts.keys().all(|key| {
@@ -204,7 +204,7 @@ fn parse_print_options(args: &[Value]) -> (&[Value], HashMap<String, Value>) {
             return (values, options);
         }
     }
-    (args, HashMap::default())
+    (args, crate::utils::collections::ObjectMap::default())
 }
 
 /// Write values with ANSI styling directly to writer (zero-copy when possible)

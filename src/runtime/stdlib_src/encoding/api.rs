@@ -2,7 +2,6 @@
 
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::runtime::stdlib_src::registry::BuiltinRegistry;
-use crate::utils::collections::FastMap;
 use std::sync::Arc;
 
 use super::base64 as b64;
@@ -1169,7 +1168,7 @@ fn builtin_detect_bom(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Val
 fn builtin_remove_bom(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     let bytes = value_to_bytes(args.get(0).ok_or("removeBom requires (bytes)")?)?;
     let (bom_kind, clean_bytes) = bom::remove_bom(&bytes);
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert("bom".to_string(), Value::Str(bom_kind.name().to_string()));
     map.insert("bytes".to_string(), bytes_to_value(clean_bytes));
     Ok(Value::Object(Arc::new(map)))
@@ -1187,7 +1186,7 @@ fn builtin_create_binary_writer(
     _args: Vec<Value>,
 ) -> Result<Value, String> {
     let _writer = binary::BinaryWriter::new();
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     // We store a stateful writer in native closures or return a simple builder map
     map.insert("writeU8".to_string(), Value::Str("writeU8".to_string()));
@@ -1200,7 +1199,7 @@ fn builtin_create_binary_reader(
 ) -> Result<Value, String> {
     let bytes = value_to_bytes(args.get(0).ok_or("createBinaryReader requires (bytes)")?)?;
     let reader = binary::BinaryReader::new(bytes);
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
     map.insert(
         "remaining".to_string(),
         Value::Number(reader.remaining() as f64),
@@ -1213,7 +1212,7 @@ fn builtin_create_binary_reader(
 // ----------------------------------------------------------------------------
 
 pub fn build_encoding_module_object() -> Value {
-    let mut map = FastMap::default();
+    let mut map = crate::utils::collections::ObjectMap::default();
 
     map.insert(
         "utf8Encode".to_string(),

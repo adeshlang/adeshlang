@@ -45,7 +45,7 @@ pub(super) fn register(stmts: &[Stmt]) {
 }
 
 pub(super) fn instance(class: &str) -> Value {
-    let mut fields = FastMap::default();
+    let mut fields = crate::utils::collections::ObjectMap::default();
     fields.insert("__class".into(), Value::Str(class.into()));
     Value::Object(std::sync::Arc::new(fields))
 }

@@ -591,7 +591,8 @@ fn builtin_fsql(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, St
             }
         }
         let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-        let mut row: HashMap<String, Value> = HashMap::default();
+        let mut row: crate::utils::collections::ObjectMap<Value> =
+            crate::utils::collections::ObjectMap::default();
         row.insert("name".into(), Value::Str(name));
         row.insert("ext".into(), Value::Str(ex));
         row.insert("isFile".into(), Value::Bool(is_file));
@@ -613,7 +614,8 @@ fn builtin_tx(env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Strin
                 .as_any_mut()
                 .downcast_mut::<crate::execution::runtime::Interpreter>()
                 .unwrap();
-            let mut methods: HashMap<String, Value> = HashMap::default();
+            let mut methods: crate::utils::collections::ObjectMap<Value> =
+                crate::utils::collections::ObjectMap::default();
             methods.insert(
                 "write".into(),
                 Value::Function(NativeFn(Arc::new({
@@ -716,7 +718,8 @@ fn builtin_tx(env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, Strin
 fn builtin_snapshot(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value, String> {
     ensure_arity(args.len(), 1, "fs.snapshot(name)")?;
     let name = expect_str(&args[0], "name")?;
-    let mut map: HashMap<String, Value> = HashMap::default();
+    let mut map: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     let base = std::env::current_dir().unwrap_or(PathBuf::from("."));
     let mut stack = vec![base];
     while let Some(dir) = stack.pop() {
@@ -732,7 +735,8 @@ fn builtin_snapshot(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value
             }
         }
     }
-    let mut out: HashMap<String, Value> = HashMap::default();
+    let mut out: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     out.insert("name".into(), Value::Str(name));
     out.insert("files".into(), Value::Object(Arc::new(map)));
     Ok(Value::Object(Arc::new(out)))
@@ -845,7 +849,7 @@ fn to_u8(v: &Value) -> Result<u8, String> {
 
 pub fn register_all(registry: &mut BuiltinRegistry) {
     registry.register("fs", "fs", "Filesystem namespace", |_env, _| {
-        let mut methods = HashMap::default();
+        let mut methods = crate::utils::collections::ObjectMap::default();
         methods.insert(
             "read".to_string(),
             Value::Function(NativeFn(Arc::new(builtin_read_text))),
@@ -963,7 +967,7 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
             Value::Function(NativeFn(Arc::new(builtin_fsql))),
         );
 
-        let mut path_methods = HashMap::default();
+        let mut path_methods = crate::utils::collections::ObjectMap::default();
         path_methods.insert(
             "join".to_string(),
             Value::Function(NativeFn(Arc::new(builtin_path_join))),
@@ -986,7 +990,7 @@ pub fn register_all(registry: &mut BuiltinRegistry) {
         );
         methods.insert("path".to_string(), Value::Object(Arc::new(path_methods)));
 
-        let mut async_methods = HashMap::default();
+        let mut async_methods = crate::utils::collections::ObjectMap::default();
         async_methods.insert(
             "read".to_string(),
             Value::Function(NativeFn(Arc::new(builtin_async_read))),

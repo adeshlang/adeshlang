@@ -18,17 +18,24 @@ pub struct MachineIRVerifier;
 impl MachineIRVerifier {
     /// Verify all structural and semantic invariants of a MachineFunction.
     pub fn verify(func: &MachineFunction) -> Result<(), CodegenError> {
-        Self::verify_blocks(func, MachineBlock::side_exit)
+        Self::verify_blocks(func, MachineBlock::side_exit, false)
+    }
+
+    /// Verify a function for AArch64 or RISC-V, whose physical registers 0..32
+    /// are general-purpose and 32..64 hold floats.
+    pub fn verify_with_32_gprs(func: &MachineFunction) -> Result<(), CodegenError> {
+        Self::verify_blocks(func, MachineBlock::side_exit, true)
     }
 
     /// Verify a function whose registers are allocated.
     pub fn verify_allocated(func: &MachineFunction) -> Result<(), CodegenError> {
-        Self::verify_blocks(func, MachineBlock::allocated_side_exit)
+        Self::verify_blocks(func, MachineBlock::allocated_side_exit, false)
     }
 
     fn verify_blocks(
         func: &MachineFunction,
         side_exit: fn(&MachineBlock) -> Option<usize>,
+        gprs_32: bool,
     ) -> Result<(), CodegenError> {
         // 0. Verify vreg metadata tables
         for (&vreg, &width) in &func.vreg_widths {
@@ -189,7 +196,7 @@ impl MachineIRVerifier {
                     ));
                 }
 
-                Self::verify_instruction(inst, func, &block_labels)?;
+                Self::verify_instruction(inst, func, &block_labels, gprs_32)?;
 
                 if matches!(
                     inst,
@@ -255,6 +262,7 @@ impl MachineIRVerifier {
         inst: &MachineInstruction,
         func: &MachineFunction,
         labels: &HashSet<String>,
+        gprs_32: bool,
     ) -> Result<(), CodegenError> {
         match inst {
             MachineInstruction::Nop | MachineInstruction::Return | MachineInstruction::Barrier => {}
@@ -389,8 +397,8 @@ impl MachineIRVerifier {
                 }
                 Self::verify_writable_dst(dst, func)?;
                 Self::verify_operand(src, func)?;
-                Self::verify_vreg_class(dst, RegisterClass::Float, func, "FP op dst")?;
-                Self::verify_vreg_class(src, RegisterClass::Float, func, "FP op src")?;
+                Self::verify_vreg_class(gprs_32, dst, RegisterClass::Float, func, "FP op dst")?;
+                Self::verify_vreg_class(gprs_32, src, RegisterClass::Float, func, "FP op src")?;
             }
             MachineInstruction::FNeg { dst, size } => {
                 if *size != 4 && *size != 8 {
@@ -400,7 +408,7 @@ impl MachineIRVerifier {
                     ));
                 }
                 Self::verify_writable_dst(dst, func)?;
-                Self::verify_vreg_class(dst, RegisterClass::Float, func, "FNeg dst")?;
+                Self::verify_vreg_class(gprs_32, dst, RegisterClass::Float, func, "FNeg dst")?;
             }
             MachineInstruction::FCmp { lhs, rhs, size } => {
                 if *size != 4 && *size != 8 {
@@ -411,26 +419,62 @@ impl MachineIRVerifier {
                 }
                 Self::verify_operand(lhs, func)?;
                 Self::verify_operand(rhs, func)?;
-                Self::verify_vreg_class(lhs, RegisterClass::Float, func, "FCmp lhs")?;
-                Self::verify_vreg_class(rhs, RegisterClass::Float, func, "FCmp rhs")?;
+                Self::verify_vreg_class(gprs_32, lhs, RegisterClass::Float, func, "FCmp lhs")?;
+                Self::verify_vreg_class(gprs_32, rhs, RegisterClass::Float, func, "FCmp rhs")?;
             }
             MachineInstruction::FCvtIntToFloat { dst, src, .. } => {
                 Self::verify_writable_dst(dst, func)?;
                 Self::verify_operand(src, func)?;
-                Self::verify_vreg_class(dst, RegisterClass::Float, func, "FCvtIntToFloat dst")?;
-                Self::verify_vreg_class(src, RegisterClass::Gpr, func, "FCvtIntToFloat src")?;
+                Self::verify_vreg_class(
+                    gprs_32,
+                    dst,
+                    RegisterClass::Float,
+                    func,
+                    "FCvtIntToFloat dst",
+                )?;
+                Self::verify_vreg_class(
+                    gprs_32,
+                    src,
+                    RegisterClass::Gpr,
+                    func,
+                    "FCvtIntToFloat src",
+                )?;
             }
             MachineInstruction::FCvtFloatToInt { dst, src, .. } => {
                 Self::verify_writable_dst(dst, func)?;
                 Self::verify_operand(src, func)?;
-                Self::verify_vreg_class(dst, RegisterClass::Gpr, func, "FCvtFloatToInt dst")?;
-                Self::verify_vreg_class(src, RegisterClass::Float, func, "FCvtFloatToInt src")?;
+                Self::verify_vreg_class(
+                    gprs_32,
+                    dst,
+                    RegisterClass::Gpr,
+                    func,
+                    "FCvtFloatToInt dst",
+                )?;
+                Self::verify_vreg_class(
+                    gprs_32,
+                    src,
+                    RegisterClass::Float,
+                    func,
+                    "FCvtFloatToInt src",
+                )?;
             }
             MachineInstruction::FCvtFloatToFloat { dst, src, .. } => {
                 Self::verify_writable_dst(dst, func)?;
                 Self::verify_operand(src, func)?;
-                Self::verify_vreg_class(dst, RegisterClass::Float, func, "FCvtFloatToFloat dst")?;
-                Self::verify_vreg_class(src, RegisterClass::Float, func, "FCvtFloatToFloat src")?;
+                Self::verify_vreg_class(
+                    gprs_32,
+                    dst,
+                    RegisterClass::Float,
+                    func,
+                    "FCvtFloatToFloat dst",
+                )?;
+                Self::verify_vreg_class(
+                    gprs_32,
+                    src,
+                    RegisterClass::Float,
+                    func,
+                    "FCvtFloatToFloat src",
+                )?;
             }
             MachineInstruction::AtomicLoad { dst, src, size }
             | MachineInstruction::AtomicStore { dst, src, size }
@@ -486,8 +530,8 @@ impl MachineIRVerifier {
                 dst, src, vec_type, ..
             } => {
                 Self::verify_vector_type(vec_type, func)?;
-                Self::verify_vector_value(dst, vec_type, func, "vector destination")?;
-                Self::verify_vector_value(src, vec_type, func, "vector source")?;
+                Self::verify_vector_value(gprs_32, dst, vec_type, func, "vector destination")?;
+                Self::verify_vector_value(gprs_32, src, vec_type, func, "vector source")?;
             }
             MachineInstruction::VectorSelect {
                 dst,
@@ -496,13 +540,13 @@ impl MachineIRVerifier {
                 vec_type,
             } => {
                 Self::verify_vector_type(vec_type, func)?;
-                Self::verify_vector_value(dst, vec_type, func, "vector destination")?;
-                Self::verify_vector_value(src, vec_type, func, "vector source")?;
-                Self::verify_vector_value(mask, vec_type, func, "vector mask")?;
+                Self::verify_vector_value(gprs_32, dst, vec_type, func, "vector destination")?;
+                Self::verify_vector_value(gprs_32, src, vec_type, func, "vector source")?;
+                Self::verify_vector_value(gprs_32, mask, vec_type, func, "vector mask")?;
             }
             MachineInstruction::VectorLoad { dst, src, vec_type } => {
                 Self::verify_vector_type(vec_type, func)?;
-                Self::verify_vector_value(dst, vec_type, func, "vector load destination")?;
+                Self::verify_vector_value(gprs_32, dst, vec_type, func, "vector load destination")?;
                 Self::verify_operand(src, func)?;
                 if !matches!(
                     src,
@@ -520,7 +564,7 @@ impl MachineIRVerifier {
             MachineInstruction::VectorStore { dst, src, vec_type } => {
                 Self::verify_vector_type(vec_type, func)?;
                 Self::verify_operand(dst, func)?;
-                Self::verify_vector_value(src, vec_type, func, "vector store source")?;
+                Self::verify_vector_value(gprs_32, src, vec_type, func, "vector store source")?;
                 if !matches!(
                     dst,
                     MachineOperand::Memory { .. } | MachineOperand::StackSlot(_)
@@ -536,13 +580,19 @@ impl MachineIRVerifier {
             }
             MachineInstruction::VectorBroadcast { dst, src, vec_type } => {
                 Self::verify_vector_type(vec_type, func)?;
-                Self::verify_vector_value(dst, vec_type, func, "vector broadcast destination")?;
+                Self::verify_vector_value(
+                    gprs_32,
+                    dst,
+                    vec_type,
+                    func,
+                    "vector broadcast destination",
+                )?;
                 Self::verify_operand(src, func)?;
             }
             MachineInstruction::VectorReduceAdd { dst, src, vec_type } => {
                 Self::verify_vector_type(vec_type, func)?;
                 Self::verify_operand(dst, func)?;
-                Self::verify_vector_value(src, vec_type, func, "vector reduction source")?;
+                Self::verify_vector_value(gprs_32, src, vec_type, func, "vector reduction source")?;
             }
             MachineInstruction::Custom { name, operands } => {
                 if name.is_empty() {
@@ -579,6 +629,7 @@ impl MachineIRVerifier {
     }
 
     fn verify_vreg_class(
+        gprs_32: bool,
         op: &MachineOperand,
         expected: RegisterClass,
         func: &MachineFunction,
@@ -596,7 +647,13 @@ impl MachineIRVerifier {
                 ));
             }
         } else if let MachineOperand::Register(MachineRegister::Physical(p)) = op {
-            let actual = if expected == RegisterClass::Float && (32..64).contains(&p.0) {
+            let actual = if gprs_32 {
+                if p.0 < 32 {
+                    RegisterClass::Gpr
+                } else {
+                    RegisterClass::Float
+                }
+            } else if expected == RegisterClass::Float && (32..64).contains(&p.0) {
                 // AArch64 (V0..=V31) and RISC-V (F0..=F31) encode FP/SIMD physical regs as 32..=63.
                 RegisterClass::Float
             } else {
@@ -633,13 +690,14 @@ impl MachineIRVerifier {
     }
 
     fn verify_vector_value(
+        gprs_32: bool,
         op: &MachineOperand,
         vec_type: &VectorType,
         func: &MachineFunction,
         role: &str,
     ) -> Result<(), CodegenError> {
         Self::verify_writable_dst(op, func)?;
-        Self::verify_vreg_class(op, RegisterClass::Float, func, role)?;
+        Self::verify_vreg_class(gprs_32, op, RegisterClass::Float, func, role)?;
 
         if let MachineOperand::Register(MachineRegister::Virtual(v)) = op {
             // Older lowering stages did not record vector width metadata.  If
@@ -816,6 +874,30 @@ mod tests {
             src: MachineOperand::Immediate(2),
         });
         assert!(MachineIRVerifier::verify(&func2).is_err());
+    }
+
+    #[test]
+    fn knows_the_registers_of_aarch64_and_riscv() {
+        let reg = |n| {
+            MachineOperand::Register(MachineRegister::Physical(
+                crate::machine_ir::PhysicalRegister(n),
+            ))
+        };
+        let convert = |dst, src| {
+            let mut func = MachineFunction::new("convert");
+            func.entry_block_mut()
+                .push(MachineInstruction::FCvtFloatToInt {
+                    dst: reg(dst),
+                    src: reg(src),
+                    is_f64: true,
+                    is_signed: true,
+                });
+            func.entry_block_mut().push(MachineInstruction::Return);
+            MachineIRVerifier::verify_with_32_gprs(&func)
+        };
+        assert!(convert(19, 40).is_ok());
+        assert!(convert(40, 40).is_err());
+        assert!(convert(0, 19).is_err());
     }
 
     #[test]

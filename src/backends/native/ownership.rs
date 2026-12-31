@@ -376,6 +376,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 HirExpr::Lambda(..) | HirExpr::Call(..) => Owned,
                 _ => Unknown,
             },
+            HirExpr::MethodCall(_, method, _)
+                if adesh_runtime::weak_instance::is_operation(method) =>
+            {
+                Owned
+            }
             // Returns like any other compiled function.
             HirExpr::MethodCall(target, method, _)
                 if Self::is_super_expr(target) || self.finds_method_by_class(target, method) =>
@@ -516,6 +521,10 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     fn emit_retain(&mut self, expr: &HirExpr, value: VirtualRegister) {
+        if let Some((_, retain)) = self.mixed_ownership_of(expr) {
+            self.emit_call_with_args(retain, &[value]);
+            return;
+        }
         let ty = self.infer_expr_type(expr);
         if self.func.vreg_class(value) != RegisterClass::Float && self.may_be_handle(ty.as_ref()) {
             if matches!(ty, None | Some(HirType::Any)) {
@@ -895,6 +904,9 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         self.store_run(object, 0, &run);
         self.fresh_slot = None;
+        // A heap struct starts with `__struct`. The fields were stored after
+        // it, so move the tag to the end, where the interpreter puts it.
+        self.emit_call_with_args("aot_finish_struct", &[object]);
         // The caller becomes the owner.
         self.forget_guards(guards);
         self.declare_fields(name, &unchecked, object);
@@ -1236,7 +1248,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 None | Some(HirType::Any) => true,
                 Some(declared) => self.infer_expr_type(value).as_ref() == Some(declared),
             };
-            if !self.is_ready(value) || !is_same_type || self.is_bigint_expr(value) {
+            if !self.is_ready(value)
+                || !is_same_type
+                || self.is_bigint_expr(value)
+                || self.narrow_field_table(field, value).is_some()
+            {
                 *written += usize::from(fields.is_empty());
                 break;
             }
@@ -1286,10 +1302,10 @@ impl<'a> FunctionLoweringContext<'a> {
         }
         let (defaults, new): (Vec<_>, Vec<_>) = fields.iter().partition(|(_, d)| d.is_some());
         let is_literal = |default: &HirExpr| matches!(default, HirExpr::Literal(_));
-        if !defaults
-            .iter()
-            .all(|(_, d)| d.as_ref().is_some_and(is_literal))
-        {
+        if !defaults.iter().all(|(field, d)| {
+            d.as_ref()
+                .is_some_and(|d| is_literal(d) && self.fits_narrow(class, field, d))
+        }) {
             return None;
         }
         let declared = scope.struct_fields.get(class);
@@ -1325,6 +1341,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 || !fits(param)
                 || !fits(declared(&argument.field))
                 || !new.iter().any(|(field, _)| *field == argument.field)
+                || !self.fits_narrow(class, &argument.field, value)
             {
                 return None;
             }
@@ -1385,6 +1402,117 @@ impl<'a> FunctionLoweringContext<'a> {
         self.finish_instance(object, "aot_finish_class_object");
         self.fresh_slot = None;
         Some(object)
+    }
+
+    /// The table for [`adesh_runtime::words::aot_store_narrow_field`] if
+    /// storing `value` in `field` of an object may need a range check.
+    pub(super) fn narrow_field_table(&self, field: &str, value: &HirExpr) -> Option<String> {
+        if !(self.counts_owners() || self.uses_jit_values()) {
+            return None;
+        }
+        let owners = self.scope.narrow_fields.owners(field)?;
+        if owners
+            .keys()
+            .all(|class| self.fits_narrow(class, field, value))
+        {
+            return None;
+        }
+        let owners = owners
+            .iter()
+            .map(|(class, number)| (class.as_str(), *number));
+        Some(adesh_runtime::words::narrow_field_table(field, owners))
+    }
+
+    /// Whether `value` certainly needs no range check in `field` of `class`.
+    fn fits_narrow(&self, class: &str, field: &str, value: &HirExpr) -> bool {
+        let Some(number) = self.scope.narrow_fields.kind_in(class, field) else {
+            return true;
+        };
+        let ty = match number {
+            kind::I8 => HirType::I8,
+            kind::I16 => HirType::I16,
+            kind::I32 => HirType::I32,
+            kind::U8 => HirType::U8,
+            kind::U16 => HirType::U16,
+            _ => HirType::U32,
+        };
+        if self.is_bigint_expr(value) || !self.checks_overflow() {
+            return false;
+        }
+        if self.is_int_word(value) {
+            return !self.int_store_needs_check(value, &ty);
+        }
+        // A nonnumeric expression must still be rejected if the receiver
+        // turns out to declare this field as a narrow integer.
+        false
+    }
+
+    /// [`Self::narrow_field_table`] for the default value of `field` of a new
+    /// instance of `class`.
+    pub(super) fn narrow_default_table(
+        &self,
+        class: &str,
+        field: &str,
+        value: &HirExpr,
+    ) -> Option<String> {
+        if !(self.counts_owners() || self.uses_jit_values())
+            || self.fits_narrow(class, field, value)
+        {
+            return None;
+        }
+        let number = self.scope.narrow_fields.kind_in(class, field)?;
+        Some(adesh_runtime::words::narrow_field_table(
+            field,
+            [(class, number)],
+        ))
+    }
+
+    /// Store `value` in a field that may hold a narrow integer, with a check of
+    /// its range. `table` comes from [`Self::narrow_field_table`]. The caller
+    /// still owns the object afterwards.
+    pub(super) fn lower_narrow_field_store(
+        &mut self,
+        (receiver, object): (&HirExpr, VirtualRegister),
+        table: &str,
+        value: &HirExpr,
+        declared: Option<&HirType>,
+    ) -> VirtualRegister {
+        let mut guards = Vec::new();
+        self.guard_temporary(receiver, object, &mut guards);
+        let stored = self.store_narrow_field(object, table, value, declared);
+        self.forget_guards(guards);
+        stored
+    }
+
+    /// [`Self::lower_narrow_field_store`] for an object that is held already.
+    pub(super) fn store_narrow_field(
+        &mut self,
+        object: VirtualRegister,
+        table: &str,
+        value: &HirExpr,
+        declared: Option<&HirType>,
+    ) -> VirtualRegister {
+        let (word, word_kind) = if self.counts_owners() {
+            self.lower_operand(value, declared)
+        } else if !self.is_bigint_expr(value) && self.is_int_word(value) && !is_float_type(declared)
+        {
+            let ty = self.infer_expr_type(value);
+            let word_kind = ty.as_ref().and_then(word_kind).unwrap_or(kind::INT);
+            let word = self.lower_expression(value);
+            if self.func.vreg_class(word) == RegisterClass::Float {
+                (self.float_bits(word), kind::F64)
+            } else {
+                (word, word_kind)
+            }
+        } else {
+            (self.lower_field_handle(value, declared), kind::BORROWED)
+        };
+        let table = self.literal_address(table);
+        let word_kind = self.emit_imm_vreg(word_kind as i64);
+        let result =
+            self.call_for_word("aot_store_narrow_field", &[object, table, word, word_kind]);
+        self.emit_index_error_check_of(result);
+        result
     }
 
     /// `object.field = value` for an instance or object handle.
@@ -1631,6 +1759,104 @@ impl<'a> FunctionLoweringContext<'a> {
         Some(word)
     }
 
+    /// One of the operations of [`adesh_runtime::weak_instance`].
+    pub(super) fn lower_weak_instance_call(
+        &mut self,
+        call: &HirExpr,
+        target: &HirExpr,
+        operation: &str,
+    ) -> VirtualRegister {
+        let ty = self.infer_expr_type(call);
+        // A function returning an ARC weak handle transfers its weak count.
+        // Boxing it as an integer loses the tag, and a second downgrade
+        // would reject an observer whose last strong owner has gone.
+        if operation == adesh_runtime::weak_instance::NEW_OR_ARC
+            && matches!(target, HirExpr::Call(..))
+            && matches!(self.infer_expr_type(target), Some(HirType::Weak(_)))
+        {
+            return self.lower_expression(target);
+        }
+        let mixed = match target {
+            HirExpr::MethodCall(_, method, _) => {
+                adesh_runtime::weak_instance::mixed_ownership(method)
+            }
+            _ => None,
+        };
+        if let Some((release, _)) = mixed {
+            let receiver = self.lower_expression(target);
+            let text = self.literal_address(operation);
+            let [words, count] = self.store_words(&[]);
+            let boxed = if self.counts_owners() {
+                let want_result = self.emit_imm_vreg(1);
+                self.call_for_word(
+                    "aot_call_named",
+                    &[receiver, text, words, count, want_result],
+                )
+            } else {
+                let name = self.call_for_word("aot_make_string", &[text]);
+                self.call_for_word("aot_call_method", &[receiver, name, words, count])
+            };
+            self.emit_call_with_args(release, &[receiver]);
+            self.emit_index_error_check_of(boxed);
+            if adesh_runtime::weak_instance::gives_handle(operation) {
+                return boxed;
+            }
+            if self.counts_owners() {
+                let word = self.call_for_word(unbox_symbol(ty.as_ref()), &[boxed]);
+                self.emit_call_with_args("aot_release_replaced", &[boxed, word]);
+                return word;
+            }
+            return self.call_for_word("aot_unbox", &[boxed]);
+        }
+        if self.counts_owners() {
+            let mut held = Held::default();
+            let receiver = self.lower_copied(target, &mut held);
+            let [words, count] = self.store_words(&[]);
+            let name = self.literal_address(operation);
+            let want_result = self.emit_imm_vreg(1);
+            let boxed = self.call_for_word(
+                "aot_call_named",
+                &[receiver, name, words, count, want_result],
+            );
+            self.end_held(held);
+            self.emit_index_error_check_of(boxed);
+            if adesh_runtime::weak_instance::gives_handle(operation) {
+                return boxed;
+            }
+            let word = self.call_for_word(unbox_symbol(ty.as_ref()), &[boxed]);
+            self.emit_call_with_args("aot_release_replaced", &[boxed, word]);
+            return word;
+        }
+        let receiver = self.lower_to_handle(target);
+        let text = self.literal_address(operation);
+        let name = self.call_for_word("aot_make_string", &[text]);
+        let [words, count] = self.store_words(&[]);
+        let boxed = self.call_for_word("aot_call_method", &[receiver, name, words, count]);
+        self.emit_index_error_check_of(boxed);
+        if adesh_runtime::weak_instance::gives_handle(operation) {
+            return boxed;
+        }
+        self.call_for_word("aot_unbox", &[boxed])
+    }
+
+    /// How to release and retain the value of `expr` if it may be an ARC
+    /// reference or a handle.
+    pub(super) fn mixed_ownership_of(
+        &self,
+        expr: &HirExpr,
+    ) -> Option<(&'static str, &'static str)> {
+        match expr {
+            HirExpr::MethodCall(_, method, _) => {
+                adesh_runtime::weak_instance::mixed_ownership(method)
+            }
+            HirExpr::LoadVar(name) if self.counts_owners() && !self.mixed_slots.is_empty() => {
+                let (slot, _) = self.local_vars.get(name)?;
+                self.mixed_slots.get(slot).copied()
+            }
+            _ => None,
+        }
+    }
+
     /// Call a method that no class of the program has declared for `receiver`.
     /// The caller owns the result, which is of type `ty`.
     pub(super) fn call_method_by_name(
@@ -1846,6 +2072,8 @@ impl<'a> FunctionLoweringContext<'a> {
             let params: Vec<_> = self.param_names.iter().map(String::as_str).collect();
             let kept = self.scope.kept_values.locals_of(statements, &params);
             self.kept_names.extend(kept);
+            self.reassigned_names
+                .extend(collect_assigned_names(statements));
         }
     }
 
@@ -1928,7 +2156,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 dst: MachineOperand::StackSlot(slot),
                 src: MachineOperand::Register(MachineRegister::Virtual(value)),
             });
-            if matches!(ty, Some(HirType::String)) {
+            if let Some(&(release, _)) = self.mixed_slots.get(&slot) {
+                self.emit_call_with_args(release, &[old]);
+            } else if matches!(ty, Some(HirType::String)) {
                 self.unless_short_text(old, |ctx| {
                     ctx.emit_call_with_args("aot_release_handle", &[old]);
                 });

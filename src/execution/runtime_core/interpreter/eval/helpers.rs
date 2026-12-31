@@ -141,8 +141,11 @@ pub fn value_to_display_string(val: &Value) -> String {
             s.push(']');
             s
         }
+        Value::Object(obj) if crate::parsing::ast::is_weak_instance_object(obj) => {
+            "<weak>".to_string()
+        }
         Value::Object(obj) => {
-            let fields = adesh_runtime::fields::in_print_order(obj);
+            let fields = adesh_runtime::fields::in_print_order(obj.iter());
             let mut s = String::from("{");
             for (i, (k, v)) in fields.into_iter().enumerate() {
                 if i > 0 {

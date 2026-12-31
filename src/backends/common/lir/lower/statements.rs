@@ -96,6 +96,15 @@ fn lower_stmt_parts(
                         ctx.drop_kinds
                             .insert(name.clone(), DropLoweringKind::Shared);
                     }
+                    HirExpr::MethodCall(_, method, _)
+                        if let Some((release, _)) =
+                            adesh_runtime::weak_instance::mixed_ownership(method) =>
+                    {
+                        if !ctx.kept_locals.contains(name) {
+                            ctx.drop_kinds
+                                .insert(name.clone(), DropLoweringKind::Mixed(release));
+                        }
+                    }
                     HirExpr::ArrayLiteral(_)
                     | HirExpr::DictLiteral(_)
                     | HirExpr::ObjectLiteral(_)
@@ -192,6 +201,10 @@ fn lower_stmt_parts(
                     LirInst::StoreVar(name.clone(), stored_val),
                 );
                 func.set_var(name.clone(), stored_val);
+                if let Some(elem) = ctx.ptr_elem_sizes.get(&converted_val).copied() {
+                    ctx.var_ptr_elem_sizes.insert(name.clone(), elem);
+                    ctx.var_types.insert(name.clone(), LirType::Ptr);
+                }
                 if ctx.drop_kinds.contains_key(name) {
                     track_drop_var(ctx, name);
                 }
@@ -320,6 +333,9 @@ fn lower_stmt_parts(
                         ctx.value_types.insert(number, LirType::F64);
                         val = number;
                     }
+                    if let Some(elem) = ctx.ptr_elem_sizes.get(&val).copied() {
+                        ctx.var_ptr_elem_sizes.insert(name.clone(), elem);
+                    }
                     if ctx.boxed_vars.contains(name) {
                         let cell = func.alloc_value();
                         func.push_to_block(ctx.current_block, LirInst::LoadVar(cell, name.clone()));
@@ -363,6 +379,14 @@ fn lower_stmt_parts(
                             func.set_var(name.clone(), stored_val);
                         }
                     }
+                }
+                HirExpr::Deref(pointer) => {
+                    let ptr_val = lower_expr(lir, func, ctx, pointer)?;
+                    let val = lower_expr(lir, func, ctx, value)?;
+                    let zero = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+                    func.push_to_block(ctx.current_block, LirInst::PtrStore(ptr_val, val, zero));
+                    insert_exception_check(lir, func, ctx)?;
                 }
                 HirExpr::Index(obj, idx) => {
                     let val = lower_expr(lir, func, ctx, value)?;
@@ -476,6 +500,9 @@ fn lower_stmt_parts(
                         }
                     } else {
                         write_back_nested(lir, func, ctx, obj, updated_obj)?;
+                    }
+                    if lir.narrow_fields.owners(field).is_some() {
+                        insert_exception_check(lir, func, ctx)?;
                     }
                 }
                 _ => {

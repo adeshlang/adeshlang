@@ -1,7 +1,7 @@
 //! UNIX `.ar` static archive parser and member extraction.
 
 use crate::error::{ErrorCode, LinkError, LinkResult};
-use std::collections::HashMap;
+use crate::names::HashMap;
 use std::path::{Path, PathBuf};
 
 pub const AR_MAGIC: [u8; 8] = *b"!<arch>\n";
@@ -46,7 +46,7 @@ impl Archive {
         let mut offset = 8;
         let mut members = Vec::new();
         let mut string_table = Vec::new();
-        let mut symbol_index = HashMap::new();
+        let mut symbol_index = HashMap::default();
         let mut member_header_offsets = Vec::new();
         let mut archive_symbol_tables: Vec<(String, Vec<u8>)> = Vec::new();
 
@@ -170,13 +170,16 @@ impl Archive {
         // Preserve support by scanning those members as a fallback; normal
         // GNU/COFF archives remain lazy and parse only selected members.
         if !has_usable_index {
-            for (m_idx, m) in members.iter_mut().enumerate() {
-                if let Ok(obj) = crate::object::reader::ObjectReader::read_from_memory(
+            let read = crate::parallel::map(&members, |m| {
+                crate::object::reader::ObjectReader::read_from_memory(
                     &m.data,
                     std::path::Path::new(&m.name),
                     target,
                     0,
-                ) {
+                )
+            });
+            for ((m_idx, m), obj) in members.iter_mut().enumerate().zip(read) {
+                if let Ok(obj) = obj {
                     for sym in &obj.symbols {
                         if sym.is_defined && !sym.is_local() {
                             let candidates: &mut Vec<usize> =
@@ -203,7 +206,7 @@ impl Archive {
         Self {
             path: PathBuf::new(),
             members: Vec::new(),
-            symbol_index: HashMap::new(),
+            symbol_index: HashMap::default(),
         }
     }
 
@@ -447,20 +450,18 @@ fn parse_archive_symbol_index(
         let Some(&member_idx) = offset_to_member.get(&member_offset) else {
             return;
         };
-        let raw_name = String::from_utf8_lossy(name).into_owned();
+        let raw_name = String::from_utf8_lossy(name);
         if raw_name.is_empty() {
             return;
         }
-        let candidates = symbols.entry(raw_name.clone()).or_default();
-        if candidates.last() != Some(&member_idx) {
-            candidates.push(member_idx);
-        }
-        if let Some(stripped) = raw_name.strip_prefix('_')
-            && !stripped.is_empty()
-        {
-            let stripped_candidates = symbols.entry(stripped.to_string()).or_default();
-            if stripped_candidates.last() != Some(&member_idx) {
-                stripped_candidates.push(member_idx);
+        let stripped = raw_name.strip_prefix('_').filter(|s| !s.is_empty());
+        for name in std::iter::once(raw_name.as_ref()).chain(stripped) {
+            if let Some(candidates) = symbols.get_mut(name) {
+                if candidates.last() != Some(&member_idx) {
+                    candidates.push(member_idx);
+                }
+            } else {
+                symbols.insert(name.to_string(), vec![member_idx]);
             }
         }
     }

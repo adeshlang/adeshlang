@@ -7,13 +7,13 @@ use super::collections;
 use super::prng::Xoshiro256PlusPlus;
 use super::strings;
 use crate::parsing::ast::{NativeFn, Value};
-use rustc_hash::FxHashMap as HashMap;
 use std::sync::{Arc, Mutex};
 
 /// Create a new stateful Rng object from a Xoshiro256PlusPlus generator instance.
 pub fn make_rng_object(prng: Xoshiro256PlusPlus) -> Value {
     let state = Arc::new(Mutex::new(prng));
-    let mut map: HashMap<String, Value> = HashMap::default();
+    let mut map: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
 
     // int(min, max) or int()
     let st = Arc::clone(&state);

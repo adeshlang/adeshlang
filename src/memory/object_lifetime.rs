@@ -22,6 +22,7 @@ pub struct InstanceLifetime {
     parent_complete: AtomicBool,
     destroyed: AtomicBool,
     destructor_started: AtomicBool,
+    unpacked: AtomicBool,
 }
 
 impl InstanceLifetime {
@@ -35,6 +36,7 @@ impl InstanceLifetime {
             parent_complete: AtomicBool::new(false),
             destroyed: AtomicBool::new(false),
             destructor_started: AtomicBool::new(false),
+            unpacked: AtomicBool::new(false),
         })
     }
 
@@ -121,6 +123,20 @@ impl InstanceLifetime {
 
     pub fn is_destroyed(&self) -> bool {
         self.destroyed.load(Ordering::Acquire)
+    }
+
+    /// Whether destruction has begun or is over.
+    pub fn is_ending(&self) -> bool {
+        self.destructor_started.load(Ordering::Acquire) || self.is_destroyed()
+    }
+
+    /// Leave the fields in the map, so that every alias sees the same ones.
+    pub fn keep_unpacked(&self) {
+        self.unpacked.store(true, Ordering::Release);
+    }
+
+    pub fn is_unpacked(&self) -> bool {
+        self.unpacked.load(Ordering::Acquire)
     }
 
     /// Begin unique destruction. Returns false if destruction already started.

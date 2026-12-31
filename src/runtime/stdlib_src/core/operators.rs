@@ -1,7 +1,6 @@
 use crate::parsing::ast::{BuiltinEnv, NativeFn, Value};
 use crate::parsing::error::{ErrorKind, LangError};
 use crate::stdlib::registry::BuiltinRegistry;
-use rustc_hash::FxHashMap as HashMap;
 
 /// Namespaced `std` module exposing the bit-manipulation intrinsics.
 ///
@@ -10,7 +9,8 @@ use rustc_hash::FxHashMap as HashMap;
 /// functions so they cannot shadow or collide with user-defined functions;
 /// the namespace is injected at interpreter startup and needs no import.
 pub fn build_std_module_object() -> Value {
-    let mut methods: HashMap<String, Value> = HashMap::default();
+    let mut methods: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     for &(name, intrinsic) in crate::runtime::abi::bitwise::BitIntrinsic::ALL {
         methods.insert(
             name.to_string(),

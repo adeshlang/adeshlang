@@ -50,6 +50,7 @@ pub(super) fn hir_type_to_lir_type(hir_type: &HirType) -> LirType {
         HirType::U64 => LirType::U64,
         HirType::U128 => LirType::U128,
         HirType::Bool => LirType::Bool,
+        HirType::Class(name) if name.starts_with('*') => LirType::Ptr,
         HirType::BorrowImmut(_)
         | HirType::BorrowMut(_)
         | HirType::Borrow(_, _)
@@ -125,6 +126,21 @@ pub(super) fn elem_size_from_hir_type(hir_type: &HirType) -> Result<usize, Strin
             hir_type
         )),
     }
+}
+
+/// Element width of a raw pointer type such as `*u8` or `*i32`.
+pub(super) fn pointer_elem_size(hir_type: &HirType) -> Option<i64> {
+    let HirType::Class(name) = hir_type else {
+        return None;
+    };
+    let pointee = name.strip_prefix('*')?;
+    Some(match pointee {
+        "u8" | "i8" | "bool" => 1,
+        "u16" | "i16" => 2,
+        "u32" | "i32" | "f32" => 4,
+        "u64" | "i64" | "f64" | "int" | "float" => 8,
+        _ => 1,
+    })
 }
 
 /// Apply type conversion to a value based on a type annotation

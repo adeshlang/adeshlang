@@ -605,6 +605,18 @@ impl State {
             };
             found = range.map(|range| (reg, range));
         }
+        // Neither OR nor XOR can set a bit above both operands. Their
+        // numerical maximum alone is not a bound (8 | 7 is 15).
+        if let Inst::Or { dst, src } | Inst::Xor { dst, src } = inst
+            && let Some(reg) = word(dst)
+            && let (low, high) = self.range(reg)
+            && let (from, to) = self.term(src, facts).range
+            && low >= 0
+            && from >= 0
+        {
+            let bits = i64::BITS - high.max(to).leading_zeros();
+            found = Some((reg, (0, ((1u64 << bits) - 1) as i64)));
+        }
         if let Inst::SetCc { dst, .. } = inst
             && let Some(reg) = word(dst)
         {
@@ -874,7 +886,8 @@ fn headers(func: &MachineFunction, frame_pointer: PhysicalRegister) -> HashSet<R
     }
 }
 
-/// Where the ranges of counters may end: zero, and what they are compared with.
+/// Use comparison bounds and nonnegative masks as widening thresholds.
+/// A mask lets a bitwise recurrence converge without losing its high bits.
 fn limits(func: &MachineFunction) -> Vec<i64> {
     let mut found = BTreeSet::from([0]);
     for inst in func.blocks.iter().flat_map(|block| &block.instructions) {
@@ -884,6 +897,14 @@ fn limits(func: &MachineFunction) -> Vec<i64> {
         } = inst
         {
             found.insert(*limit);
+        }
+        if let Inst::And {
+            src: Op::Immediate(mask),
+            ..
+        } = inst
+            && *mask >= 0
+        {
+            found.insert(*mask);
         }
         if found.len() > MAX_LIMITS {
             return vec![0];
@@ -1529,6 +1550,74 @@ mod tests {
             src: Op::imm(mask),
         };
         vec![mov(3, Op::reg(7)), and]
+    }
+
+    #[test]
+    fn a_mask_bounds_a_growing_value_at_a_loop_join() {
+        let checks = |mask| {
+            left(vec![
+                (
+                    "before",
+                    vec![mov(2, Op::imm(1)), mov(3, Op::imm(3)), jump("loop")],
+                ),
+                (
+                    "loop",
+                    vec![
+                        Inst::Add {
+                            dst: Op::reg(2),
+                            src: Op::reg(3),
+                        },
+                        branch(ConditionCode::Overflow, "fail1"),
+                        Inst::And {
+                            dst: Op::reg(2),
+                            src: Op::imm(mask),
+                        },
+                        Inst::Xor {
+                            dst: Op::reg(3),
+                            src: Op::reg(2),
+                        },
+                        jump("loop"),
+                    ],
+                ),
+            ])
+        };
+        assert!(checks(65535).is_empty());
+        assert_eq!(checks(i64::MAX), ["fail1"]);
+    }
+
+    #[test]
+    fn bitwise_bounds_keep_the_first_possible_overflow() {
+        for op in [
+            Inst::Xor {
+                dst: Op::reg(3),
+                src: Op::reg(4),
+            },
+            Inst::Or {
+                dst: Op::reg(3),
+                src: Op::reg(4),
+            },
+        ] {
+            let checks = |mask, by| {
+                straight([
+                    masked(8),
+                    vec![
+                        mov(4, Op::reg(6)),
+                        Inst::And {
+                            dst: Op::reg(4),
+                            src: Op::imm(mask),
+                        },
+                        op.clone(),
+                        add(3, by),
+                        branch(ConditionCode::Overflow, "fail1"),
+                    ],
+                ])
+            };
+            // 8 and 7 can set all four low bits together.
+            assert!(checks(7, i64::MAX - 15).is_empty());
+            assert_eq!(checks(7, i64::MAX - 14), ["fail1"]);
+            assert_eq!(checks(-1, 1), ["fail1"]);
+            assert_eq!(checks(i64::MAX, 1), ["fail1"]);
+        }
     }
 
     #[test]

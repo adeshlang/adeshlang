@@ -357,6 +357,14 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_free_handle as *const u8,
         );
         symbols.insert(
+            "aot_release_upgraded".to_string(),
+            crate::backends::aot::runtime_bridge::aot_release_upgraded as *const u8,
+        );
+        symbols.insert(
+            "aot_release_weak".to_string(),
+            crate::backends::aot::runtime_bridge::aot_release_weak as *const u8,
+        );
+        symbols.insert(
             "aot_copy_of_field".to_string(),
             crate::backends::aot::runtime_bridge::aot_copy_of_field as *const u8,
         );
@@ -371,6 +379,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_finish_class_object".to_string(),
             crate::backends::aot::runtime_bridge::aot_finish_class_object as *const u8,
+        );
+        symbols.insert(
+            "aot_finish_struct".to_string(),
+            adesh_runtime::aot_finish_struct as *const u8,
         );
         symbols.insert(
             "aot_abort_class_if_exception".to_string(),
@@ -612,6 +624,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_iter_items as *const u8,
         );
         symbols.insert(
+            "aot_store_narrow_field".to_string(),
+            crate::backends::aot::runtime_bridge::aot_store_narrow_field as *const u8,
+        );
+        symbols.insert(
             "aot_declared_word".to_string(),
             crate::backends::aot::runtime_bridge::aot_declared_word as *const u8,
         );
@@ -790,6 +806,14 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "adesh_rt_alloc_tracked".to_string(),
             adesh_runtime::adesh_rt_alloc_tracked as *const u8,
+        );
+        symbols.insert(
+            "adesh_rt_alloc_raw".to_string(),
+            adesh_runtime::adesh_rt_alloc_raw as *const u8,
+        );
+        symbols.insert(
+            "adesh_rt_alloc_elements".to_string(),
+            adesh_runtime::adesh_rt_alloc_elements as *const u8,
         );
         symbols.insert(
             "adesh_rt_alloc_closure".to_string(),

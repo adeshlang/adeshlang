@@ -43,7 +43,7 @@ fn bench_value_clone(c: &mut Criterion) {
     group.bench_function("array_1000", |b| b.iter(|| black_box(arr_large.clone())));
 
     // Object with 10 properties (Arc clone, should be cheap)
-    let mut obj = FastMap::default();
+    let mut obj = adeshlang::utils::collections::ObjectMap::default();
     for i in 0..10 {
         obj.insert(format!("key{}", i), Value::Number(i as f64));
     }

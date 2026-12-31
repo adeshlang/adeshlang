@@ -481,6 +481,8 @@ pub struct FunctionLoweringContext<'a> {
     /// Where owners are not counted, the variables whose value something else
     /// keeps, and the slots of those declared so far.
     kept_names: HashSet<String>,
+    /// Where owners are not counted, the variables that are assigned to.
+    reassigned_names: HashSet<String>,
     kept_slots: HashSet<i32>,
     /// The same for closures, which functions can borrow.
     escaping_closures: HashSet<String>,
@@ -494,6 +496,9 @@ pub struct FunctionLoweringContext<'a> {
     is_no_text: bool,
     /// Slots that own their value although their static type is not known.
     pub owned_slots: HashSet<i32>,
+    /// Slots that may hold an ARC reference or a handle, with the functions
+    /// that release and retain what they hold.
+    mixed_slots: std::collections::HashMap<i32, (&'static str, &'static str)>,
     /// Instances that the expressions being compiled own only while they run, in
     /// the JIT.
     pub(super) readers: Readers<VirtualRegister>,
@@ -2469,6 +2474,8 @@ pub struct ModuleScope {
     pub oop_named_members: HashMap<String, (NativeStdlibModule, String)>,
     /// Struct name -> field name -> declared HirType.
     pub struct_fields: HashMap<String, HashMap<String, HirType>>,
+    /// Class fields declared as narrow integers.
+    pub narrow_fields: crate::parsing::narrow_fields::NarrowFields,
     /// Phase 20: names of `async fn` definitions in this module.
     pub async_functions: HashSet<String>,
     /// Functions proven never to throw; see `throw_analysis`.
@@ -2572,6 +2579,32 @@ fn int_switch_plan(arms: &[(HirPattern, HirExpr)]) -> Option<(Vec<(i64, usize)>,
         }
     }
     (cases.len() >= 4).then_some((cases, default_arm))
+}
+
+fn pointer_type_name(ty: &HirType) -> &'static str {
+    match ty {
+        HirType::U8 => "u8",
+        HirType::I8 => "i8",
+        HirType::U16 => "u16",
+        HirType::I16 => "i16",
+        HirType::U32 => "u32",
+        HirType::I32 => "i32",
+        HirType::U64 => "u64",
+        HirType::I64 | HirType::Int => "i64",
+        HirType::F32 => "f32",
+        HirType::F64 | HirType::Float => "f64",
+        _ => "u8",
+    }
+}
+
+fn element_width(ty: &HirType) -> i64 {
+    match ty {
+        HirType::U8 | HirType::I8 | HirType::Bool => 1,
+        HirType::U16 | HirType::I16 => 2,
+        HirType::U32 | HirType::I32 | HirType::F32 => 4,
+        HirType::U64 | HirType::I64 | HirType::Int | HirType::F64 | HirType::Float => 8,
+        _ => 1,
+    }
 }
 
 fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
@@ -2693,7 +2726,7 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
         HirExpr::Downgrade(inner) => Some(HirType::Weak(Box::new(
             infer_hir_expr_type(inner).unwrap_or(HirType::Any),
         ))),
-        HirExpr::Alloc(ty, _) => Some((**ty).clone()),
+        HirExpr::Alloc(ty, _) => Some(HirType::Class(format!("*{}", pointer_type_name(ty)))),
         HirExpr::NewInstance(name, _) => Some(HirType::Instance(clean_type_name(name).to_string())),
         HirExpr::Call(callee, _, _) => {
             if let HirExpr::LoadVar(fn_name) = &**callee {
@@ -2954,12 +2987,14 @@ impl<'a> FunctionLoweringContext<'a> {
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
             kept_names: HashSet::new(),
+            reassigned_names: HashSet::new(),
             kept_slots: HashSet::new(),
             escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             is_no_text: false,
             owned_slots: HashSet::new(),
+            mixed_slots: std::collections::HashMap::new(),
             readers: Default::default(),
             arm_names: RefCell::default(),
             match_scrutinee_handle: None,
@@ -3055,12 +3090,14 @@ impl<'a> FunctionLoweringContext<'a> {
             scope_call_ranges: Vec::new(),
             escaping_vars: HashSet::new(),
             kept_names: HashSet::new(),
+            reassigned_names: HashSet::new(),
             kept_slots: HashSet::new(),
             escaping_closures: HashSet::new(),
             boxed_vars: HashSet::new(),
             current_let_non_escaping: false,
             is_no_text: false,
             owned_slots: HashSet::new(),
+            mixed_slots: std::collections::HashMap::new(),
             readers: Default::default(),
             arm_names: RefCell::default(),
             match_scrutinee_handle: None,
@@ -5524,7 +5561,10 @@ impl<'a> FunctionLoweringContext<'a> {
             .flat_map(|block| &block.instructions)
             .any(|inst| {
                 matches!(inst, MachineInstruction::Call { target: MachineOperand::Symbol(name), .. }
-                    if name == "adesh_rt_alloc_tracked" || name == "adesh_rt_alloc_scoped_closure")
+                    if name == "adesh_rt_alloc_tracked"
+                        || name == "adesh_rt_alloc_raw"
+                        || name == "adesh_rt_alloc_elements"
+                        || name == "adesh_rt_alloc_scoped_closure")
             });
         if uses_scopes {
             return;
@@ -5609,6 +5649,8 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "adesh_rt_scope_exit"
                 | "adesh_rt_scope_exit_i686"
                 | "adesh_rt_alloc_tracked"
+                | "adesh_rt_alloc_raw"
+                | "adesh_rt_alloc_elements"
                 | "adesh_rt_free_tracked"
                 | "adesh_rt_keep_tracked"
                 | "adesh_rt_arc_new"
@@ -5624,6 +5666,10 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "aot_release_handle"
                 | "aot_copy_of_field"
                 | "aot_release_instance"
+                | "aot_release_upgraded"
+                | "aot_retain_upgraded"
+                | "aot_release_weak"
+                | "aot_retain_weak"
                 | "aot_retain_instance"
                 | "adesh_rt_array_view"
                 | "adesh_rt_array_grow"
@@ -5673,6 +5719,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         continue;
                     }
                     let release_sym = match ty.as_ref() {
+                        _ if let Some((release, _)) = self.mixed_slots.get(slot) => release,
                         _ if self.owned_slots.contains(slot) => "aot_release_handle",
                         Some(HirType::Shared(_)) => "adesh_rt_arc_drop",
                         Some(HirType::Weak(_)) => "adesh_rt_weak_drop",
@@ -6113,6 +6160,9 @@ impl<'a> FunctionLoweringContext<'a> {
             src: MachineOperand::StackSlot(slot),
         });
         match ty {
+            _ if let Some(&(release, _)) = self.mixed_slots.get(&slot) => {
+                self.emit_call_with_args(release, &[vreg]);
+            }
             // The cell of a captured variable, whatever the variable holds.
             _ if self.owned_slots.contains(&slot) => {
                 self.emit_release_if_owner(vreg);
@@ -6148,30 +6198,22 @@ impl<'a> FunctionLoweringContext<'a> {
     }
 
     /// Heap-allocate `size_reg` bytes under the active tracked scope.
+    /// Non-escaping enums use this. Memory from `alloc` uses [`Self::emit_raw_alloc`].
     fn emit_tracked_alloc(&mut self, size_reg: VirtualRegister) {
         let meta = self.emit_imm_vreg(0);
         self.emit_call_with_args("adesh_rt_alloc_tracked", &[size_reg, meta]);
     }
 
-    /// Allocate a fixed-size local buffer in the current native stack frame.
-    /// This is used only when HIR escape analysis proves that the allocation
-    /// cannot be returned, captured, passed to an unknown call, stored in a
-    /// heap value, or explicitly freed.
-    fn emit_stack_alloc(&mut self, size: i32) -> VirtualRegister {
-        let bytes = size.max(1).saturating_add(7) / 8 * 8;
-        let slot = self.alloc_stack_slot(bytes);
-        let ptr = self.func.alloc_vreg();
-        let fp = self.frame_pointer_reg();
-        self.emit(MachineInstruction::Move {
-            dst: MachineOperand::Register(MachineRegister::Virtual(ptr)),
-            src: MachineOperand::Register(MachineRegister::Physical(fp)),
-        });
-        self.emit(MachineInstruction::Sub {
-            dst: MachineOperand::Register(MachineRegister::Virtual(ptr)),
-            src: MachineOperand::Immediate((slot + bytes) as i64),
-        });
-        self.func.mark_noalias(ptr);
-        ptr
+    /// Heap-allocate `size_reg` bytes of raw memory under the active scope.
+    fn emit_raw_alloc(&mut self, size_reg: VirtualRegister) {
+        let meta = self.emit_imm_vreg(0);
+        self.emit_call_with_args("adesh_rt_alloc_raw", &[size_reg, meta]);
+    }
+
+    /// Heap-allocate `count` elements of `elem_size` bytes.
+    fn emit_tracked_alloc_typed(&mut self, count: VirtualRegister, elem_size: i64) {
+        let width = self.emit_imm_vreg(elem_size);
+        self.emit_call_with_args("adesh_rt_alloc_elements", &[count, width]);
     }
 
     /// Free a pointer previously returned by `emit_tracked_alloc`.
@@ -8257,6 +8299,10 @@ impl<'a> FunctionLoweringContext<'a> {
             | "adesh_rt_arc_drop"
             | "adesh_rt_weak_drop"
             | "aot_release_handle"
+            | "aot_release_upgraded"
+            | "aot_retain_upgraded"
+            | "aot_release_weak"
+            | "aot_retain_weak"
             | "aot_finish_class_object"
             | "aot_abort_class_if_exception"
             | "aot_mark_parent_complete"
@@ -9310,6 +9356,16 @@ impl<'a> FunctionLoweringContext<'a> {
                     Box::new(element),
                     crate::ir::hir::ArrayKind::Dynamic,
                 ))
+            }
+            HirExpr::MethodCall(_, method, _)
+                if adesh_runtime::weak_instance::is_operation(method) =>
+            {
+                use adesh_runtime::weak_instance::{IS_ALIVE, STRONG_COUNT, WEAK_COUNT};
+                match method.as_str() {
+                    IS_ALIVE => Some(HirType::Bool),
+                    STRONG_COUNT | WEAK_COUNT => Some(HirType::Int),
+                    _ => None,
+                }
             }
             HirExpr::MethodCall(target, method, args)
                 if self.float_method(target, method, args).is_some() =>
@@ -10447,27 +10503,6 @@ impl<'a> FunctionLoweringContext<'a> {
                 rhs: MachineOperand::Register(MachineRegister::Virtual(zero)),
                 size,
             });
-            // NaN is false. On x86 the comparison finds it equal to anything.
-            if self.target.architecture == Architecture::AArch64 {
-                let (differs, ordered) = (self.func.alloc_vreg(), self.func.alloc_vreg());
-                for (flag, cc) in [
-                    (differs, ConditionCode::NotEqual),
-                    (ordered, ConditionCode::NotParity),
-                ] {
-                    self.emit(MachineInstruction::SetCc {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(flag)),
-                        cc,
-                    });
-                }
-                self.emit(MachineInstruction::And {
-                    dst: MachineOperand::Register(MachineRegister::Virtual(differs)),
-                    src: MachineOperand::Register(MachineRegister::Virtual(ordered)),
-                });
-                self.emit(MachineInstruction::Compare {
-                    lhs: MachineOperand::Register(MachineRegister::Virtual(differs)),
-                    rhs: MachineOperand::Immediate(0),
-                });
-            }
         } else if self.is_guaranteed_raw_scalar(expr)
             || self.counts_owners() && matches!(self.infer_expr_type(expr), Some(HirType::Bool))
         {
@@ -11598,6 +11633,11 @@ impl<'a> FunctionLoweringContext<'a> {
                 let value = self.lower_expression(expr);
                 self.wrap_vreg_to_handle(expr, value)
             }
+            HirExpr::MethodCall(_, method, _)
+                if adesh_runtime::weak_instance::gives_handle(method) =>
+            {
+                self.lower_expression(expr)
+            }
             HirExpr::Call(..) | HirExpr::MethodCall(..) => {
                 let value = self.lower_expression(expr);
                 self.wrap_vreg_to_handle(expr, value)
@@ -12146,6 +12186,25 @@ impl<'a> FunctionLoweringContext<'a> {
                             self.owned_slots.insert(off);
                         }
                     }
+                    Some(expr)
+                        if let Some(mixed) = self.mixed_ownership_of(expr)
+                            && self.may_be_handle(inferred_ty.as_ref())
+                            && (self.counts_owners()
+                                || (self.uses_jit_values()
+                                    && !self.reassigned_names.contains(name))) =>
+                    {
+                        self.owned_slots.insert(off);
+                        self.mixed_slots.insert(off, mixed);
+                    }
+                    Some(HirExpr::MethodCall(_, method, _))
+                        if method == adesh_runtime::weak_instance::UPGRADE
+                            && self.uses_jit_values()
+                            && !self.reassigned_names.contains(name)
+                            && self.may_be_handle(inferred_ty.as_ref()) =>
+                    {
+                        // The upgrade made this variable an owner.
+                        self.owned_slots.insert(off);
+                    }
                     Some(expr) => self.own_untyped_slot(expr, inferred_ty.as_ref(), off),
                     None => {
                         let null = HirExpr::Literal(HirLiteral::Null);
@@ -12427,7 +12486,14 @@ impl<'a> FunctionLoweringContext<'a> {
                         src: MachineOperand::Symbol(sym_name),
                     });
                     let declared = self.infer_expr_type(target);
-                    if self.scalar_slot_size() == 8
+                    if let Some(table) = self.narrow_field_table(field_name, value) {
+                        self.lower_narrow_field_store(
+                            (obj_expr, obj_reg),
+                            &table,
+                            value,
+                            declared.as_ref(),
+                        );
+                    } else if self.scalar_slot_size() == 8
                         && !self.counts_owners()
                         && !self.is_bigint_expr(value)
                         && matches!(self.infer_expr_type(value), Some(HirType::I64))
@@ -14810,6 +14876,17 @@ impl<'a> FunctionLoweringContext<'a> {
 
                 let place = HirExpr::MemberAccess(target.clone(), field_name.clone());
                 let declared = self.infer_expr_type(&place);
+                if let Some(table) = self.narrow_field_table(field_name, val_expr) {
+                    let stored = self.lower_narrow_field_store(
+                        (target, target_reg),
+                        &table,
+                        val_expr,
+                        declared.as_ref(),
+                    );
+                    self.write_back_receiver(target, target_reg);
+                    self.release_temporary(target, target_reg);
+                    return stored;
+                }
                 if self.scalar_slot_size() == 8
                     && !self.counts_owners()
                     && !self.is_bigint_expr(val_expr)
@@ -14842,6 +14919,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 out_reg
             }
             HirExpr::MethodCall(target, method_name, args) => {
+                if adesh_runtime::weak_instance::is_operation(method_name) {
+                    return self.lower_weak_instance_call(expr, target, method_name);
+                }
                 if let Some(spec) = self.float_method(target, method_name, args) {
                     return self.emit_stdlib_call(spec, std::slice::from_ref(target));
                 }
@@ -17571,7 +17651,7 @@ impl<'a> FunctionLoweringContext<'a> {
                             ));
                         }
                         let size_reg = self.lower_expression(&args[0]);
-                        self.emit_tracked_alloc(size_reg);
+                        self.emit_raw_alloc(size_reg);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
                             src: MachineOperand::Register(MachineRegister::Physical(
@@ -18272,33 +18352,33 @@ impl<'a> FunctionLoweringContext<'a> {
                         // use the compact native-output ABI. The string helper
                         // accepts both C-string pointers and runtime handles.
                         let has_opts = matches!(args.last(), Some(HirExpr::ObjectLiteral(_)));
-                        let can_print_without_handles = !has_opts
-                            && args.iter().all(|arg| {
-                                if matches!(arg, HirExpr::Literal(HirLiteral::String(_))) {
-                                    return true;
-                                }
-                                matches!(
-                                    self.infer_expr_type(arg),
-                                    Some(
-                                        HirType::Int
-                                            | HirType::I64
-                                            | HirType::I32
-                                            | HirType::I16
-                                            | HirType::I8
-                                            | HirType::U64
-                                            | HirType::U32
-                                            | HirType::U16
-                                            | HirType::U8
-                                            | HirType::Float
-                                            | HirType::F64
-                                            | HirType::F32
-                                            | HirType::Bool
-                                            | HirType::Char
-                                            | HirType::String
-                                            | HirType::Null
-                                    )
+                        let can_print_without_handles = !has_opts && args.iter().all(|arg| {
+                            if matches!(arg, HirExpr::Literal(HirLiteral::String(_))) {
+                                return true;
+                            }
+                            let ty = self.infer_expr_type(arg);
+                            matches!(
+                                ty,
+                                Some(
+                                    HirType::Int
+                                        | HirType::I64
+                                        | HirType::I32
+                                        | HirType::I16
+                                        | HirType::I8
+                                        | HirType::U64
+                                        | HirType::U32
+                                        | HirType::U16
+                                        | HirType::U8
+                                        | HirType::Float
+                                        | HirType::F64
+                                        | HirType::F32
+                                        | HirType::Bool
+                                        | HirType::Char
+                                        | HirType::String
+                                        | HirType::Null
                                 )
-                            });
+                            ) || matches!(ty, Some(HirType::Class(name)) if name.starts_with('*'))
+                        });
                         if can_print_without_handles {
                             let mut printable_args = Vec::with_capacity(args.len());
                             for arg in args {
@@ -18371,6 +18451,9 @@ impl<'a> FunctionLoweringContext<'a> {
                                             | HirType::U16
                                             | HirType::U8,
                                         ) => "aot_print_u64",
+                                        Some(HirType::Class(name)) if name.starts_with('*') => {
+                                            "aot_print_u64"
+                                        }
                                         Some(HirType::Null) => "aot_print_null",
                                         _ if self.has_legalized_32bit()
                                             && self.func.vreg_width(value_reg, 2) == 4 =>
@@ -19223,6 +19306,16 @@ impl<'a> FunctionLoweringContext<'a> {
                         };
                         let declared = self.scope.struct_fields.get(cls_name);
                         let declared = declared.and_then(|fields| fields.get(&fname)).cloned();
+                        if let Some(table) = self.narrow_default_table(cls_name, &fname, &init_expr)
+                        {
+                            self.store_narrow_field(
+                                obj_handle,
+                                &table,
+                                &init_expr,
+                                declared.as_ref(),
+                            );
+                            continue;
+                        }
                         if self.counts_owners() && self.coro_frame_slot.is_none() {
                             let (word, kind) = self.lower_operand(&init_expr, declared.as_ref());
                             self.store_field_word(obj_handle, &fname, word, kind);
@@ -19400,27 +19493,18 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
                 out_reg
             }
-            HirExpr::Alloc(_ty, size_expr) => {
-                // Dynamic allocations retain the tracked heap path. Fixed
-                // literal allocations can use the stack when the enclosing
-                // binding has a complete non-escape proof.
-                if self.current_let_non_escaping
-                    && let Some(size) = fixed_allocation_size(size_expr)
-                    && size <= 4096
-                {
-                    self.emit_stack_alloc(size)
-                } else {
-                    let size_reg = self.lower_expression(size_expr);
-                    self.emit_tracked_alloc(size_reg);
-                    let out_reg = self.func.alloc_vreg();
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(
-                            0,
-                        ))),
-                    });
-                    out_reg
-                }
+            HirExpr::Alloc(ty, size_expr) => {
+                // `alloc<T>(n)` is `n` elements. The block stays on the tracked
+                // heap so each access can check the element width.
+                let elem = element_width(ty);
+                let count = self.lower_expression(size_expr);
+                self.emit_tracked_alloc_typed(count, elem);
+                let out_reg = self.func.alloc_vreg();
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
+                out_reg
             }
             HirExpr::Free(ptr_expr) => {
                 let ptr_reg = self.lower_expression(ptr_expr);
@@ -21662,6 +21746,27 @@ fn sig_ret_type(declared: &Option<HirType>, body: &[HirStmt]) -> Option<HirType>
     let mut locals = HashMap::new();
     walk(body, &mut locals, &mut rets);
     let first = rets.first()?.clone()?;
+    // Only infer a weak transfer for an unambiguous local. The general
+    // signature walk does not track assignments or branch-local shadowing.
+    if matches!(first, HirType::Weak(_))
+        && let Some((HirStmt::Return(Some(HirExpr::LoadVar(result))), prefix)) = body.split_last()
+        && prefix
+            .iter()
+            .all(|stmt| matches!(stmt, HirStmt::Let { .. } | HirStmt::Expr(_)))
+        && !collect_assigned_names(prefix).contains(result)
+        && matches!(
+            prefix
+                .iter()
+                .rev()
+                .find(|stmt| matches!(stmt, HirStmt::Let {name, ..} if name == result)),
+            Some(HirStmt::Let {
+                init: Some(HirExpr::Downgrade(_)),
+                ..
+            })
+        )
+    {
+        return Some(first);
+    }
     if !matches!(
         first,
         HirType::Int | HirType::Bool | HirType::String | HirType::Instance(_) | HirType::Class(_)
@@ -22520,22 +22625,6 @@ fn collect_free_var_refs_expr(
         HirExpr::Alloc(_, size) => collect_free_var_refs_expr(size, defined, used),
         _ => {}
     }
-}
-
-fn fixed_allocation_size(expr: &HirExpr) -> Option<i32> {
-    let size = match expr {
-        HirExpr::Literal(HirLiteral::Int(value)) => *value,
-        HirExpr::Literal(HirLiteral::I64(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::U64(value)) => i64::try_from(*value).ok()?,
-        HirExpr::Literal(HirLiteral::I32(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::U32(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::I16(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::U16(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::I8(value)) => i64::from(*value),
-        HirExpr::Literal(HirLiteral::U8(value)) => i64::from(*value),
-        _ => return None,
-    };
-    (1..=4096).contains(&size).then_some(size as i32)
 }
 
 /// Conservatively collect local variables whose value may escape the defining
@@ -23842,6 +23931,7 @@ fn lower_hir_module_internal(
         stdlib_named_fns,
         oop_named_members,
         struct_fields,
+        narrow_fields: crate::parsing::narrow_fields::NarrowFields::of(hir),
         async_functions,
         non_throwing_functions: super::throw_analysis::non_throwing_functions(hir),
         generics: generics::Generics::new(&hir.functions),

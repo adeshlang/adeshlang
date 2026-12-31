@@ -777,7 +777,11 @@ fn check_stmt_moves(stmt: &HirStmt, ctx: &mut OwnershipContext, errors: &mut Vec
                 .is_some_and(|t| matches!(t, HirType::Shared(_) | HirType::Weak(_)))
                 || init.as_ref().is_some_and(|e| match e {
                     HirExpr::Share(_) | HirExpr::Downgrade(_) => true,
-                    HirExpr::MethodCall(_, m, _) if m == "upgrade" => true,
+                    HirExpr::MethodCall(_, m, _)
+                        if m == "upgrade" || adesh_runtime::weak_instance::gives_handle(m) =>
+                    {
+                        true
+                    }
                     HirExpr::LoadVar(src) => ctx.arc_vars.contains(src),
                     _ => false,
                 });

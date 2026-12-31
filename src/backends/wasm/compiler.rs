@@ -3022,7 +3022,7 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
             Some(Value::Tuple(tup))
         }
         ExprKind::Object(entries) => {
-            let mut map = FastMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, v) in entries {
                 if k.is_empty() || k == "..." || matches!(v.kind, ExprKind::Spread(_)) {
                     let target_expr = if let ExprKind::Spread(inner) = &v.kind {
@@ -9463,7 +9463,7 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
   }};
   const {{ instance }} = await WebAssembly.instantiate(bytes, imports);
   memory = instance.exports.memory;
-  const runMain = () => instance.exports.main();
+  const runMain = instance.exports.main;
   if (typeof WebAssembly.promising === 'function' && imports.env.__jspiWrapped) {{
     await WebAssembly.promising(runMain)();
   }} else {{

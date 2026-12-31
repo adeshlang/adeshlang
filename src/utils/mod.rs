@@ -12,6 +12,7 @@
 // Modules that remain in utils
 pub mod clock;
 pub mod collections;
+pub mod index_map;
 pub mod interner;
 pub mod memory;
 

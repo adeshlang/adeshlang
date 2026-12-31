@@ -89,7 +89,7 @@ fn runtime_value_to_ast_value(rv: &crate::backends::common::builtins::RuntimeVal
         crate::backends::common::builtins::RuntimeValue::Char(c) => Value::Char(*c),
         crate::backends::common::builtins::RuntimeValue::String(s) => Value::Str(s.clone()),
         crate::backends::common::builtins::RuntimeValue::Object(m) => {
-            let mut map = HashMap::default();
+            let mut map = crate::utils::collections::ObjectMap::default();
             for (k, v) in m.iter() {
                 map.insert(k.clone(), runtime_value_to_ast_value(v));
             }

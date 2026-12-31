@@ -210,6 +210,7 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
         *cell.borrow_mut() = type_aliases;
     });
     super::missing_arguments::start_module();
+    super::weak_instances::start_module();
 
     let mut module = HirModule::new();
 
@@ -248,6 +249,7 @@ pub fn ast_to_hir(stmts: &[Stmt], include_tests: bool) -> Result<HirModule, Stri
     let overloaded = super::overloads::separate(&mut module);
     super::inherited_constructors::add(&mut module);
     super::missing_arguments::complete(&mut module, overloaded)?;
+    super::weak_instances::rewrite(&mut module);
     super::user_functions::rename(&mut module);
     super::copied_assignments::mark(&mut module);
     crate::backends::common::stack_checks::insert(&mut module);
@@ -539,6 +541,7 @@ fn lower_stmt(stmt: &Stmt, include_tests: bool) -> Result<LoweredStmt, String> {
             }))
         }
         StmtKind::WeakDeclaration(decl, _) => {
+            super::weak_instances::note();
             let inner_expr = lower_expr(&decl.expr)?;
             // Creating a weak ARC ref downgrades the strong reference to a weak handle
             let init_expr = HirExpr::Downgrade(Box::new(inner_expr));
@@ -1089,9 +1092,13 @@ fn lower_class(class_decl: &ClassDecl) -> Result<HirClass, String> {
     // ClassDecl fields: (name, type, visibility, decorators, optional init)
     let mut fields = Vec::with_capacity(class_decl.fields.len());
     let mut field_types = Vec::new();
+    let mut narrow_fields = Vec::new();
     for (fname, ty, _vis, _decs, init) in &class_decl.fields {
         if !ty.trim().is_empty() {
             field_types.push((fname.clone(), type_from_annotation(ty)));
+        }
+        if let Some(narrow) = super::narrow_fields::narrow_annotation(ty) {
+            narrow_fields.push((fname.clone(), narrow));
         }
         let hir_init = match init {
             Some(e) => Some(lower_expr(e)?),
@@ -1108,6 +1115,7 @@ fn lower_class(class_decl: &ClassDecl) -> Result<HirClass, String> {
         decorators: decorators?,
         fields,
         field_types,
+        narrow_fields,
     })
 }
 
@@ -1729,6 +1737,9 @@ fn lower_expr_kind(expr: &Expr) -> Result<HirExpr, String> {
                 // free-while-borrowed; unsafe-pointer tracking) actually see
                 // frees. `__alloc` stays a call: its argument is a raw byte
                 // size, while the Alloc node means element-count * elem_size.
+                if fn_name == "__weak" {
+                    super::weak_instances::note();
+                }
                 if fn_name == "__free" && args.len() == 1 {
                     let hir_ptr = lower_expr(&args[0])?;
                     return Ok(HirExpr::Free(Box::new(hir_ptr)));

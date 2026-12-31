@@ -352,12 +352,12 @@ pub fn build_namespace_object(
     usage: &ImportUsage,
 ) -> Result<crate::parsing::ast::Value, String> {
     use crate::parsing::ast::{StmtKind, Value};
-    use crate::utils::collections::FastMap;
     use std::sync::Arc;
 
     load_imports(src, root_dir)?;
 
-    let mut map: FastMap<String, Value> = FastMap::default();
+    let mut map: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     // Add exported top-level consts that `main` actually references (e.g. `export const PI = 3.14`).
     let mut lexer = Lexer::new(src);
     let tokens = lexer
@@ -407,7 +407,6 @@ pub fn build_namespace_object_for_module_with_usage(
     usage: &ImportUsage,
 ) -> Result<crate::parsing::ast::Value, String> {
     use crate::parsing::ast::{StmtKind, Value};
-    use crate::utils::collections::FastMap;
     use std::sync::Arc;
 
     let mut lexer = Lexer::new(src);
@@ -444,7 +443,8 @@ pub fn build_namespace_object_for_module_with_usage(
         .parse_program()
         .map_err(|e| format!("import parse error: {}", e))?;
 
-    let mut map: FastMap<String, Value> = FastMap::default();
+    let mut map: crate::utils::collections::ObjectMap<Value> =
+        crate::utils::collections::ObjectMap::default();
     for stmt in &module_ast {
         if let StmtKind::Let(name, init, _ty, is_export, _is_const, _readonly) = &stmt.kind {
             if *is_export && usage.should_import(name) {

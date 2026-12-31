@@ -9,7 +9,6 @@ use super::super::super::interpreter::err;
 use super::super::super::ops::{equals, like_args};
 use crate::parsing::ast::Value;
 use num_traits::ToPrimitive;
-use rustc_hash::FxHashMap as HashMap;
 
 fn number(v: &Value) -> Option<f64> {
     v.as_f64()
@@ -201,7 +200,7 @@ pub fn call_object_method(obj: &Value, name: &str, args: &[Value]) -> Result<Val
                 Value::Object(v) => v,
                 _ => return Err(err("merge expects a dictionary")),
             };
-            let mut merged: HashMap<String, Value> = (**map).clone();
+            let mut merged: crate::utils::collections::ObjectMap<Value> = (**map).clone();
             merged.extend((**other).clone());
             Ok(Value::Object(merged.into()))
         }
