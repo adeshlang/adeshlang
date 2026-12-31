@@ -1256,6 +1256,14 @@ impl Linker {
                 &roots,
                 ctx.config.print_gc_sections,
             )
+        } else if !ctx.config.gc_sections && !is_wasm && !is_dos && !ctx.config.shared {
+            // At `-O0`, preserve every user object section while still dropping
+            // unreachable sections pulled in from static runtime archives.
+            GarbageCollector::collect_dead_archive_sections(
+                &mut ctx.objects,
+                &roots,
+                ctx.config.print_gc_sections,
+            )
         } else {
             0
         };

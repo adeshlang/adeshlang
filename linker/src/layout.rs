@@ -697,6 +697,52 @@ impl LayoutEngine {
         let mut seen_imports = HashSet::default();
 
         if target.format == crate::target::ObjectFormat::Pe {
+            // Only emit DLL imports that are actually referenced by a live,
+            // non-folded section (plus `ExitProcess` for the synthesized CRT
+            // startup stub). Without this filter, pulling in a single helper
+            // from a static runtime archive drags hundreds of dead OS APIs
+            // (ws2_32, crypt32, secur32, ncrypt, ...) into `.idata`.
+            let mut live_reloc_syms: HashSet<&str> = HashSet::default();
+            for obj in objects {
+                for sec in &obj.sections {
+                    if !sec.is_live || sec.is_folded {
+                        continue;
+                    }
+                    for reloc in &sec.relocations {
+                        let name = reloc.symbol_name.as_str();
+                        let stripped = name
+                            .strip_prefix("__imp_")
+                            .or_else(|| name.strip_prefix("_imp_"))
+                            .unwrap_or(name);
+                        live_reloc_syms.insert(name);
+                        live_reloc_syms.insert(stripped);
+                        live_reloc_syms.insert(stripped.trim_start_matches('_'));
+                        if let Some(si) = reloc.symbol_index
+                            && let Some(sym) = obj.symbols.get(si)
+                        {
+                            let sname = sym.name.as_str();
+                            let sstripped = sname
+                                .strip_prefix("__imp_")
+                                .or_else(|| sname.strip_prefix("_imp_"))
+                                .unwrap_or(sname);
+                            live_reloc_syms.insert(sname);
+                            live_reloc_syms.insert(sstripped);
+                            live_reloc_syms.insert(sstripped.trim_start_matches('_'));
+                        }
+                    }
+                }
+            }
+            let is_live_import = |name: &str| {
+                let clean = name
+                    .strip_prefix("__imp_")
+                    .or_else(|| name.strip_prefix("_imp_"))
+                    .unwrap_or(name);
+                let clean_unprefixed = clean.trim_start_matches('_');
+                live_reloc_syms.contains(name)
+                    || live_reloc_syms.contains(clean)
+                    || live_reloc_syms.contains(clean_unprefixed)
+            };
+
             let mut collect_sym = |name: &str| {
                 let clean = name
                     .strip_prefix("__imp_")
@@ -743,7 +789,7 @@ impl LayoutEngine {
             // `trunc` nor `__chkstk`) and the OS loader then refuses to start
             // the image with STATUS_ENTRYPOINT_NOT_FOUND (0xC0000139).
             for (sym_name, resolved) in &resolver.table {
-                if resolved.symbol.is_imported {
+                if resolved.symbol.is_imported && is_live_import(sym_name) {
                     collect_sym(sym_name);
                 }
             }
@@ -753,9 +799,10 @@ impl LayoutEngine {
             // `__imp_X` references inside archive members.
             for obj in objects {
                 for sym in &obj.symbols {
-                    if sym.is_imported
+                    if (sym.is_imported
                         || sym.name.starts_with("__imp_")
-                        || sym.name.starts_with("_imp_")
+                        || sym.name.starts_with("_imp_"))
+                        && is_live_import(&sym.name)
                     {
                         let clean = sym
                             .name
