@@ -8212,3 +8212,98 @@ counters before notifying the join waiter. The callback runs outside its
 callback mutex. The test `join_wake_observes_failure_and_cancellation_accounting`
 samples the counters synchronously at wake. This test does not establish the
 ordering of normal completion or competing polls of ABI future handles.
+
+### Ownership and allocation checks on the P0 branch
+
+* Compiled instance observers are distinct non-owning values. A property
+  named `__weak_instance` is ordinary data. A dictionary containing it
+  cannot be upgraded or used to create a weak observer. The compiler
+  bridges preserve observer identity without retaining the referent.
+* Weak dispatch respects block shadowing. Native return inference examines
+  branch-local weak declarations independently. Assignments and unsupported
+  control flow prevent this inference. An escaping native closure records
+  strong, weak and ordinary owned captures separately. Above 64 slots,
+  the compiler appends one triple of ownership masks per 64 captures.
+  Rebinding a captured strong or weak local to another local of the same
+  ownership kind updates one binding shared by sibling closures. An acquired
+  replacement precedes release of the old word, including self-assignment.
+  Weak replacement never promotes a reference. Introspection borrows the
+  binding. Cross-kind writes are diagnosed. Native lowering requires a
+  statically classified source variable for these stores.
+* Interpreter callbacks hold the binding while an analyzed, exited frame
+  keeps a weak link. Unanalyzed lambdas retain their environment
+  conservatively. Native AOT releases a cell with its last handle. JIT
+  frame drops release local cells. Escaping Cranelift callback snapshots
+  retain the cell. Both JITs eliminate escaped cells in supported closed
+  callback graphs. The Adesh JIT may keep other escaping captures until
+  execution ends when an unknown consumer may still hold a callback.
+  A direct consumer of a fresh zero-argument ARC factory can keep its
+  captures in the consumer frame. The caller runs the callback before
+  transferring its returned binding and releasing the other captures.
+  For cell-to-cell assignments a successful retain pins
+  the sampled source even if another worker replaces it. A failed retain
+  retries only when the source changed. Self-copy leaves the count alone.
+  Interpreter object field updates validate a copy, then publish it
+  only if the shared payload still points at the original allocation.
+  A conflicting change retries against the latest fields. Class setters
+  use their own instance storage and never run under the payload lock.
+  Separate reads and writes in a user program still require a lock when
+  the whole sequence must be atomic.
+* WASM (Env and WASI) and Cranelift AOT can replace closed ARC call graphs
+  with scalar slots and observer comparisons. Conditional returns and
+  ternary expressions can select among lexical callbacks at runtime,
+  including callback arrays with a known valid index on each path.
+  A local callback can be reassigned, including from a branch selected
+  by a typed scalar parameter. The compiler rejects cycles in its own
+  callback representation. It can lower an independent suffix of a
+  function without rewriting its signature or unrelated leading code.
+  If an unresolved graph still requires a detected mutable ARC cell,
+  scalar lowering reports an error instead of capturing a stale copy.
+  Native executable builds use the same specialization for these choices.
+  Each choice evaluates the shared prefix once. Separate continuations
+  preserve the selected captures through calls and returns. The pass
+  limits nesting to 12 choices with a shared work budget of 4096. It
+  accepts loops when the condition emits no setup statements and the
+  body has no escaping control flow. Explicit scalar throws in supported
+  protected bodies unwind their lexical slots before the handler runs.
+  Implicit arithmetic errors, host-provided closures and unknown call
+  targets require support outside the scalar pass.
+  The standalone scalar WASM target has no ARC ABI.
+  See tests/fixtures/arc_*.adesh and the native and WASM execution tests.
+* Scope cancellation requests task cancellation without completing the
+  join handle. A worker inside a poll keeps the frame until the poll
+  returns. Joining that cancelled task waits for frame cleanup. Pending
+  joins retain their own handles, and cancellation hooks run outside
+  the scope lock.
+* An ABI future has at most one active poller. Cancellation publishes a
+  terminal state once. If a poll is in progress it keeps the frame until it
+  returns. A pending poll then performs cancellation cleanup. A premature
+  result read returns zero without consuming the entry. Check the poll
+  status to distinguish pending from a completed zero result.
+* Dynamic writes to declared integer fields must preserve the previous
+  value on failure. The host JITs box unsigned field values above the signed
+  word range at dynamic boundaries. An unsigned maximum must print as
+  18446744073709551615.
+* Checked allocation validates element-count multiplication. The interpreter
+  and Cranelift heap removes freed entries. Consecutive IDs never wrap or
+  repeat, so a missing issued ID still diagnoses stale access. Only the last
+  256 labeled frees preserve variable names. Live byte values can include
+  the debug poison pattern. Region lists persist until region exit.
+* Ring pop transfers its element. Explicit cycle detection and breaking
+  visit live ring slots, binary heaps and priority queues. Breaking an edge
+  replaces the value with null and restores heap ordering. This operation
+  also follows enum payloads and strong ARC cells. Weak cells do not
+  contribute edges. The runtime releases removed cells after unlocking
+  the payload and registry so a destructor can re-enter the runtime.
+  Cycle breaking requires an explicit request and does not collect arbitrary cycles.
+* The Cranelift JIT reuses the loop body's drop plan for each unrolled
+  iteration. An untyped indexed instance owns a reference until scope
+  exit. A discarded array pop releases its instance if no owner remains.
+  Both JITs transfer the existing owner on a direct throw of a container
+  element or an unshadowed factory whose body returns a fresh instance.
+  For unknown calls they conservatively retain the exception.
+
+The regression cases are in `tests/native_correctness_test.rs`,
+`crates/adesh-runtime/tests/phase20_runtime_tests.rs`, the runtime closure
+and container tests, and the common heap unit tests. Host execution results
+do not certify every target or every coroutine interleaving.

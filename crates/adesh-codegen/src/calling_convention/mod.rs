@@ -71,26 +71,19 @@ pub trait CallingConvention: Send + Sync {
         self.classify_incoming_args(&classes)
     }
 
+    /// Bytes between the frame pointer and the caller's stack pointer.
+    fn incoming_frame_offset(&self) -> i32 {
+        16
+    }
+
     /// Classify incoming arguments into register or stack locations on function entry.
     fn classify_incoming_args(&self, param_classes: &[RegisterClass]) -> Vec<ArgumentLocation> {
-        let param_regs = self.arg_registers();
-        let shadow = self.shadow_space() as i32;
-        param_classes
-            .iter()
-            .enumerate()
-            .map(|(i, _)| {
-                if i < param_regs.len() {
-                    ArgumentLocation::Register(param_regs[i])
-                } else {
-                    let offset = 16 + shadow + (i - param_regs.len()) as i32 * 8;
-                    ArgumentLocation::Stack(StackArgument {
-                        offset,
-                        size: 8,
-                        align: 8,
-                    })
-                }
-            })
-            .collect()
+        word_locations(self, param_classes.iter().copied()).collect()
+    }
+
+    /// RV64 uses the integer convention when all float registers are full.
+    fn overflow_float_in_gpr(&self) -> bool {
+        false
     }
 
     /// Classify arguments into ABI locations (physical registers or stack slots) using full ABI types.
@@ -118,31 +111,61 @@ pub trait CallingConvention: Send + Sync {
         args: &[(VirtualRegister, RegisterClass)],
         outgoing_stack_base: PhysicalRegister,
     ) -> (Vec<MoveOperation>, i32) {
-        let shadow = self.shadow_space() as i32;
-        let mut moves = Vec::new();
-        let param_regs = self.arg_registers();
-        let num_reg_args = args.len().min(param_regs.len());
-        let stack_arg_bytes = ((args.len() - num_reg_args) * 8) as i32;
-        let total_outgoing = ((shadow + stack_arg_bytes) + 15) & !15;
-
-        for (i, &(vreg, _)) in args.iter().take(num_reg_args).enumerate() {
-            let dst = MoveLocation::PhysicalRegister(param_regs[i]);
-            let src = MoveLocation::VirtualRegister(vreg);
-            moves.push(MoveOperation::new(dst, src, 8));
-        }
-
-        for (i, &(vreg, _)) in args.iter().skip(num_reg_args).enumerate() {
-            let offset = shadow + (i as i32 * 8);
-            let dst = MoveLocation::StackSlot {
-                base: outgoing_stack_base,
-                offset,
+        let mut bytes = self.shadow_space() as i32;
+        let locations = word_locations(self, args.iter().map(|&(_, class)| class));
+        let mut moves = Vec::with_capacity(args.len());
+        for (&(vreg, _), location) in args.iter().zip(locations) {
+            let dst = match location {
+                ArgumentLocation::Register(r) | ArgumentLocation::FloatRegister(r) => {
+                    MoveLocation::PhysicalRegister(r)
+                }
+                ArgumentLocation::Stack(slot) => {
+                    let offset = slot.offset - self.incoming_frame_offset();
+                    bytes = offset + 8;
+                    MoveLocation::StackSlot {
+                        base: outgoing_stack_base,
+                        offset,
+                    }
+                }
+                _ => unreachable!("word arguments occupy one register or stack slot"),
             };
-            let src = MoveLocation::VirtualRegister(vreg);
-            moves.push(MoveOperation::new(dst, src, 8));
+            moves.push(MoveOperation::new(
+                dst,
+                MoveLocation::VirtualRegister(vreg),
+                8,
+            ));
         }
-
-        (moves, total_outgoing)
+        (moves, (bytes + 15) & !15)
     }
+}
+
+/// The default scalar ABI uses independent integer and floating-point
+/// register sequences. Share the cursor between caller and callee logic.
+fn word_locations<'a>(
+    conv: &'a (impl CallingConvention + ?Sized),
+    classes: impl Iterator<Item = RegisterClass> + 'a,
+) -> impl Iterator<Item = ArgumentLocation> + 'a {
+    let mut gpr = conv.arg_registers().iter().copied();
+    let mut fp = conv.fp_arg_registers().iter().copied();
+    let mut offset = conv.incoming_frame_offset() + conv.shadow_space() as i32;
+    classes.map(move |class| {
+        let float = class == RegisterClass::Float && !conv.fp_arg_registers().is_empty();
+        if float && let Some(r) = fp.next() {
+            return ArgumentLocation::FloatRegister(r);
+        }
+        if (!float || conv.overflow_float_in_gpr())
+            && let Some(r) = gpr.next()
+        {
+            return ArgumentLocation::Register(r);
+        }
+        let slot = StackArgument {
+            offset,
+            size: 8,
+            align: 8,
+        };
+        offset += 8;
+        ArgumentLocation::Stack(slot)
+    })
 }
 
 /// Windows x64 ABI (RCX/XMM0, RDX/XMM1, R8/XMM2, R9/XMM3, 32-byte shadow space).
@@ -941,6 +964,13 @@ const RISCV_FP_RETS: [PhysicalRegister; 2] = [
 ];
 
 impl CallingConvention for RiscVCallingConvention {
+    fn overflow_float_in_gpr(&self) -> bool {
+        true
+    }
+    fn incoming_frame_offset(&self) -> i32 {
+        // The prologue sets s0 to the entry SP. Saved ra and s0 are below it.
+        0
+    }
     fn name(&self) -> &'static str {
         "RISC-V ABI"
     }
@@ -1420,6 +1450,62 @@ impl CallingConvention for Dsp56000CallingConvention {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_arguments_use_independent_banks_on_both_sides_of_a_call() {
+        use RegisterClass::{Float, Gpr};
+        let cases: [(&dyn CallingConvention, u8, u8); 2] = [
+            (&Aapcs64CallingConvention, 0, 32),
+            (&RiscVCallingConvention, 10, 42),
+        ];
+        for (conv, int, fp) in cases {
+            let classes = [Float, Gpr, Float, Gpr];
+            let incoming = conv.classify_incoming_args(&classes);
+            let args = classes
+                .into_iter()
+                .enumerate()
+                .map(|(i, c)| (VirtualRegister(i as u32), c))
+                .collect::<Vec<_>>();
+            let (moves, stack) = conv.classify_args(&args, PhysicalRegister(2));
+            assert_eq!(stack, 0);
+            for (i, id) in [fp, int, fp + 1, int + 1].into_iter().enumerate() {
+                let reg = PhysicalRegister(id);
+                let expected = if i % 2 == 0 {
+                    ArgumentLocation::FloatRegister(reg)
+                } else {
+                    ArgumentLocation::Register(reg)
+                };
+                assert_eq!(incoming[i], expected);
+                assert_eq!(moves[i].dst, MoveLocation::PhysicalRegister(reg));
+            }
+        }
+        let floats = [Float; 9];
+        assert!(matches!(
+            Aapcs64CallingConvention.classify_incoming_args(&floats)[8],
+            ArgumentLocation::Stack(_)
+        ));
+        assert_eq!(
+            RiscVCallingConvention.classify_incoming_args(&floats)[8],
+            ArgumentLocation::Register(PhysicalRegister(10))
+        );
+    }
+
+    #[test]
+    fn stack_arguments_start_at_the_caller_stack_pointer() {
+        let cases: [(&dyn CallingConvention, i32); 2] = [
+            (&Aapcs64CallingConvention, 16),
+            (&RiscVCallingConvention, 0),
+        ];
+        for (conv, base) in cases {
+            let locations = conv.classify_incoming_args(&[RegisterClass::Gpr; 10]);
+            for (i, location) in locations[8..].iter().enumerate() {
+                let ArgumentLocation::Stack(arg) = location else {
+                    panic!("expected a stack argument")
+                };
+                assert_eq!(arg.offset, base + (i as i32 * 8), "{}", conv.name());
+            }
+        }
+    }
 
     #[test]
     fn i686_arguments_use_stack_slots_and_pointer_width() {

@@ -1,0 +1,14 @@
+fn apply(change, read) {
+    print(read());
+    change();
+    print(read());
+}
+fn main() {
+    share x = 1;
+    share y = 2;
+    weak w = x;
+    let change = fn() { x = y; };
+    let read = fn() { return w.is_alive(); };
+    apply(change, read);
+}
+main();

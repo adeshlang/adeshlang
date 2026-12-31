@@ -2,7 +2,7 @@ use crate::utils::collections::FastMap;
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -124,26 +124,13 @@ pub fn unpack_typed_bytes(bytes: &[u8]) -> i64 {
     }
 }
 
-/// Global map from pointer handle → debug label (variable name)
-/// Updated by the interpreter whenever a pointer is assigned to a named variable.
-static PTR_LABELS: Lazy<Mutex<HashMap<u64, String>>> = Lazy::new(|| Mutex::new(HashMap::new()));
-
-/// Tag a pointer handle with a human-readable label (usually the variable name).
-/// Overwrites any previous label for the same pointer.
+/// Record labels only while the corresponding allocation is live.
 pub fn tag_ptr(ptr: u64, label: &str) {
-    if let Ok(mut map) = PTR_LABELS.lock() {
-        map.insert(ptr, label.to_string());
+    if let Ok(mut table) = GLOBAL_ALLOCATIONS.lock()
+        && let Some(entry) = table.live.get_mut(&decode_handle(ptr))
+    {
+        entry.label = Some(label.to_string());
     }
-}
-
-/// Retrieve a label for a pointer (for error messages).
-fn ptr_label(ptr: u64) -> String {
-    PTR_LABELS
-        .lock()
-        .ok()
-        .and_then(|m| m.get(&ptr).cloned())
-        .map(|name| format!("'{}'", name))
-        .unwrap_or_else(|| "<unknown>".to_string())
 }
 
 /// Pointer state tracking for memory safety
@@ -164,14 +151,26 @@ pub enum PtrState {
 struct AllocEntry {
     state: PtrState,
     data: Vec<u8>,
-    #[cfg(debug_assertions)]
-    #[allow(dead_code)]
-    created_at: String,
+    label: Option<String>,
 }
 
-static GLOBAL_ALLOCATIONS: Lazy<Mutex<FastMap<u64, AllocEntry>>> =
-    Lazy::new(|| Mutex::new(FastMap::default()));
-static NEXT_PTR_ID: AtomicU64 = AtomicU64::new(1);
+// IDs are consecutive, published under the same lock as the live entry,
+// and never reused. Missing issued IDs therefore identify freed pointers.
+#[derive(Default)]
+struct AllocationTable {
+    last: u64,
+    live: FastMap<u64, AllocEntry>,
+    labels: std::collections::VecDeque<(u64, String)>,
+}
+
+impl AllocationTable {
+    fn issued(&self, id: u64) -> bool {
+        id != 0 && id <= self.last
+    }
+}
+
+static GLOBAL_ALLOCATIONS: Lazy<Mutex<AllocationTable>> =
+    Lazy::new(|| Mutex::new(AllocationTable::default()));
 
 // Per-process secret to obfuscate pointer handles so they cannot be guessed.
 // Handle exposed to users = raw_id ^ POINTER_SECRET.
@@ -263,8 +262,12 @@ pub fn alloc_typed(size: usize, elem_size: usize) -> Result<u64, String> {
         return Err("Element size must be > 0".to_string());
     }
 
-    let raw_id = NEXT_PTR_ID.fetch_add(1, Ordering::Relaxed);
-    let handle = raw_id ^ *POINTER_SECRET;
+    // Reject capacity overflow and allocation failure before assigning a
+    // handle. vec![0; size] can abort the process for invalid guest sizes.
+    let mut data = Vec::new();
+    data.try_reserve_exact(size)
+        .map_err(|_| "allocation size exceeds available memory".to_string())?;
+    data.resize(size, 0);
     let owner_thread = current_thread_id();
 
     let entry = AllocEntry {
@@ -273,12 +276,20 @@ pub fn alloc_typed(size: usize, elem_size: usize) -> Result<u64, String> {
             elem_size,
             owner_thread,
         },
-        data: vec![0u8; size],
-        #[cfg(debug_assertions)]
-        created_at: format!("ptr:{} (thread:{})", raw_id, owner_thread),
+        data,
+        label: None,
     };
-
-    GLOBAL_ALLOCATIONS.lock().unwrap().insert(raw_id, entry);
+    let raw_id = {
+        let mut table = GLOBAL_ALLOCATIONS.lock().unwrap();
+        let id = table
+            .last
+            .checked_add(1)
+            .ok_or("Pointer handle space exhausted")?;
+        table.live.insert(id, entry);
+        table.last = id;
+        id
+    };
+    let handle = encode_handle(raw_id);
 
     // If inside a region, record this allocation for auto-free on region_end
     {
@@ -305,36 +316,29 @@ pub fn free(ptr: u64) -> Result<(), String> {
     let raw_id = decode_handle(ptr);
     let mut guard = GLOBAL_ALLOCATIONS.lock().unwrap();
 
-    if let Some(entry) = guard.get_mut(&raw_id) {
-        match &entry.state {
-            PtrState::Freed => {
-                let label = ptr_label(ptr);
-                return Err(format!("Double-free detected on variable {}", label));
-            }
-            PtrState::Alive { .. } => {
-                // Zeroize to prevent data remnants from being read after free
-                for byte in &mut entry.data {
-                    *byte = 0;
-                }
-
-                // Poison memory in debug builds
-                #[cfg(debug_assertions)]
-                {
-                    for byte in &mut entry.data {
-                        *byte = POISON_PATTERN;
-                    }
-                }
-
-                // Mark as freed but keep entry for use-after-free detection
-                // Keep label too so double-free errors can show the variable name
-                entry.state = PtrState::Freed;
-                return Ok(());
-            }
+    let Some(mut entry) = guard.live.remove(&raw_id) else {
+        if guard.issued(raw_id) {
+            let label = guard
+                .labels
+                .iter()
+                .find(|(id, _)| *id == raw_id)
+                .map(|(_, name)| format!("'{name}'"))
+                .unwrap_or_else(|| "<unknown>".to_string());
+            return Err(format!("Double-free detected on variable {label}"));
         }
-    } else {
-        let label = ptr_label(ptr);
-        return Err(format!("Attempt to free invalid pointer {}", label));
+        return Err("Attempt to free invalid pointer <unknown>".to_string());
+    };
+    if let Some(label) = entry.label {
+        if guard.labels.len() == 256 {
+            guard.labels.pop_front();
+        }
+        guard.labels.push_back((raw_id, label));
     }
+    drop(guard);
+    entry.data.fill(0);
+    #[cfg(debug_assertions)]
+    entry.data.fill(POISON_PATTERN);
+    Ok(())
 }
 
 /// Load byte from pointer with state validation
@@ -344,7 +348,7 @@ pub fn load_u8(ptr: u64, offset: usize) -> Result<u8, String> {
     let guard = GLOBAL_ALLOCATIONS.lock().unwrap();
     let current_thread = current_thread_id();
 
-    if let Some(entry) = guard.get(&raw_id) {
+    if let Some(entry) = guard.live.get(&raw_id) {
         match &entry.state {
             PtrState::Freed => Err(format!("Use-after-free: pointer {} was already freed", ptr)),
             PtrState::Alive {
@@ -359,16 +363,8 @@ pub fn load_u8(ptr: u64, offset: usize) -> Result<u8, String> {
                 }
 
                 if offset < *size {
-                    #[cfg(debug_assertions)]
-                    {
-                        let val = entry.data[offset];
-                        if val == POISON_PATTERN {
-                            return Err(format!(
-                                "Poisoned memory read at ptr {} offset {}",
-                                ptr, offset
-                            ));
-                        }
-                    }
+                    // All byte patterns are legal in a live allocation.
+                    // The state check above rejects every read after free.
                     Ok(entry.data[offset])
                 } else {
                     Err(format!(
@@ -378,6 +374,8 @@ pub fn load_u8(ptr: u64, offset: usize) -> Result<u8, String> {
                 }
             }
         }
+    } else if guard.issued(raw_id) {
+        Err(format!("Use-after-free: pointer {ptr} was already freed"))
     } else {
         Err(format!("Invalid pointer: {}", ptr))
     }
@@ -390,7 +388,7 @@ pub fn store_u8(ptr: u64, offset: usize, value: u8) -> Result<(), String> {
     let mut guard = GLOBAL_ALLOCATIONS.lock().unwrap();
     let current_thread = current_thread_id();
 
-    if let Some(entry) = guard.get_mut(&raw_id) {
+    if let Some(entry) = guard.live.get_mut(&raw_id) {
         match &entry.state {
             PtrState::Freed => Err(format!("Use-after-free: pointer {} was already freed", ptr)),
             PtrState::Alive {
@@ -417,6 +415,8 @@ pub fn store_u8(ptr: u64, offset: usize, value: u8) -> Result<(), String> {
                 }
             }
         }
+    } else if guard.issued(raw_id) {
+        Err(format!("Use-after-free: pointer {ptr} was already freed"))
     } else {
         Err("Invalid pointer".to_string())
     }
@@ -430,7 +430,7 @@ pub fn load_typed(ptr: u64, index: usize) -> Result<Vec<u8>, String> {
     let guard = GLOBAL_ALLOCATIONS.lock().unwrap();
     let current_thread = current_thread_id();
 
-    if let Some(entry) = guard.get(&raw_id) {
+    if let Some(entry) = guard.live.get(&raw_id) {
         match &entry.state {
             PtrState::Freed => Err(format!("Use-after-free: pointer {} was already freed", ptr)),
             PtrState::Alive {
@@ -464,6 +464,8 @@ pub fn load_typed(ptr: u64, index: usize) -> Result<Vec<u8>, String> {
                 Ok(entry.data[byte_offset..end_offset].to_vec())
             }
         }
+    } else if guard.issued(raw_id) {
+        Err(format!("Use-after-free: pointer {ptr} was already freed"))
     } else {
         Err(format!("Invalid pointer: {}", ptr))
     }
@@ -476,7 +478,7 @@ pub fn store_typed(ptr: u64, index: usize, value: &[u8]) -> Result<(), String> {
     let mut guard = GLOBAL_ALLOCATIONS.lock().unwrap();
     let current_thread = current_thread_id();
 
-    if let Some(entry) = guard.get_mut(&raw_id) {
+    if let Some(entry) = guard.live.get_mut(&raw_id) {
         match &entry.state {
             PtrState::Freed => Err(format!("Use-after-free: pointer {} was already freed", ptr)),
             PtrState::Alive {
@@ -521,6 +523,8 @@ pub fn store_typed(ptr: u64, index: usize, value: &[u8]) -> Result<(), String> {
                 Ok(())
             }
         }
+    } else if guard.issued(raw_id) {
+        Err(format!("Use-after-free: pointer {ptr} was already freed"))
     } else {
         Err("Invalid pointer".to_string())
     }
@@ -531,10 +535,13 @@ pub fn store_typed(ptr: u64, index: usize, value: &[u8]) -> Result<(), String> {
 pub fn size_of(ptr: u64) -> Option<usize> {
     let raw_id = decode_handle(ptr);
     let guard = GLOBAL_ALLOCATIONS.lock().unwrap();
-    guard.get(&raw_id).and_then(|entry| match &entry.state {
-        PtrState::Alive { size, .. } => Some(*size),
-        PtrState::Freed => None,
-    })
+    guard
+        .live
+        .get(&raw_id)
+        .and_then(|entry| match &entry.state {
+            PtrState::Alive { size, .. } => Some(*size),
+            PtrState::Freed => None,
+        })
 }
 
 /// Get allocation size with thread check
@@ -545,8 +552,15 @@ pub fn size_of_checked(ptr: u64) -> Result<usize, String> {
     let current_thread = current_thread_id();
 
     guard
+        .live
         .get(&raw_id)
-        .ok_or_else(|| format!("Invalid pointer: {}", ptr))
+        .ok_or_else(|| {
+            if guard.issued(raw_id) {
+                format!("Cannot get size of freed pointer: {ptr}")
+            } else {
+                format!("Invalid pointer: {ptr}")
+            }
+        })
         .and_then(|entry| match &entry.state {
             PtrState::Alive {
                 size, owner_thread, ..
@@ -567,7 +581,7 @@ pub fn size_of_checked(ptr: u64) -> Result<usize, String> {
 pub fn is_allocation(word: u64) -> bool {
     let allocations = GLOBAL_ALLOCATIONS.lock();
     let allocations = allocations.unwrap_or_else(std::sync::PoisonError::into_inner);
-    allocations.contains_key(&decode_handle(word))
+    allocations.issued(decode_handle(word))
 }
 
 /// Get element size in bytes recorded for the pointer
@@ -577,8 +591,15 @@ pub fn elem_size_of_ptr(ptr: u64) -> Result<usize, String> {
     let guard = GLOBAL_ALLOCATIONS.lock().unwrap();
     let current_thread = current_thread_id();
     guard
+        .live
         .get(&raw_id)
-        .ok_or_else(|| format!("Invalid pointer: {}", ptr))
+        .ok_or_else(|| {
+            if guard.issued(raw_id) {
+                format!("Cannot get elem_size of freed pointer: {ptr}")
+            } else {
+                format!("Invalid pointer: {ptr}")
+            }
+        })
         .and_then(|entry| match &entry.state {
             PtrState::Alive {
                 elem_size,
@@ -601,11 +622,12 @@ pub fn elem_size_of_ptr(ptr: u64) -> Result<usize, String> {
 #[inline]
 pub fn get_state(ptr: u64) -> Option<PtrState> {
     let raw_id = decode_handle(ptr);
-    GLOBAL_ALLOCATIONS
-        .lock()
-        .unwrap()
+    let table = GLOBAL_ALLOCATIONS.lock().unwrap();
+    table
+        .live
         .get(&raw_id)
         .map(|entry| entry.state.clone())
+        .or_else(|| table.issued(raw_id).then_some(PtrState::Freed))
 }
 
 /// Returns true if `ptr` is a valid, live (not-freed) heap allocation handle.
@@ -617,7 +639,8 @@ pub fn is_live_ptr(ptr: u64) -> bool {
         .lock()
         .ok()
         .and_then(|g| {
-            g.get(&raw_id)
+            g.live
+                .get(&raw_id)
                 .map(|e| matches!(e.state, PtrState::Alive { .. }))
         })
         .unwrap_or(false)
@@ -664,6 +687,76 @@ pub fn end_region(name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_handles_survive_label_eviction_without_per_free_records() {
+        let first = alloc(8).unwrap();
+        tag_ptr(first, "old");
+        free(first).unwrap();
+        for _ in 0..4096 {
+            let p = alloc(8).unwrap();
+            tag_ptr(p, "item");
+            free(p).unwrap();
+        }
+        let table = GLOBAL_ALLOCATIONS.lock().unwrap();
+        assert!(table.labels.len() <= 256);
+        assert!(
+            !table
+                .labels
+                .iter()
+                .any(|(id, _)| *id == decode_handle(first))
+        );
+        assert!(!table.live.contains_key(&decode_handle(first)));
+        drop(table);
+        assert!(is_allocation(first));
+        assert!(!is_live_ptr(first));
+        assert!(matches!(get_state(first), Some(PtrState::Freed)));
+        assert!(load_u8(first, 0).unwrap_err().contains("Use-after-free"));
+        assert!(free(first).unwrap_err().contains("Double-free"));
+        assert!(!is_allocation(encode_handle(0)));
+        assert!(get_state(encode_handle(u64::MAX)).is_none());
+    }
+
+    #[test]
+    fn impossible_layout_and_wrapping_indices_leave_the_heap_intact() {
+        assert!(alloc_typed(usize::MAX, 8).is_err());
+        let ptr = alloc_typed(8, 8).unwrap();
+        store_typed(ptr, 0, &17i64.to_le_bytes()).unwrap();
+        let index = usize::MAX / 8 + 1;
+        assert!(load_typed(ptr, index).is_err());
+        assert!(store_typed(ptr, index, &99i64.to_le_bytes()).is_err());
+        assert_eq!(load_typed(ptr, 0).unwrap(), 17i64.to_le_bytes());
+        free(ptr).unwrap();
+    }
+
+    #[test]
+    fn freeing_releases_storage_and_preserves_stale_pointer_checks() {
+        let ptr = alloc(65536).unwrap();
+        free(ptr).unwrap();
+        assert!(
+            !GLOBAL_ALLOCATIONS
+                .lock()
+                .unwrap()
+                .live
+                .contains_key(&decode_handle(ptr))
+        );
+        assert!(matches!(get_state(ptr), Some(PtrState::Freed)));
+        assert!(load_u8(ptr, 0).is_err());
+        assert!(store_u8(ptr, 0, 1).is_err());
+        assert!(load_typed(ptr, 0).is_err());
+        assert!(store_typed(ptr, 0, &[1]).is_err());
+        assert!(free(ptr).unwrap_err().contains("Double-free"));
+    }
+
+    #[test]
+    fn all_live_byte_values_round_trip() {
+        let ptr = alloc(256).unwrap();
+        for value in u8::MIN..=u8::MAX {
+            store_u8(ptr, usize::from(value), value).unwrap();
+            assert_eq!(load_u8(ptr, usize::from(value)).unwrap(), value);
+        }
+        free(ptr).unwrap();
+    }
 
     #[test]
     fn typed_alloc_uses_element_width_for_indexing() {

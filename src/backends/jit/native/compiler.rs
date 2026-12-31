@@ -1325,6 +1325,9 @@ impl NativeJitCompiler {
                 LirInst::I64ToF64(dst, _) => {
                     value_types.insert(*dst, AotValueType::F64);
                 }
+                LirInst::FloatToInt(dst, _, ty) => {
+                    value_types.insert(*dst, conversions::integer_result(*ty)?);
+                }
                 LirInst::F64ToI64(dst, _) => {
                     value_types.insert(*dst, AotValueType::I64);
                 }
@@ -2210,6 +2213,30 @@ impl NativeJitCompiler {
                             value_map.insert(*dst, zero);
                             value_types.insert(*dst, AotValueType::Bool);
                         }
+                    }
+                    "jit_arc_cell_drop" | "aot_arc_cell_new" | "aot_arc_cell_store"
+                    | "aot_arc_cell_copy" | "aot_arc_cell_load" => {
+                        let arg = |index: usize| {
+                            args.get(index)
+                                .and_then(|id| value_map.get(id))
+                                .copied()
+                                .ok_or_else(|| format!("missing {builtin_name} operand {index}"))
+                        };
+                        let result = if builtin_name == "aot_arc_cell_load"
+                            || builtin_name == "jit_arc_cell_drop"
+                        {
+                            Self::call_runtime_fn_1(builder, module, builtin_name, arg(0)?)?
+                        } else {
+                            Self::call_runtime_fn_2(
+                                builder,
+                                module,
+                                builtin_name,
+                                arg(0)?,
+                                arg(1)?,
+                            )?
+                        };
+                        value_map.insert(*dst, result);
+                        value_types.insert(*dst, AotValueType::Handle);
                     }
                     "make_array" | "make_cell" => {
                         // Create array using runtime bridge
@@ -5521,6 +5548,20 @@ impl NativeJitCompiler {
                         caps_ptr,
                         cap_count,
                     )?;
+                    if let Some(owners) = func.arc_captures.get(dst) {
+                        for &(index, kind) in owners {
+                            let index = builder.ins().iconst(types::I64, index as i64);
+                            let kind = builder.ins().iconst(types::I64, kind as i64);
+                            Self::call_runtime_fn_3(
+                                builder,
+                                module,
+                                "jit_own_capture",
+                                closure_handle,
+                                index,
+                                kind,
+                            )?;
+                        }
+                    }
                     value_map.insert(*dst, closure_handle);
                     value_types.insert(*dst, AotValueType::Handle);
                 }
@@ -6516,7 +6557,7 @@ impl NativeJitCompiler {
                 operands.push(a);
             }
             // Float-domain unary operations and conversions
-            LirInst::NegF64(_, a) | LirInst::F64ToI64(_, a) => {
+            LirInst::FloatToInt(_, a, _) | LirInst::NegF64(_, a) | LirInst::F64ToI64(_, a) => {
                 operands.push(a);
                 is_float = true;
             }

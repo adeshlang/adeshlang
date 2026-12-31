@@ -364,6 +364,43 @@ pub fn class_name_of(handle: u64) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn exception_instance() -> u64 {
+        let h = crate::aot_store_value(RuntimeValue::Object(Default::default()));
+        begin_class_object(h, "Thrown");
+        finish_class_object(h);
+        h
+    }
+
+    #[test]
+    fn cooperative_throw_preserves_identity_until_catch_releases_it() {
+        let h = exception_instance();
+        crate::aot_throw_exception(h);
+        crate::aot_release_handle(h);
+        assert!(is_class_object(h), "temporary died before catch");
+        let caught = crate::aot_get_exception();
+        assert_eq!(caught, h);
+        assert_eq!(crate::aot_has_exception(), 0);
+        crate::aot_throw_exception(caught);
+        crate::aot_release_handle(caught);
+        assert!(is_class_object(h));
+        crate::aot_clear_exception();
+        assert!(!is_class_object(h));
+    }
+
+    #[test]
+    fn cooperative_throw_replacement_releases_only_the_previous_owner() {
+        let first = exception_instance();
+        let second = exception_instance();
+        crate::aot_throw_exception(first);
+        crate::aot_release_handle(first);
+        crate::aot_throw_exception(second);
+        crate::aot_release_handle(second);
+        assert!(!is_class_object(first));
+        assert!(is_class_object(second));
+        crate::aot_clear_exception();
+        assert!(!is_class_object(second));
+    }
+
     #[test]
     fn uninitialized_fields_are_not_destroyed() {
         let mut map = std::collections::BTreeMap::new();

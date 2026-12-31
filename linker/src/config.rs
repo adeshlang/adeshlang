@@ -199,14 +199,17 @@ impl LinkConfig {
             OptLevel::O1 => {
                 self.gc_sections = true;
                 self.icf = IcfMode::Safe;
+                self.strip_symbols = true;
             }
             OptLevel::O2 => {
                 self.gc_sections = true;
                 self.icf = IcfMode::Safe;
+                self.strip_symbols = true;
             }
             OptLevel::O3 => {
                 self.gc_sections = true;
                 self.icf = IcfMode::All;
+                self.strip_symbols = true;
             }
             OptLevel::Os => {
                 self.gc_sections = true;

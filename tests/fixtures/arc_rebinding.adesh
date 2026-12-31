@@ -1,0 +1,25 @@
+fn make() {
+    share x = 42;
+    share y = 73;
+    weak w = x;
+    return fn() {
+        x = x;
+        x = y;
+        print(w.is_alive(), x.strong_count() > 0);
+    };
+}
+fn check() {
+    let change = make();
+    change();
+    change();
+    share first = 1;
+    share second = 2;
+    weak a = first;
+    weak b = second;
+    let set = fn() { a = b; };
+    let read = fn() { return a.is_alive(); };
+    print(read());
+    set();
+    print(read(), first.weak_count(), second.weak_count());
+}
+check();

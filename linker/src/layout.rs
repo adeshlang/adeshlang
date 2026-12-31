@@ -92,6 +92,18 @@ impl LayoutEngine {
         elf_dynamic: bool,
         elf_position_independent: bool,
     ) -> LinkResult<()> {
+        // Validate before rebasing offsets or allocating merged sections.
+        // Ordered batches preserve the first input error at any thread count.
+        let validate = |batch: &[ObjectFile]| batch.iter().try_for_each(ObjectFile::validate);
+        if objects.len() >= 32 && crate::parallel::threads() > 1 {
+            let batches: Vec<_> = objects.chunks(16).collect();
+            for result in crate::parallel::map(&batches, |batch| validate(batch)) {
+                result?;
+            }
+        } else {
+            validate(objects)?;
+        }
+
         // 1. Group input sections by category
         let mut text_merged = MergedSection::new(
             ".text",
@@ -235,6 +247,57 @@ impl LayoutEngine {
                 }
             }
             out
+        }
+
+        // Only rewrite AArch64 inputs whose records identify their function
+        // through a local section. Leave other encodings on the ordinary
+        // relocation path, where unknown relocation kinds are diagnosed.
+        fn arm_frames(obj: &ObjectFile, sec: &crate::section::Section) -> bool {
+            if sec.relocations.is_empty()
+                || sec.relocations.iter().any(|r| {
+                    !matches!(
+                        r.kind,
+                        RelocationKind::PcRelative32 | RelocationKind::PcRelative64
+                    )
+                })
+            {
+                return false;
+            }
+            let Some(records) = crate::unwind::parse_input_eh_frame_records(&sec.data) else {
+                return false;
+            };
+            let fields: HashSet<_> = sec
+                .relocations
+                .iter()
+                .filter(|r| {
+                    r.symbol_index
+                        .and_then(|i| obj.symbols.get(i))
+                        .is_some_and(|sym| sym.is_defined && sym.section_index.is_some())
+                })
+                .map(|r| r.offset)
+                .collect();
+            let mut cies = HashSet::default();
+            let mut any = false;
+            for record in records {
+                match record {
+                    crate::unwind::InputEhRecord::Cie { orig_offset, .. } => {
+                        cies.insert(orig_offset);
+                    }
+                    crate::unwind::InputEhRecord::Fde {
+                        orig_offset,
+                        orig_cie_offset,
+                        ..
+                    } => {
+                        if !cies.contains(&orig_cie_offset)
+                            || !fields.contains(&(orig_offset as u64 + 8))
+                        {
+                            return false;
+                        }
+                        any = true;
+                    }
+                }
+            }
+            any
         }
 
         fn collect_kept_input_eh(
@@ -410,16 +473,8 @@ impl LayoutEngine {
                     }
                 }
 
-                // ICF-folded section: alias to the canonical section's placement
-                // so every symbol defined here resolves to the canonical copy's
-                // address (the bytes and relocations are verified identical).
+                // Folded aliases are resolved after all placements are known.
                 if sec.is_folded {
-                    if let Some(ref canon_sym) = sec.folded_into
-                        && let Some(&(cf, cs)) = sym_def_loc.get(canon_sym.as_str())
-                        && let Some(placement) = sec_placement.get(&(cf, cs))
-                    {
-                        sec_placement.insert((f_idx, s_idx), placement.clone());
-                    }
                     continue;
                 }
 
@@ -453,8 +508,9 @@ impl LayoutEngine {
                     }
                     continue;
                 } else if target.format == crate::target::ObjectFormat::Elf
-                    && target.arch == crate::target::Arch::X86_64
                     && sec.name == ".eh_frame"
+                    && (target.arch == crate::target::Arch::X86_64
+                        || (target.arch == crate::target::Arch::AArch64 && arm_frames(obj, sec)))
                 {
                     input_eh_frame_sections.push((f_idx, s_idx));
                     continue;
@@ -465,8 +521,7 @@ impl LayoutEngine {
                     input_pdata_sections.push((f_idx, s_idx));
                     continue;
                 } else if sec.name == ".adesh.meta" || sec.kind == SectionKind::AdeshMeta {
-                    let off = meta_merged.append_section(sec, f_idx, s_idx);
-                    sec_placement.insert((f_idx, s_idx), (SectionCat::Meta, off));
+                    meta_merged.input_sections.push((f_idx, s_idx, 0));
                 } else if sec.kind == SectionKind::Debug || sec.name.starts_with(".debug") {
                     let debug_sec = debug_merged_map.entry(sec.name.clone()).or_insert_with(|| {
                         MergedSection::new(
@@ -476,23 +531,61 @@ impl LayoutEngine {
                             sec.alignment.max(1),
                         )
                     });
-                    let off = debug_sec.append_section(sec, f_idx, s_idx);
-                    sec_placement
-                        .insert((f_idx, s_idx), (SectionCat::Debug(sec.name.clone()), off));
+                    debug_sec.input_sections.push((f_idx, s_idx, 0));
                 } else if sec.is_executable() {
-                    let off = text_merged.append_section(sec, f_idx, s_idx);
-                    sec_placement.insert((f_idx, s_idx), (SectionCat::Text, off));
+                    text_merged.input_sections.push((f_idx, s_idx, 0));
                 } else if sec.kind == SectionKind::Bss {
-                    let off = bss_merged.append_section(sec, f_idx, s_idx);
-                    sec_placement.insert((f_idx, s_idx), (SectionCat::Bss, off));
+                    bss_merged.input_sections.push((f_idx, s_idx, 0));
                 } else if sec.is_writable() {
-                    let off = data_merged.append_section(sec, f_idx, s_idx);
-                    sec_placement.insert((f_idx, s_idx), (SectionCat::Data, off));
+                    data_merged.input_sections.push((f_idx, s_idx, 0));
                 } else {
-                    let off = rodata_merged.append_section(sec, f_idx, s_idx);
-                    sec_placement.insert((f_idx, s_idx), (SectionCat::Rodata, off));
+                    rodata_merged.input_sections.push((f_idx, s_idx, 0));
                 }
             }
+        }
+
+        // Selection is ordered, but each output has an independent alignment
+        // cursor. Assign offsets and rebase its relocations on the same worker.
+        let outputs = [
+            (SectionCat::Text, &mut text_merged),
+            (SectionCat::Rodata, &mut rodata_merged),
+            (SectionCat::Data, &mut data_merged),
+            (SectionCat::Bss, &mut bss_merged),
+            (SectionCat::Meta, &mut meta_merged),
+        ]
+        .into_iter()
+        .chain(
+            debug_merged_map
+                .iter_mut()
+                .map(|(name, out)| (SectionCat::Debug(name.clone()), out)),
+        )
+        .filter(|(_, out)| !out.input_sections.is_empty())
+        .collect::<Vec<_>>();
+        let assemble = |(_, out): &(SectionCat, &mut MergedSection)| {
+            let mut result =
+                MergedSection::new(out.name.clone(), out.kind, out.flags, out.alignment);
+            result.input_sections.reserve(out.input_sections.len());
+            for &(file, section, _) in &out.input_sections {
+                result.append_section(&objects[file].sections[section], file, section);
+            }
+            result
+        };
+        let large = objects.len() >= 32
+            || outputs.iter().any(|(_, out)| {
+                out.input_sections
+                    .iter()
+                    .any(|&(f, i, _)| objects[f].sections[i].data.len() >= 65536)
+            });
+        let parts = if large {
+            crate::parallel::map(&outputs, assemble)
+        } else {
+            outputs.iter().map(assemble).collect()
+        };
+        for ((category, out), result) in outputs.into_iter().zip(parts) {
+            for &(file, section, offset) in &result.input_sections {
+                sec_placement.insert((file, section), (category.clone(), offset));
+            }
+            *out = result;
         }
 
         // TLS contribution order: initialized sections (`.tdata`-like) first
@@ -535,8 +628,7 @@ impl LayoutEngine {
             tls_merged.data.resize(first_tbss_off, 0);
         }
         // ICF aliases can precede their canonical section in object/section
-        // order. The first-pass inline aliasing above only succeeds when the
-        // canonical placement already exists; resolve remaining aliases now,
+        // order. Resolve aliases after placing the canonical inputs,
         // iterating to support chains of folded sections.
         loop {
             let mut added_alias = false;
@@ -917,27 +1009,22 @@ impl LayoutEngine {
         let mut merged_list = Vec::new();
         let mut cat_to_idx: HashMap<SectionCat, usize> = HashMap::default();
 
-        // ELF x86-64: preserve real input `.eh_frame` records for ELF objects
-        // that provide them (e.g. `libadesh_runtime.a`) and synthesize `.eh_frame`
-        // + `.eh_frame_hdr` records (with callee-saved register restoration and
-        // optional personality/LSDA metadata) for Adesh objects.
-        let files_with_input_eh: HashSet<usize> =
-            input_eh_frame_sections.iter().map(|&(f, _)| f).collect();
-        let (kept_input_eh, adesh_frame_entries) = if target.format
-            == crate::target::ObjectFormat::Elf
+        // Preserve live input frames on both ELF targets. Synthesized
+        // register rules are x86-specific and must not be used on AArch64.
+        let kept_input_eh =
+            collect_kept_input_eh(objects, &sec_placement, &input_eh_frame_sections);
+        let adesh_frame_entries = if target.format == crate::target::ObjectFormat::Elf
             && target.arch == crate::target::Arch::X86_64
         {
-            (
-                collect_kept_input_eh(objects, &sec_placement, &input_eh_frame_sections),
-                collect_adesh_frame_entries(
-                    objects,
-                    &sec_placement,
-                    &files_with_input_eh,
-                    &adesh_fde_info_map,
-                ),
+            let files_with_input_eh = input_eh_frame_sections.iter().map(|&(f, _)| f).collect();
+            collect_adesh_frame_entries(
+                objects,
+                &sec_placement,
+                &files_with_input_eh,
+                &adesh_fde_info_map,
             )
         } else {
-            (Vec::new(), Vec::new())
+            Vec::new()
         };
 
         // Order matters for the ELF and Mach-O writers: they map the first
@@ -1892,16 +1979,36 @@ impl LayoutEngine {
             let mut eh_bytes = Vec::with_capacity(planned_eh_frame_size as usize);
             let mut hdr_entries: Vec<(u64, u64)> = Vec::with_capacity(total_fde_count);
 
+            let frame_handler = get_handler(target.arch);
             let apply_input_eh_reloc = |buf: &mut [u8],
                                         rec_orig_off: usize,
                                         rec_new_va: u64,
                                         f_idx: usize,
                                         reloc: &crate::relocation::Relocation|
-             -> Option<u64> {
-                let in_rec_off = (reloc.offset as usize).checked_sub(rec_orig_off)?;
+             -> LinkResult<u64> {
+                let in_rec_off = (reloc.offset as usize)
+                    .checked_sub(rec_orig_off)
+                    .ok_or_else(|| {
+                        LinkError::new(
+                            ErrorCode::InvalidObject,
+                            "relocation precedes its frame record",
+                        )
+                    })?;
                 let place_va = rec_new_va + in_rec_off as u64;
                 let (sym_va_opt, _) =
                     resolve_sym_va(Some(f_idx), reloc.symbol_index, &reloc.symbol_name);
+                if target.arch == crate::target::Arch::AArch64 {
+                    let sym_va = sym_va_opt.ok_or_else(|| {
+                        LinkError::new(
+                            ErrorCode::UndefinedSymbol,
+                            format!("unresolved AArch64 frame reference {}", reloc.symbol_name),
+                        )
+                    })?;
+                    let mut local = reloc.clone();
+                    local.offset = in_rec_off as u64;
+                    frame_handler.apply(&local, place_va, sym_va, local.addend, buf)?;
+                    return Ok(sym_va.wrapping_add_signed(local.addend));
+                }
                 let sym_va = sym_va_opt.unwrap_or(0);
                 let target_va = (sym_va as i64).wrapping_add(reloc.addend) as u64;
                 match reloc.kind {
@@ -1933,7 +2040,7 @@ impl LayoutEngine {
                     }
                     _ => {}
                 }
-                Some(target_va)
+                Ok(target_va)
             };
 
             // 1. Copy kept input `.eh_frame` records (e.g. `libadesh_runtime.a`)
@@ -1944,13 +2051,13 @@ impl LayoutEngine {
                     let new_cie_va = eh_frame_va + new_cie_off as u64;
                     let mut buf = cie.bytes.clone();
                     for reloc in &cie.relocs {
-                        let _ = apply_input_eh_reloc(
+                        apply_input_eh_reloc(
                             &mut buf,
                             cie.orig_offset,
                             new_cie_va,
                             sec.file_index,
                             reloc,
-                        );
+                        )?;
                     }
                     eh_bytes.extend_from_slice(&buf);
                     orig_to_new_cie.insert(cie.orig_offset, (new_cie_off, cie.pc_begin_encoding));
@@ -1967,14 +2074,14 @@ impl LayoutEngine {
 
                     let mut func_initial_va = 0u64;
                     for (idx, reloc) in fde.relocs.iter().enumerate() {
-                        if let Some(target_va) = apply_input_eh_reloc(
+                        let target_va = apply_input_eh_reloc(
                             &mut buf,
                             fde.orig_offset,
                             new_fde_va,
                             sec.file_index,
                             reloc,
-                        ) && idx == fde.pc_begin_reloc_idx
-                        {
+                        )?;
+                        if idx == fde.pc_begin_reloc_idx {
                             func_initial_va = target_va;
                         }
                     }
@@ -2382,11 +2489,6 @@ impl LayoutEngine {
             align_to(memsz, align)
         });
 
-        // Validate variable fields against original section boundaries, not merged padding.
-        for object in objects {
-            object.validate()?;
-        }
-
         // 5. Apply Relocations to Merged Sections
         let handler = get_handler(target.arch);
 
@@ -2481,6 +2583,25 @@ impl LayoutEngine {
                 }
             }
 
+            // Only independent x86 ELF PC32 fields can be deferred. Keep
+            // overlapping, paired and instruction-relaxing streams in order.
+            let parallel_pc32 = target.arch == crate::target::Arch::X86_64
+                && target.format == crate::target::ObjectFormat::Elf
+                && !elf_dynamic
+                && !elf_position_independent
+                && merged.relocations.len() >= 1024
+                && crate::parallel::threads() > 1
+                && merged.relocations.iter().all(|r| {
+                    r.kind == RelocationKind::PcRelative32
+                        && r.offset
+                            .checked_add(4)
+                            .is_some_and(|end| end <= merged.data.len() as u64)
+                })
+                && merged
+                    .relocations
+                    .windows(2)
+                    .all(|pair| pair[0].offset + 4 <= pair[1].offset);
+            let mut patches = Vec::new();
             let mut relocs = merged.relocations.iter();
             while let Some(reloc) = relocs.next() {
                 if reloc.kind.is_riscv_uleb128() {
@@ -3823,6 +3944,16 @@ impl LayoutEngine {
                     }
                 }
 
+                // Resolve and diagnose in input order. Out-of-range weak
+                // targets still use the normal handler and warning policy.
+                if parallel_pc32
+                    && let Ok(delta) =
+                        i32::try_from(crate::relocation::pc_delta(sym_va, reloc.addend, place_va))
+                {
+                    patches.push((reloc.offset as usize, delta.to_le_bytes()));
+                    continue;
+                }
+
                 match handler.apply(reloc, place_va, sym_va, reloc.addend, &mut merged.data) {
                     Ok(()) => {
                         // Record absolute addresses for the PE base relocation
@@ -3968,6 +4099,9 @@ impl LayoutEngine {
                         }
                     }
                 }
+            }
+            if !patches.is_empty() {
+                crate::parallel::write_words(&mut merged.data, &patches);
             }
         }
 
@@ -4301,6 +4435,47 @@ mod tests {
     use crate::symbol::{Symbol, SymbolBinding, SymbolType};
     use crate::target::Target;
     use std::path::PathBuf;
+
+    #[test]
+    fn validate_before_rebasing_relocations_in_input_order() {
+        let target = Target::x86_64_linux();
+        let mut objects = Vec::new();
+        for i in 0..64 {
+            let mut object =
+                ObjectFile::new(PathBuf::from(format!("input-{i}.o")), target.clone(), i);
+            let mut text = Section::new_code(".text", vec![0; 256], 16);
+            for n in 0..64 {
+                let offset = if n == 63 && (i == 17 || i == 42) {
+                    u64::MAX
+                } else {
+                    n * 4
+                };
+                text.relocations.push(Relocation::new(
+                    offset,
+                    "main",
+                    RelocationKind::PcRelative32,
+                    -4,
+                ));
+            }
+            object.add_section(text);
+            objects.push(object);
+        }
+        let expected = objects[17].validate().unwrap_err().to_string();
+        for count in [1, 2, 8] {
+            let err = crate::parallel::with_threads(Some(count), || {
+                LayoutEngine::new().layout_and_relocate(
+                    &objects,
+                    &SymbolResolver::new(),
+                    &target,
+                    "main",
+                    false,
+                    false,
+                )
+            })
+            .unwrap_err();
+            assert_eq!(err.to_string(), expected);
+        }
+    }
 
     #[test]
     fn referenced_weak_code_symbol_is_diagnosed_during_relocation() {

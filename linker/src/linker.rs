@@ -887,7 +887,13 @@ impl Linker {
                     continue;
                 }
 
-                let start_off = code_bytes.len() as u64;
+                // Individual import thunks must participate in section GC.
+                // Otherwise a single live call roots every GOT relocation.
+                let separate = ctx.config.gc_sections
+                    && !ctx.config.shared
+                    && (importable_elf || importable_macho)
+                    && !crate::intrinsics::IntrinsicsEngine::is_intrinsic(name);
+                let start_off = if separate { 0 } else { code_bytes.len() as u64 };
                 let (bytes, relocs) = if crate::intrinsics::IntrinsicsEngine::is_intrinsic(name) {
                     (
                         crate::intrinsics::IntrinsicsEngine::emit_intrinsic_code(
@@ -1004,8 +1010,16 @@ impl Linker {
                 };
 
                 let sz = bytes.len() as u64;
-                code_bytes.extend_from_slice(&bytes);
-                synth_relocs.extend(relocs);
+                let section_index = if separate {
+                    let mut sec =
+                        crate::section::Section::new_code(format!(".text.plt.{name}"), bytes, 16);
+                    sec.relocations = relocs;
+                    synth_obj.add_section(sec)
+                } else {
+                    code_bytes.extend_from_slice(&bytes);
+                    synth_relocs.extend(relocs);
+                    synth_code_sec_idx
+                };
                 // 16-byte align each stub/thunk for performance and clean layout
                 while (code_bytes.len() & 15) != 0 {
                     code_bytes.push(0x90);
@@ -1016,7 +1030,7 @@ impl Linker {
                     binding: crate::symbol::SymbolBinding::Global,
                     visibility: crate::symbol::SymbolVisibility::Default,
                     sym_type: crate::symbol::SymbolType::Function,
-                    section_index: Some(0),
+                    section_index: Some(section_index),
                     value: start_off,
                     size: sz,
                     is_defined: true,
@@ -1246,6 +1260,22 @@ impl Linker {
             0
         };
 
+        // Prune before layout so the writer and GOT/PLT use the same list.
+        if removed_sections != 0
+            && !ctx.config.shared
+            && !ctx.resolver.dynamic_imports.is_empty()
+            && matches!(
+                ctx.config.target.format,
+                ObjectFormat::Elf | ObjectFormat::MachO
+            )
+        {
+            let dead = crate::gc::dead_imports(&ctx.objects, &ctx.resolver.dynamic_imports);
+            let data = &ctx.resolver.dynamic_data_imports;
+            ctx.resolver
+                .dynamic_imports
+                .retain(|name| !dead.contains(name) || data.contains(name));
+        }
+
         // 6. Optimization: Identical Code Folding (--icf)
         let folded_sections = if is_wasm || is_dos {
             0
@@ -1357,7 +1387,33 @@ impl Linker {
         // default (see `LinkConfig::strip_symbols`): they are not needed at run
         // time and dominate the table size. `-s/--strip-all` implies the same,
         // `--no-strip` keeps every symbol.
-        let emit_symbols: Vec<crate::symbol::Symbol> = if ctx.config.should_strip_symbols() {
+        let compact = ctx.config.strip
+            && !ctx.config.shared
+            && matches!(
+                ctx.config.target.format,
+                ObjectFormat::Elf | ObjectFormat::MachO
+            );
+        let emit_symbols: Vec<crate::symbol::Symbol> = if compact {
+            // Keep only names that the dynamic loader must resolve. The ELF
+            // writer uses this resolved-symbol view when constructing
+            // `.dynsym`; dropping imports here would leave a relocation with
+            // no matching dynamic symbol. All private names are omitted.
+            let mut dynamic_names = std::collections::HashSet::new();
+            dynamic_names.extend(ctx.resolver.dynamic_imports.iter().map(String::as_str));
+            dynamic_names.extend(copy_import_names.iter().map(String::as_str));
+            dynamic_names.extend(
+                ctx.layout
+                    .elf_dynamic_relocs
+                    .iter()
+                    .filter_map(|reloc| reloc.symbol.as_deref()),
+            );
+            ctx.layout
+                .resolved_symbols
+                .iter()
+                .filter(|s| !s.is_local() && dynamic_names.contains(s.name.as_str()))
+                .cloned()
+                .collect()
+        } else if ctx.config.should_strip_symbols() {
             ctx.layout
                 .resolved_symbols
                 .iter()

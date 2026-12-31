@@ -1215,7 +1215,11 @@ fn x86_64_floats_compute_what_the_machine_ir_says() {
 
 #[test]
 fn aarch64_floats_compute_what_the_machine_ir_says() {
-    check_floats(&Target {
+    check_floats(&aarch64_target());
+}
+
+fn aarch64_target() -> Target {
+    Target {
         triple: "aarch64-unknown-linux-gnu",
         bits: 64,
         elf_machine: 183,
@@ -1225,12 +1229,16 @@ fn aarch64_floats_compute_what_the_machine_ir_says() {
         emulator: Some("qemu-aarch64"),
         backend: |t| Box::new(AArch64Backend::new(t)),
         driver: aarch64_driver,
-    });
+    }
 }
 
 #[test]
 fn riscv64_floats_compute_what_the_machine_ir_says() {
-    check_floats(&Target {
+    check_floats(&riscv64_target());
+}
+
+fn riscv64_target() -> Target {
+    Target {
         triple: "riscv64gc-unknown-linux-gnu",
         bits: 64,
         elf_machine: 243,
@@ -1240,5 +1248,154 @@ fn riscv64_floats_compute_what_the_machine_ir_says() {
         emulator: Some("qemu-riscv64"),
         backend: |t| Box::new(RiscVBackend::new(t)),
         driver: riscv64_driver,
-    });
+    }
+}
+
+#[test]
+fn aarch64_remainders_and_bit_constants_execute() {
+    let target = aarch64_target();
+    let mut program = Vec::new();
+    let mut expected = Vec::new();
+    for (a, b) in [
+        (-17i64, 5i64),
+        (17, -5),
+        (i64::MIN, -1),
+        (-1, 0x1234_5678_9abc_def0),
+        (42, 1),
+    ] {
+        for op in 0..5 {
+            let mut c = FloatCase::new(format!("integer_{}", program.len()), 8, false);
+            let dst = c.integer(a);
+            let src = if op < 2 {
+                c.integer(b)
+            } else {
+                Op::Immediate(b)
+            };
+            let result = dst.clone();
+            let (instruction, answer) = match op {
+                0 => (I::Mod { dst, src }, a.wrapping_rem(b)),
+                1 => (I::UMod { dst, src }, ((a as u64) % (b as u64)) as i64),
+                2 => (I::And { dst, src }, a & b),
+                3 => (I::Or { dst, src }, a | b),
+                _ => (I::Xor { dst, src }, a ^ b),
+            };
+            c.push(instruction);
+            program.push(c.finish(&target, result, None));
+            expected.push(Some(answer));
+        }
+    }
+    if let Some(results) = execute(&target, &program) {
+        assert_eq!(results, expected);
+    }
+}
+
+#[test]
+fn riscv64_distant_condition_executes_both_paths() {
+    let target = riscv64_target();
+    let mut program = Vec::new();
+    for n in [0, 1] {
+        let mut f = MachineFunction::new(format!("far_{n}"));
+        f.is_exported = true;
+        let b = f.entry_block_mut();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(n),
+        });
+        b.push(I::Compare {
+            lhs: Op::phys(10),
+            rhs: Op::Immediate(0),
+        });
+        b.push(I::BranchCc {
+            cc: Cc::Equal,
+            target: "far".into(),
+        });
+        f.create_block("near");
+        let b = f.blocks.last_mut().unwrap();
+        for _ in 0..1100 {
+            b.push(I::Nop);
+        }
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(17),
+        });
+        b.push(I::Return);
+        f.create_block("far");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(42),
+        });
+        b.push(I::Return);
+        f.rebuild_cfg();
+        program.push(f);
+    }
+    if let Some(results) = execute(&target, &program) {
+        assert_eq!(results, vec![Some(42), Some(17)]);
+    }
+}
+
+#[test]
+fn riscv64_flags_cross_edges_and_survive_overwritten_operands() {
+    let mut programs = Vec::new();
+    for n in [0, 1] {
+        let mut f = MachineFunction::new(format!("flags_{n}"));
+        f.is_exported = true;
+        let b = f.entry_block_mut();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(n),
+        });
+        b.push(I::Compare {
+            lhs: Op::phys(10),
+            rhs: Op::Immediate(0),
+        });
+        b.push(I::BranchCc {
+            cc: Cc::Equal,
+            target: "left".into(),
+        });
+        f.create_block("right");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::Compare {
+            lhs: Op::phys(10),
+            rhs: Op::Immediate(2),
+        });
+        b.push(I::Branch {
+            target: "join".into(),
+        });
+        f.create_block("left");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(9),
+        });
+        f.create_block("join");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::SetCc {
+            dst: Op::phys(10),
+            cc: Cc::Equal,
+        });
+        f.create_block("repeat");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::SetCc {
+            dst: Op::phys(10),
+            cc: Cc::Equal,
+        });
+        b.push(I::BranchCc {
+            cc: Cc::LessThan,
+            target: "less".into(),
+        });
+        b.push(I::Return);
+        f.create_block("less");
+        let b = f.blocks.last_mut().unwrap();
+        b.push(I::Move {
+            dst: Op::phys(10),
+            src: Op::Immediate(42),
+        });
+        b.push(I::Return);
+        f.rebuild_cfg();
+        programs.push(f);
+    }
+    if let Some(results) = execute(&riscv64_target(), &programs) {
+        assert_eq!(results, vec![Some(1), Some(42)]);
+    }
 }

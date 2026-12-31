@@ -526,27 +526,70 @@ async fn main() {
 
 #[test]
 fn cancelled_scope_destroys_suspended_instance() {
-    let source = r#"
+    // Wait for construction instead of assuming a worker runs within 20 ms.
+    check_cancelled_worker(
+        r#"
 import "std:async" as aio;
+import "std:channel" as ch;
 class Item {
     fn drop() { print("d"); }
 }
-async fn worker() {
+async fn worker(ready) {
     let item = new Item();
     print("start");
+    await ch.send(ready, 1);
     await aio.sleep(300);
     print("end");
 }
 async fn main() {
     let scope = aio.scope_new();
-    aio.scope_spawn(scope, worker());
-    await aio.sleep(20);
+    let ready = ch.bounded(1);
+    aio.scope_spawn(scope, worker(ready));
+    let _started = await ch.recv(ready);
     aio.scope_cancel(scope);
     await aio.scope_join_all(scope);
     print("joined");
     aio.scope_drop(scope);
+    ch.drop(ready);
 }
-"#;
+"#,
+    );
+}
+
+#[test]
+fn cancelled_scope_destroys_channel_waiter() {
+    check_cancelled_worker(
+        r#"
+import "std:async" as aio;
+import "std:channel" as ch;
+class Item {
+    fn drop() { print("d"); }
+}
+async fn worker(ready, gate) {
+    let item = new Item();
+    print("start");
+    await ch.send(ready, 1);
+    let _unused = await ch.recv(gate);
+    print("end");
+}
+async fn main() {
+    let scope = aio.scope_new();
+    let ready = ch.bounded(1);
+    let gate = ch.bounded(1);
+    aio.scope_spawn(scope, worker(ready, gate));
+    let _started = await ch.recv(ready);
+    aio.scope_cancel(scope);
+    await aio.scope_join_all(scope);
+    print("joined");
+    aio.scope_drop(scope);
+    ch.drop(gate);
+    ch.drop(ready);
+}
+"#,
+    );
+}
+
+fn check_cancelled_worker(source: &str) {
     let (dir, path) = write_case(source);
     for flag in ["--njit", "--adesh-jit"] {
         let observed = run_engine(flag, &path);

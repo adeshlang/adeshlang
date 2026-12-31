@@ -1,0 +1,23 @@
+fn make() {
+    share x = 1;
+    share y = 2;
+    weak w = y;
+    return fn() {
+        try {
+            x = y;
+            throw "caught";
+        } catch (e) {
+            print(e, w.is_alive());
+        }
+        return w;
+    };
+}
+fn use_it() {
+    let f = make();
+    return f();
+}
+fn main() {
+    let w = use_it();
+    print(w.is_alive());
+}
+main();

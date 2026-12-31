@@ -537,7 +537,25 @@ fn lower_expr_parts(
             };
 
             let from_lir_ty = ctx.value_types.get(&src).cloned().unwrap_or(LirType::I64);
-            let from_is_fp = matches!(from_lir_ty, LirType::F64);
+            let from_is_fp = matches!(from_lir_ty, LirType::F64 | LirType::F32);
+            let target = super::types::hir_type_to_lir_type(target_ty);
+            if from_is_fp
+                && matches!(
+                    target,
+                    LirType::I8
+                        | LirType::I16
+                        | LirType::I32
+                        | LirType::I64
+                        | LirType::U8
+                        | LirType::U16
+                        | LirType::U32
+                        | LirType::U64
+                )
+            {
+                func.push_to_block(ctx.current_block, LirInst::FloatToInt(dst, src, target));
+                ctx.value_types.insert(dst, target);
+                return Ok(dst);
+            }
             let to_is_fp = matches!(to_lir_ty, LirType::F64);
 
             let int_base = if from_is_fp && !to_is_fp {
@@ -758,6 +776,15 @@ fn lower_expr_parts(
                 LirInst::LoadVar(cell_or_val, name.clone()),
             );
             let val = if ctx.boxed_vars.contains(name) {
+                if ctx.arc_kind(name).is_some() {
+                    let word = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(word, "aot_arc_cell_load".into(), vec![cell_or_val]),
+                    );
+                    ctx.value_types.insert(word, LirType::Ptr);
+                    return Ok(word);
+                }
                 // Unbox heap cell: payload lives at index 0 as a runtime handle.
                 let zero = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
@@ -819,6 +846,9 @@ fn lower_expr_parts(
             if ctx.boxed_vars.contains(name) {
                 let cell = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::LoadVar(cell, name.clone()));
+                if ctx.arc_cell_store(func, name, value, cell, val)? {
+                    return Ok(val);
+                }
                 let zero = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
                 let updated = func.alloc_value();
@@ -1573,7 +1603,13 @@ fn lower_expr_parts(
                             var_types: std::collections::HashMap::new(),
                             ptr_elem_sizes: std::collections::HashMap::new(),
                             var_ptr_elem_sizes: std::collections::HashMap::new(),
-                            drop_kinds: std::collections::HashMap::new(),
+                            drop_kinds: captured_vars
+                                .iter()
+                                .filter_map(|name| {
+                                    ctx.arc_kind(name)?;
+                                    Some((name.clone(), ctx.drop_kinds[name]))
+                                })
+                                .collect(),
                             kept_locals: Default::default(),
                             in_unsafe_context: false,
                             defer_scopes: vec![Vec::new()],
@@ -1721,6 +1757,7 @@ fn lower_expr_parts(
                     }
                     func.push_to_block(ctx.current_block, LirInst::Alloc(result, arg_vals[0]));
                     ctx.value_types.insert(result, LirType::Ptr);
+                    insert_exception_check(lir, func, ctx)?;
                     ctx.ptr_elem_sizes.insert(result, 1);
                     return Ok(result);
                 }
@@ -2448,7 +2485,13 @@ fn lower_expr_parts(
                 var_types: std::collections::HashMap::new(),
                 ptr_elem_sizes: std::collections::HashMap::new(),
                 var_ptr_elem_sizes: std::collections::HashMap::new(),
-                drop_kinds: std::collections::HashMap::new(),
+                drop_kinds: captured_vars
+                    .iter()
+                    .filter_map(|name| {
+                        ctx.arc_kind(name)?;
+                        Some((name.clone(), ctx.drop_kinds[name]))
+                    })
+                    .collect(),
                 kept_locals: Default::default(),
                 in_unsafe_context: false,
                 defer_scopes: vec![Vec::new()],
@@ -2541,6 +2584,7 @@ fn lower_expr_parts(
 
             // Return a reference to the function with captured variable names and async flag
             let result = func.alloc_value();
+            ctx.record_arc_captures(func, result, &captured_vars);
             func.push_to_block(
                 ctx.current_block,
                 LirInst::ConstFunc(result, lambda_name, captured_vars, *is_async),
@@ -2658,6 +2702,10 @@ fn lower_expr_parts(
             }
             // Check for array and ARC handle builtin methods
             match method.as_str() {
+                "strong_count" | "weak_count" | "is_alive" | "upgrade"
+                    if matches!(method_kind(lir, method), Method::Declared)
+                        && !matches!(&**obj, HirExpr::LoadVar(name) if ctx.arc_kind(name).is_some()) =>
+                    {}
                 "metadata_size" => {
                     let result = func.alloc_value();
                     func.push_to_block(
@@ -3331,9 +3379,15 @@ fn lower_expr_parts(
             } else {
                 let width = func.alloc_value();
                 func.push_to_block(ctx.current_block, LirInst::ConstI64(width, elem_size));
-                let total = func.alloc_value();
-                func.push_to_block(ctx.current_block, LirInst::MulI64(total, size_val, width));
-                total
+                emit_checked(
+                    lir,
+                    func,
+                    ctx,
+                    CheckedOp::Mul,
+                    size_val,
+                    width,
+                    LirType::I64,
+                )?
             };
             let result = func.alloc_value();
             func.push_to_block(
@@ -3341,6 +3395,7 @@ fn lower_expr_parts(
                 LirInst::AllocTyped(result, total_size, elem_size),
             );
             ctx.value_types.insert(result, LirType::Ptr);
+            insert_exception_check(lir, func, ctx)?;
             // Track the element size for this pointer value for later use in Index lowering
             ctx.ptr_elem_sizes.insert(result, elem_size);
             Ok(result)

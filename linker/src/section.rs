@@ -232,26 +232,36 @@ impl MergedSection {
 
     /// Append an input section into this merged section, aligning according to requirements.
     pub fn append_section(&mut self, sec: &Section, file_idx: usize, sec_idx: usize) -> u64 {
+        let offset = self.place_section(sec, file_idx, sec_idx);
+        Self::copy_input(sec, file_idx, offset, &mut self.data, &mut self.relocations);
+        offset
+    }
+
+    /// Assign stable offsets before workers copy independent output sections.
+    pub(crate) fn place_section(&mut self, sec: &Section, file_idx: usize, sec_idx: usize) -> u64 {
         self.alignment = self.alignment.max(sec.alignment);
         let offset = align_to(self.size.max(self.data.len() as u64), sec.alignment);
+        self.input_sections.push((file_idx, sec_idx, offset));
+        self.size = offset
+            + if matches!(sec.kind, SectionKind::Bss | SectionKind::TBss) {
+                sec.size
+            } else {
+                sec.size.max(sec.data.len() as u64)
+            };
+        offset
+    }
 
-        if !matches!(sec.kind, SectionKind::Bss | SectionKind::TBss)
-            && offset > self.data.len() as u64
-        {
-            self.data.resize(offset as usize, 0);
-        }
-
-        let section_offset_in_merged = offset;
-        self.input_sections
-            .push((file_idx, sec_idx, section_offset_in_merged));
-
+    pub(crate) fn copy_input(
+        sec: &Section,
+        file_idx: usize,
+        section_offset_in_merged: u64,
+        data: &mut Vec<u8>,
+        relocations: &mut Vec<Relocation>,
+    ) {
         if !matches!(sec.kind, SectionKind::Bss | SectionKind::TBss) {
-            self.data.extend_from_slice(&sec.data);
-            self.size = offset + sec.size.max(sec.data.len() as u64);
-        } else {
-            self.size = offset + sec.size;
+            data.resize(section_offset_in_merged as usize, 0);
+            data.extend_from_slice(&sec.data);
         }
-
         // Copy and adjust relocations
         for r in &sec.relocations {
             let mut adjusted = r.clone();
@@ -263,10 +273,8 @@ impl MergedSection {
             // COFF objects always do; name-based resolution picks an
             // arbitrary one of those sections.
             adjusted.file_index = Some(file_idx);
-            self.relocations.push(adjusted);
+            relocations.push(adjusted);
         }
-
-        section_offset_in_merged
     }
 
     /// Reserve an uninitialized block of `size` bytes with `alignment` in this

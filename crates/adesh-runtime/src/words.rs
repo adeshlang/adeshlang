@@ -566,7 +566,7 @@ pub extern "C" fn aot_index_load(root: u64, index: i64, form: u64) -> u64 {
         Some(crate::QuickElement::Value(element)) => return loaded(element, form),
         _ => {}
     }
-    // Reads that count from the end or are out of range come here too.
+    // Out-of-range reads and unsupported element types use the general path.
     let typed = crate::if_typed(root, |array| {
         let position = read_position(&RuntimeValue::Int(index), array.len()).ok()?;
         array.get(position)
@@ -1285,7 +1285,18 @@ pub unsafe extern "C" fn aot_store_narrow_field(
                     crate::native_abi::aot_release_handle(word);
                 }
                 // SAFETY: `name` is the end of the literal `table`.
-                unsafe { aot_field_store(object, name, integer, kind::INT) }
+                unsafe {
+                    aot_field_store(
+                        object,
+                        name,
+                        integer,
+                        if number == kind::U64 {
+                            kind::U64
+                        } else {
+                            kind::INT
+                        },
+                    )
+                }
             }
             Err(message) => {
                 if kind == kind::OWNED {

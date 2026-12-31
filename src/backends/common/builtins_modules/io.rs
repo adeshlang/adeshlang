@@ -466,6 +466,7 @@ fn infer_int_value_type(n: i64) -> Value {
 #[allow(dead_code)]
 fn runtime_value_to_value(v: &RuntimeValue) -> Value {
     match v {
+        RuntimeValue::WeakInstance(h) => Value::WeakInstance(*h),
         RuntimeValue::Instance(instance) => instance.convert(runtime_value_to_value),
         RuntimeValue::Int(n) => infer_int_value_type(*n),
         RuntimeValue::Float(n) => Value::F64(*n),

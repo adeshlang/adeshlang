@@ -110,9 +110,16 @@ pub(crate) fn lookup_cancel_token(id: i64) -> Option<AsyncCancellationToken> {
     cancel_store().with_ref(id, Clone::clone)
 }
 
+struct ScopeChild {
+    // A join operation takes ownership of this handle. Keep the weak
+    // cancellation hook usable even while that join is being polled.
+    join: Option<HandleFuture>,
+    abort: std::sync::Weak<dyn Fn() + Send + Sync>,
+}
+
 struct ScopeEntry {
     token: AsyncCancellationToken,
-    children: Mutex<Vec<i64>>,
+    children: Mutex<Vec<ScopeChild>>,
 }
 
 fn scope_store() -> &'static HandleStore<Arc<ScopeEntry>> {
@@ -325,22 +332,43 @@ pub extern "C" fn adesh_async_scope_spawn(scope_handle: i64, future_handle: i64)
         cancel_future_handle(future_handle);
         return 0;
     }
-    let join_handle = global_runtime().spawn_abi_handle(future_handle);
-    if let Ok(mut list) = scope.children.lock() {
-        list.push(join_handle);
+    let Some((id, abort)) = global_runtime().spawn_abi_child(future_handle) else {
+        return 0;
+    };
+    let mut children = scope.children.lock().unwrap_or_else(|e| e.into_inner());
+    // Cancellation can race registration. Never run user cleanup under
+    // the scope lock.
+    if scope.token.is_cancelled() {
+        drop(children);
+        abort();
+        drop_future_handle(id);
+        return 0;
     }
-    join_handle
+    children.push(ScopeChild {
+        join: Some(HandleFuture::new(id)),
+        abort: Arc::downgrade(&abort),
+    });
+    id
+}
+
+fn cancel_scope(scope: &ScopeEntry) {
+    scope.token.cancel();
+    let callbacks: Vec<_> = scope
+        .children
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter_map(|child| child.abort.upgrade())
+        .collect();
+    for abort in callbacks {
+        abort();
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_scope_cancel(scope_handle: i64) -> i64 {
     if let Some(scope) = scope_store().with_ref(scope_handle, Arc::clone) {
-        scope.token.cancel();
-        if let Ok(children) = scope.children.lock() {
-            for &h in children.iter() {
-                cancel_future_handle(h);
-            }
-        }
+        cancel_scope(&scope);
         1
     } else {
         0
@@ -353,15 +381,17 @@ pub extern "C" fn adesh_async_scope_join_all(scope_handle: i64) -> i64 {
     let Some(scope) = scope_store().with_ref(scope_handle, Arc::clone) else {
         return register_rust_future(ReadyFuture::new(0i64));
     };
-    let children = scope
-        .children
-        .lock()
-        .map(|mut c| std::mem::take(&mut *c))
-        .unwrap_or_default();
+    let children: Vec<_> = {
+        let mut list = scope.children.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|c| c.join.is_some() || c.abort.strong_count() != 0);
+        list.iter_mut()
+            .filter_map(|child| child.join.take())
+            .collect()
+    };
     register_rust_future(async move {
         let mut count = 0i64;
-        for h in children {
-            let _ = HandleFuture::new(h).await;
+        for child in children {
+            let _ = child.await;
             count += 1;
         }
         count
@@ -371,13 +401,11 @@ pub extern "C" fn adesh_async_scope_join_all(scope_handle: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_scope_drop(scope_handle: i64) {
     if let Some(scope) = scope_store().remove(scope_handle) {
-        scope.token.cancel();
-        if let Ok(mut children) = scope.children.lock() {
-            for h in children.drain(..) {
-                cancel_future_handle(h);
-                drop_future_handle(h);
-            }
-        }
+        cancel_scope(&scope);
+        // Drop unclaimed handles outside the lock, including on reentry.
+        let children =
+            std::mem::take(&mut *scope.children.lock().unwrap_or_else(|e| e.into_inner()));
+        drop(children);
     }
 }
 
@@ -1033,4 +1061,42 @@ pub extern "C" fn adesh_async_set_trace(enabled: i64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_async_poll_cancelled_code() -> i64 {
     POLL_CANCELLED
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn joining_cancelled_scope_waits_for_in_flight_poll_cleanup() {
+        use std::sync::mpsc::sync_channel;
+        let (started, waiting) = sync_channel(1);
+        let (release, gate) = sync_channel(1);
+        let (dropped, cleanup) = sync_channel(1);
+        struct Guard(std::sync::mpsc::SyncSender<()>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let child = register_rust_future(async move {
+            let _guard = Guard(dropped);
+            started.send(()).unwrap();
+            let _ = gate.recv_timeout(Duration::from_secs(10));
+            std::future::pending::<i64>().await
+        });
+        let scope = adesh_async_scope_new();
+        assert_ne!(adesh_async_scope_spawn(scope, child), 0);
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+        adesh_async_scope_cancel(scope);
+        let join = adesh_async_scope_join_all(scope);
+        let status = poll_future_handle(join, 0);
+        release.send(()).unwrap();
+        assert_eq!(status, crate::async_rt::future::POLL_PENDING);
+        assert_eq!(global_runtime().block_on(HandleFuture::new(join)), Ok(1));
+        cleanup
+            .try_recv()
+            .expect("child must drop before join completes");
+        adesh_async_scope_drop(scope);
+    }
 }

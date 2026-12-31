@@ -73,6 +73,36 @@ pub(crate) struct OutputCache {
 
 const MAGIC: &[u8; 8] = b"ADSHLNK1";
 
+/// Read a bounded chunk at a time even when the linker is embedded in
+/// the compiler. A read failure must disable cache reuse.
+fn image_digest(path: &Path) -> std::io::Result<[u8; 32]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut buffer = vec![0; 64 * 1024];
+    let mut hash = Sha256::new();
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(hash.finalize()),
+            Ok(n) => hash.update(&buffer[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The running image stays the same across links in one process. On Linux
+/// follow the loaded executable even after a package update replaces its path.
+fn linker_digest() -> Option<[u8; 32]> {
+    static DIGEST: std::sync::OnceLock<Option<[u8; 32]>> = std::sync::OnceLock::new();
+    *DIGEST.get_or_init(|| {
+        #[cfg(target_os = "linux")]
+        let path = PathBuf::from("/proc/self/exe");
+        #[cfg(not(target_os = "linux"))]
+        let path = std::env::current_exe().ok()?;
+        image_digest(&path).ok()
+    })
+}
+
 impl OutputCache {
     pub(crate) fn new(
         config: &LinkConfig,
@@ -99,15 +129,8 @@ impl OutputCache {
         update(&mut hasher, &[u8::from(dynamic_if_needed)]);
         // A changed linker must not reuse what an earlier one made.
         let exe = std::env::current_exe().ok()?;
-        let meta = std::fs::metadata(&exe).ok()?;
         update(&mut hasher, exe.as_os_str().as_encoded_bytes());
-        update(&mut hasher, &meta.len().to_le_bytes());
-        let modified = meta
-            .modified()
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
-        update(&mut hasher, &modified.as_nanos().to_le_bytes());
+        update(&mut hasher, &linker_digest()?);
         let deployment = std::env::var_os("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
         update(&mut hasher, deployment.as_encoded_bytes());
         state.config_hash = crate::hash::to_hex(&hasher.finalize());
@@ -187,4 +210,34 @@ fn decode(entry: &[u8]) -> Option<(&str, &[u8])> {
     let len = usize::try_from(u64::from_le_bytes(body.get(8..16)?.try_into().ok()?)).ok()?;
     let (warnings, output) = body[16..].split_at_checked(len)?;
     Some((std::str::from_utf8(warnings).ok()?, output))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{File, FileTimes};
+
+    #[test]
+    fn same_size_and_timestamp_cannot_hide_changed_linker_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("linker");
+        let write = |byte| {
+            let mut image = vec![0; 131_073];
+            *image.last_mut().unwrap() = byte;
+            std::fs::write(&path, image).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_times(FileTimes::new().set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+            ))
+            .unwrap();
+            let metadata = file.metadata().unwrap();
+            (metadata.len(), metadata.modified().unwrap())
+        };
+        assert!(image_digest(&path).is_err());
+        let original = write(1);
+        let digest = image_digest(&path).unwrap();
+        assert_eq!(image_digest(&path).unwrap(), digest);
+        assert_eq!(original, write(2));
+        assert_ne!(image_digest(&path).unwrap(), digest);
+    }
 }

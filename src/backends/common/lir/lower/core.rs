@@ -976,3 +976,71 @@ pub(super) fn is_namespace(name: &str) -> bool {
             | "simd"
     )
 }
+
+impl LowerCtx {
+    pub(super) fn arc_kind(&self, name: &str) -> Option<bool> {
+        match self.drop_kinds.get(name) {
+            Some(DropLoweringKind::Shared) => Some(false),
+            Some(DropLoweringKind::Weak) => Some(true),
+            _ => None,
+        }
+    }
+
+    pub(super) fn arc_cell_store(
+        &self,
+        func: &mut LirFunction,
+        name: &str,
+        source: &HirExpr,
+        cell: ValueId,
+        value: ValueId,
+    ) -> Result<bool, String> {
+        let Some(weak) = self.arc_kind(name) else {
+            return Ok(false);
+        };
+        if !matches!(source, HirExpr::LoadVar(other) if self.arc_kind(other) == Some(weak)) {
+            return Err(format!(
+                "incompatible assignment to mutable ARC capture '{name}'"
+            ));
+        }
+        let (op, operand) = if let HirExpr::LoadVar(src) = source
+            && self.boxed_vars.contains(src)
+        {
+            let id = func.alloc_value();
+            func.push_to_block(self.current_block, LirInst::LoadVar(id, src.clone()));
+            ("aot_arc_cell_copy", id)
+        } else {
+            ("aot_arc_cell_store", value)
+        };
+        let result = func.alloc_value();
+        func.push_to_block(
+            self.current_block,
+            LirInst::CallBuiltin(result, op.into(), vec![cell, operand]),
+        );
+        Ok(true)
+    }
+
+    pub(super) fn record_arc_captures(
+        &self,
+        func: &mut LirFunction,
+        result: ValueId,
+        captures: &[String],
+    ) {
+        for (index, name) in captures.iter().enumerate() {
+            use super::super::ArcCapture;
+            let Some(weak) = self.arc_kind(name) else {
+                continue;
+            };
+            let kind = if self.boxed_vars.contains(name) {
+                ArcCapture::Cell
+            } else if weak {
+                ArcCapture::Weak
+            } else {
+                ArcCapture::Strong
+            };
+            func.arc_captures
+                .entry(result)
+                .or_default()
+                .push((index, kind));
+        }
+    }
+}

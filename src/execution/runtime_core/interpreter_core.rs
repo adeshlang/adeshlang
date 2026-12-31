@@ -2215,12 +2215,7 @@ impl Interpreter {
     ) -> Result<(), String> {
         use crate::parsing::ast::Value::*;
         match obj {
-            Share(sr) => {
-                let mut payload = sr.snapshot();
-                self.set_prop(&mut payload, key, val, env)?;
-                sr.replace(payload);
-                Ok(())
-            }
+            Share(sr) => sr.edit_property(|payload| self.set_prop(payload, key, val.clone(), env)),
             Object(marc) => {
                 if let Some(Value::Str(struct_name)) = marc.get("__struct") {
                     let mut struct_def: Option<crate::parsing::ast::UserStruct> = None;
@@ -2419,8 +2414,29 @@ impl Interpreter {
     /// This ensures memory is properly reclaimed and prevents leaks
     #[inline]
     fn release_scope(&mut self, idx: usize) {
-        if idx != self.global && idx < self.envs.len() && !self.envs[idx].is_captured {
-            self.destroy_scope_instances(idx);
+        if idx != self.global && idx < self.envs.len() {
+            if !self.envs[idx].is_captured {
+                self.destroy_scope_instances(idx);
+            } else if self.envs[idx].captured_names.is_some() {
+                self.destroy_scope_instances(idx);
+                let frame = &mut self.envs[idx];
+                if let Some(names) = &frame.captured_names {
+                    frame.values.retain(|name, value| {
+                        use crate::parsing::ast::ArcBinding;
+                        if let Value::ArcBinding(ArcBinding::Owner(cell)) = value {
+                            *value = Value::ArcBinding(ArcBinding::Frame(Arc::downgrade(cell)));
+                        }
+                        !matches!(
+                            value,
+                            Value::Share(_)
+                                | Value::Weak(_)
+                                | Value::ArcBinding(_)
+                                | Value::Instance(_)
+                                | Value::UserFunction(_)
+                        ) || names.contains(name)
+                    });
+                }
+            }
         }
         statement_helpers::release_scope(&mut self.envs, &mut self.free_envs, idx, self.global);
     }
@@ -2435,6 +2451,7 @@ impl Interpreter {
             if id >= self.envs.len() {
                 break;
             }
+            self.envs[id].captured_names = None;
             self.envs[id].is_captured = true;
             c = self.envs[id].enclosing;
         }
@@ -3597,8 +3614,9 @@ impl Interpreter {
                 Value::I128(_) => "i128",
                 Value::F32(_) => "f32",
                 Value::F64(_) => "f64",
+                Value::ArcBinding(cell) => cell.kind(),
                 Value::Share(_) => "share",
-                Value::Weak(_) => "weak",
+                Value::Weak(_) | Value::WeakInstance(_) => "weak",
             };
             Ok(Value::Str(t.to_string()))
         });
@@ -5166,8 +5184,43 @@ impl Interpreter {
                 } else {
                     v = untyped_integer(v);
                 }
+                if let Some(Value::ArcBinding(cell)) = self.envs[id].values.get(name) {
+                    let Some(cell) = cell.owner() else {
+                        return false;
+                    };
+                    let mut current = cell
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !matches!(
+                        (&*current, &v),
+                        (Value::Share(_), Value::Share(_)) | (Value::Weak(_), Value::Weak(_))
+                    ) {
+                        LAST_ASSIGN_ERROR.with(|error| {
+                            *error.borrow_mut() = Some(format!(
+                                "incompatible assignment to mutable ARC capture '{name}'"
+                            ))
+                        });
+                        return false;
+                    }
+                    let old = std::mem::replace(&mut *current, v);
+                    drop(current);
+                    drop(old);
+                    return true;
+                }
                 // Update the existing binding in place without allocating a key.
-                *self.envs[id].values.get_mut(name).expect("binding exists") = v;
+                let displaced = std::mem::replace(
+                    self.envs[id].values.get_mut(name).expect("binding exists"),
+                    v,
+                );
+                // Assignment has succeeded and the new owner is visible to
+                // reentrant code. Never destroy an alias held by a temporary.
+                if let Value::Instance(old) = displaced
+                    && Arc::strong_count(&old.lifetime) == 1
+                    && let Err(error) = self.discard_popped_instance(&old)
+                {
+                    LAST_ASSIGN_ERROR.with(|cell| *cell.borrow_mut() = Some(error));
+                    return false;
+                }
                 return true;
             }
             c = self.envs[id].enclosing;
@@ -6327,7 +6380,20 @@ impl Interpreter {
                 ..
             }) => self.exec_match_stmt(value, arms, env, loader, module_id),
             StmtKind::ExprStmt(e) => {
-                self.eval_expr(e, env, loader)?;
+                let value = self.eval_expr(e, env, loader)?;
+                if let Value::Instance(instance) = value
+                    && let ExprKind::Call(callee, ..) = &e.kind
+                    && let ExprKind::Get(receiver, method) = &callee.kind
+                    && method == "pop"
+                    && let ExprKind::Variable(name) = &receiver.kind
+                    && matches!(
+                        self.get(env, name),
+                        Some(Value::Array(_) | Value::DynArray(_))
+                    )
+                    && std::sync::Arc::strong_count(&instance.lifetime) == 1
+                {
+                    self.discard_popped_instance(&instance)?;
+                }
                 Ok(Flow::Next)
             }
             StmtKind::Block { .. } => self.exec_block_stmt(s, env, loader, module_id),
@@ -9699,8 +9765,9 @@ impl Interpreter {
                     Value::I128(_) => "i128",
                     Value::F32(_) => "f32",
                     Value::F64(_) => "f64",
+                    Value::ArcBinding(cell) => cell.kind(),
                     Value::Share(_) => "share",
-                    Value::Weak(_) => "weak",
+                    Value::Weak(_) | Value::WeakInstance(_) => "weak",
                     Value::LazyRange(..) => "range",
                 };
                 Ok(Value::Str(t.to_string()))
@@ -10995,7 +11062,49 @@ impl Interpreter {
         let ExprKind::Fn(params, body, is_async) = &e.kind else {
             unreachable!("the caller matched the kind")
         };
-        self.mark_env_captured(env);
+        let mut captured = self.capture_env_values(env);
+        if let Some(names) =
+            crate::execution::runtime_core::interpreter::env::closure_names(params, body)
+        {
+            captured.retain(|name, value| {
+                !matches!(
+                    value,
+                    Value::Share(_) | Value::Weak(_) | Value::ArcBinding(_) | Value::Instance(_)
+                ) || names.contains(name)
+            });
+            let mut scope = Some(env);
+            while let Some(id) = scope {
+                if id == self.global {
+                    break;
+                }
+                let frame = &mut self.envs[id];
+                if !frame.is_captured {
+                    frame.captured_names = Some(Box::default());
+                }
+                if let Some(known) = &mut frame.captured_names {
+                    known.extend(names.iter().cloned());
+                }
+                frame.is_captured = true;
+                scope = frame.enclosing;
+            }
+        } else {
+            self.mark_env_captured(env);
+        }
+        // Snapshot the binding itself, not a second owner of its old value.
+        // This also keeps callbacks moved to a separate interpreter in sync.
+        for (name, value) in &mut captured {
+            if matches!(value, Value::Share(_) | Value::Weak(_))
+                && let Some(binding) = statement_helpers::binding_of(&self.envs, env, name)
+                && let Some(slot @ (Value::Share(_) | Value::Weak(_))) =
+                    self.envs[binding.env].values.get_mut(&binding.name)
+            {
+                let original = std::mem::replace(slot, Value::Null);
+                *slot = Value::ArcBinding(crate::parsing::ast::ArcBinding::Owner(Arc::new(
+                    std::sync::Mutex::new(original),
+                )));
+                *value = slot.clone();
+            }
+        }
         Ok(Value::UserFunction(UserFn {
             name: "<anon>".into(),
             type_params: Vec::new(),
@@ -11013,7 +11122,7 @@ impl Interpreter {
             is_setter: false,
             is_operator: false,
             operator_symbol: None,
-            captured: Some(self.capture_env_values(env)),
+            captured: Some(captured),
             defining_class: None,
             is_unsafe: false,
         }))

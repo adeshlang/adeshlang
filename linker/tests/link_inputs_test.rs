@@ -33,6 +33,9 @@ fn function(name: &str, calls: &[String], value: u8) -> Vec<u8> {
     let mut sec = Section::new_code(".text", code, 16);
     sec.relocations = relocations;
     obj.add_section(sec);
+    // Exercise independent output sections, including padding between inputs.
+    obj.add_section(Section::new_data(".data", vec![value; 129], true, 32));
+    obj.add_section(Section::new_data(".rodata", vec![value; 63], false, 16));
     obj.add_symbol(Symbol::new_defined(
         name,
         SymbolBinding::Global,
@@ -192,4 +195,25 @@ fn a_link_that_needs_the_c_library_reads_its_input_once() {
     writer.join().unwrap();
     let linked = std::fs::read(output).unwrap();
     assert!(linked.windows(4).any(|w| w == b"puts"));
+}
+
+#[test]
+fn densely_relocated_text_matches_serial_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.o");
+    let leaf = dir.path().join("leaf.o");
+    let calls = vec!["leaf".to_owned(); 4097];
+    std::fs::write(&main, function("main", &calls, 0)).unwrap();
+    std::fs::write(&leaf, function("leaf", &[], 42)).unwrap();
+    let inputs = [main, leaf];
+    let output = dir.path().join("app");
+    let link = |threads| {
+        let mut cfg = config(&output);
+        cfg.threads = Some(threads);
+        Linker::link(&inputs, cfg).unwrap();
+        std::fs::read(&output).unwrap()
+    };
+    let reference = link(1);
+    assert_eq!(reference, link(2));
+    assert_eq!(reference, link(7));
 }

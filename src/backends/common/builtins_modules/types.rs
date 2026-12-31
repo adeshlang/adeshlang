@@ -265,11 +265,6 @@ impl RuntimeValue {
                     format!("({})", items.join(", "))
                 }
             }
-            RuntimeValue::Object(obj)
-                if obj.len() == 1 && obj.contains_key(adesh_runtime::weak_instance::KEY) =>
-            {
-                "<weak>".to_string()
-            }
             RuntimeValue::Object(obj) => {
                 let fields = adesh_runtime::fields::in_print_order(obj.iter());
                 let mut entries: Vec<String> = Vec::new();

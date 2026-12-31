@@ -3635,6 +3635,15 @@ fn emit_wasm_print_arg(
     out: &mut Vec<u8>,
     ctx: &mut CompilerContext,
 ) -> Result<(), String> {
+    if matches!(&arg.kind, ExprKind::Variable(name) if name.starts_with("@arc.bool.")) {
+        gen_cond_i32(arg, out, ctx)?;
+        out.extend([0x04, 0x40]);
+        emit_wasm_print_str_call("true", out, ctx);
+        out.push(0x05);
+        emit_wasm_print_str_call("false", out, ctx);
+        out.push(0x0b);
+        return Ok(());
+    }
     if ctx.is_main {
         if let ExprKind::Variable(name) = &arg.kind {
             if matches!(
@@ -5366,6 +5375,9 @@ pub(crate) fn compile_ast_to_file_with_options(
             ),
         };
     let mut prog = crate::parsing::ast_optimizer::optimize_program(&prog);
+    crate::backends::common::arc_bindings::lower(&mut prog).map_err(|message| {
+        LangError::new(ErrorKind::User, message.to_owned(), 0, 0, String::new())
+    })?;
 
     let mut struct_layouts: FastMap<String, FieldLayout> = FastMap::default();
     let mut type_alias_defs: FastMap<String, (Vec<(String, bool, String)>, Vec<(String, Expr)>)> =
@@ -6716,7 +6728,8 @@ pub(crate) fn compile_ast_to_file_with_options(
         }
     }
     ctx.var_values = &var_values;
-    if let Some((main_fn_idx, _, ret_opt)) = funcs_index_map.get("main") {
+    let explicit_main = prog.iter().any(|s| matches!(&s.kind, StmtKind::ExprStmt(Expr {kind: ExprKind::Call(callee,_,_),..}) if matches!(&callee.kind,ExprKind::Variable(name) if name == "main")));
+    if !explicit_main && let Some((main_fn_idx, _, ret_opt)) = funcs_index_map.get("main") {
         main_body.push(0x10);
         write_u32_leb(*main_fn_idx, &mut main_body);
         if ret_opt.is_some() {

@@ -254,6 +254,8 @@ impl<T> JoinSlot<T> {
     }
 }
 
+pub(crate) type TaskAbort = Arc<dyn Fn() + Send + Sync>;
+
 /// Join future for a spawned ABI task. Cancelling or dropping it aborts the
 /// task so the coroutine frame is dropped and owned locals are destroyed.
 struct SpawnJoinFuture {
@@ -1003,6 +1005,10 @@ impl BlockingPool {
 
         {
             let mut q = self.inner.queue.lock().unwrap_or_else(|e| e.into_inner());
+            // Admission and worker exit must agree on the last accepted job.
+            if self.inner.shutdown.load(Ordering::Acquire) {
+                return Err(SpawnError::RuntimeShutdown);
+            }
             if q.len() >= self.inner.max_queue {
                 return Err(SpawnError::CapacityExceeded);
             }
@@ -1025,7 +1031,12 @@ impl BlockingPool {
     }
 
     pub fn shutdown(&self) {
-        self.inner.shutdown.store(true, Ordering::Release);
+        // Serialize with the worker's predicate check and Condvar::wait.
+        // Otherwise the last notification can precede the worker parking.
+        {
+            let _queue = self.inner.queue.lock().unwrap_or_else(|e| e.into_inner());
+            self.inner.shutdown.store(true, Ordering::Release);
+        }
         self.inner.cv.notify_all();
         if let Ok(mut ws) = self.workers.lock() {
             for handle in ws.drain(..) {
@@ -1196,14 +1207,21 @@ impl AsyncRuntime {
 
     /// Spawn a C-ABI future handle onto the runtime and return a new C-ABI join-future handle.
     pub fn spawn_abi_handle(&self, future_handle: i64) -> i64 {
-        let handle_fut = HandleFuture::new(future_handle);
-        match self.try_spawn(handle_fut) {
-            Ok(join_handle) => register_abi_future(Box::new(SpawnJoinFuture {
-                join: join_handle,
-                finished: false,
-            })),
-            Err(_) => 0,
-        }
+        self.spawn_abi_child(future_handle).map_or(0, |(id, _)| id)
+    }
+
+    /// Scope cancellation must target the task, leaving its join future
+    /// pending until the worker has released the coroutine frame.
+    pub(crate) fn spawn_abi_child(&self, future_handle: i64) -> Option<(i64, TaskAbort)> {
+        let join = self.try_spawn(HandleFuture::new(future_handle)).ok()?;
+        let abort = join
+            .abort_handle()
+            .expect("scheduled tasks support cancellation");
+        let id = register_abi_future(Box::new(SpawnJoinFuture {
+            join,
+            finished: false,
+        }));
+        Some((id, abort))
     }
 
     /// Drive a root future to completion on the calling thread using real Condvar parking

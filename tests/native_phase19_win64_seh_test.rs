@@ -1832,3 +1832,22 @@ fn phase28_pe_shared_strong_count_differential_exec() {
         "expected strong_count/defer/catch/strong_count log, got {stdout:?}"
     );
 }
+
+#[test]
+fn win64_throwing_capture_uses_unwindable_closure_dispatch() {
+    let obj = compile_for_win64(
+        r#"
+        fn main() {
+            share x = 1; share y = 2; weak w = x;
+            let change = fn() { x = y; throw "caught"; };
+            try { change(); } catch (e) { print(e, w.is_alive(), x.strong_count() > 0); }
+        }
+        main();
+    "#,
+    );
+    assert!(
+        obj.symbols
+            .iter()
+            .any(|s| s.name == "aot_native_closure_address")
+    );
+}

@@ -463,10 +463,7 @@ pub(in crate::execution::runtime_core) fn set_prop(
     use crate::parsing::ast::Value::*;
     match obj {
         Share(sr) => {
-            let mut payload = sr.snapshot();
-            set_prop(&mut payload, key, val, current_context)?;
-            sr.replace(payload);
-            Ok(())
+            sr.edit_property(|payload| set_prop(payload, key, val.clone(), current_context))
         }
         Object(marc) => {
             // Since property_access.rs does not have access to the interpreter environment easily,
@@ -609,12 +606,9 @@ pub(in crate::execution::runtime_core) fn set_prop_exec(
 ) -> Result<(), String> {
     use crate::parsing::ast::Value::*;
     match obj {
-        Share(sr) => {
-            let mut payload = sr.snapshot();
-            set_prop_exec(&mut payload, key, val, current_context, exec)?;
-            sr.replace(payload);
-            Ok(())
-        }
+        Share(sr) => sr.edit_property(|payload| {
+            set_prop_exec(payload, key, val.clone(), current_context, exec)
+        }),
         Instance(i) => {
             // Check if there's a setter
             if let Some(setter) = i.class.setters.get(key) {

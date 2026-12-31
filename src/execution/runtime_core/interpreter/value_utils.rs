@@ -159,8 +159,9 @@ pub fn sizeof_value(value: &Value) -> usize {
         Value::BoundNative(_, _) => 16,
         Value::Error(_) => 50,
         Value::DynArray(da) => da.total_bytes(),
+        Value::ArcBinding(_) => 8,
         Value::Share(strong_ref) => 16 + sizeof_value(&strong_ref.snapshot()),
-        Value::Weak(_) => 8,
+        Value::Weak(_) | Value::WeakInstance(_) => 8,
         Value::LazyRange(..) => 24,
     }
 }
@@ -241,8 +242,9 @@ pub(in crate::execution::runtime_core) fn value_type_name(value: &Value) -> &'st
         Value::I128(_) => "i128",
         Value::F32(_) => "f32",
         Value::F64(_) => "f64",
+        Value::ArcBinding(cell) => cell.kind(),
         Value::Share(_) => "share",
-        Value::Weak(_) => "weak",
+        Value::Weak(_) | Value::WeakInstance(_) => "weak",
         Value::LazyRange(..) => "range",
     }
 }

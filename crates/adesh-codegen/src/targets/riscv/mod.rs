@@ -248,6 +248,12 @@ const RISCV_RESERVED: [PhysicalRegister; 7] = [
 ];
 
 impl RegisterFile for RiscVRegisterFile {
+    fn scalar_result_register(&self, class: RegisterClass) -> PhysicalRegister {
+        match class {
+            RegisterClass::Gpr => PhysicalRegister(10),
+            RegisterClass::Float => PhysicalRegister(42),
+        }
+    }
     fn registers(&self) -> &[PhysicalRegister] {
         &RISCV_ALL_REGS
     }
@@ -915,6 +921,18 @@ impl RiscVBackend {
         &mut self,
         func: &MachineFunction,
     ) -> Result<FunctionCodeWithRelocs, CodegenError> {
+        self.encode_branches(func, false)
+    }
+
+    // Keep short branches on the normal path. If any conditional edge
+    // overflows, re-emit the function once with inverted branches over JAL.
+    // Re-emission recomputes labels and relocations together.
+    fn encode_branches(
+        &mut self,
+        original: &MachineFunction,
+        long: bool,
+    ) -> Result<FunctionCodeWithRelocs, CodegenError> {
+        let func = original;
         if !self.target.architecture.is_64bit() {
             return Err(CodegenError::new(
                 self.target.triple_string(),
@@ -1759,15 +1777,23 @@ impl RiscVBackend {
                     {
                         let compared = last_fcmp.expect("checked above");
                         Self::emit_float_condition(&mut code, 6, *cc, compared, 7);
+                        if long {
+                            // Skip the JAL when the computed predicate is false.
+                            Self::emit(
+                                &mut code,
+                                Self::encode_branch(ConditionCode::Equal, 6, 0, 8)
+                                    .expect("equality has a branch form"),
+                            );
+                        }
                         branch_fixups.push((
                             code.len(),
                             target.clone(),
-                            true,
+                            !long,
                             ConditionCode::NotEqual,
                             6,
                             0,
                         ));
-                        Self::emit(&mut code, 0x00000063); // placeholder
+                        Self::emit(&mut code, if long { 0x6f } else { 0x63 });
                     }
                     MachineInstruction::BranchCc { cc, target } => {
                         let (r1, r2) = match last_cmp_regs {
@@ -1794,9 +1820,16 @@ impl RiscVBackend {
                             ));
                         }
                         let r2 = Self::compared_register(&mut code, r2);
-                        let offset = code.len();
-                        branch_fixups.push((offset, target.clone(), true, *cc, r1, r2));
-                        code.extend_from_slice(&0x00000063u32.to_le_bytes()); // BEQ placeholder
+                        if long {
+                            // All supported B-type predicates come in inverse
+                            // pairs differing in bit 0 of funct3 (bit 12).
+                            let branch = Self::encode_branch(*cc, r1, r2, 8).ok_or_else(|| {
+                                self.unsupported(func, inst, "no inverse branch for this condition")
+                            })?;
+                            Self::emit(&mut code, branch ^ (1 << 12));
+                        }
+                        branch_fixups.push((code.len(), target.clone(), !long, *cc, r1, r2));
+                        Self::emit(&mut code, if long { 0x6f } else { 0x63 });
                     }
                     MachineInstruction::Call { target, .. } => {
                         if let Some(r) = get_gpr(target) {
@@ -2220,16 +2253,7 @@ impl RiscVBackend {
             let disp = target_offset as i64 - offset as i64;
             let ins = if is_cond {
                 if !(-4096..=4095).contains(&disp) {
-                    return Err(CodegenError::new(
-                        self.target.triple_string(),
-                        format!(
-                            "conditional branch displacement {disp} to '{target_label}' does not \
-                             fit the B-type immediate (+-4096 bytes); masking it would branch to \
-                             a different label"
-                        ),
-                    )
-                    .with_arch("riscv64")
-                    .with_function(func.name.clone()));
+                    return self.encode_branches(original, true);
                 }
                 Self::encode_branch(cc, r1, r2, disp as i32).ok_or_else(|| {
                     CodegenError::new(
@@ -2274,6 +2298,165 @@ impl RiscVBackend {
             Self::emit_li64(code, 7, value);
             7
         })
+    }
+
+    /// RV64 has no flags register. Materialize each condition needed across
+    /// an edge at its reaching comparisons, before allocation can reuse the
+    /// operand registers. Multiple definitions of the same predicate meet at
+    /// joins just like assignments to a mutable local.
+    fn carry_conditions(&self, func: &mut MachineFunction) -> Result<(), CodegenError> {
+        use MachineInstruction as I;
+        if func.blocks.len() < 2 {
+            return Ok(());
+        }
+        let labels: HashMap<_, _> = func
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(b, block)| (block.label.as_str(), b))
+            .collect();
+        // An edge may leave in the middle of a block. Record its exact
+        // producer, or the block whose incoming flags it forwards.
+        #[derive(Clone, Copy)]
+        enum Source {
+            Incoming(usize),
+            Compare(usize, usize),
+            Missing,
+        }
+        let mut incoming = vec![vec![]; func.blocks.len()];
+        incoming[0].push(Source::Missing);
+        let mut readers = vec![];
+        for (b, block) in func.blocks.iter().enumerate() {
+            let mut src = Source::Incoming(b);
+            let mut falls = true;
+            for (i, inst) in block.instructions.iter().enumerate() {
+                if let I::SetCc { cc, .. } | I::BranchCc { cc, .. } = inst
+                    && matches!(src, Source::Incoming(_))
+                    && inst.reads_flags()
+                {
+                    readers.push((b, i, *cc));
+                }
+                match inst {
+                    I::Compare { .. } | I::FCmp { .. } => src = Source::Compare(b, i),
+                    I::BranchCc { target, .. } | I::Branch { target } => {
+                        if let Some(&dest) = labels.get(target.as_str()) {
+                            incoming[dest].push(src);
+                        }
+                        if matches!(inst, I::Branch { .. }) {
+                            falls = false;
+                            break;
+                        }
+                    }
+                    I::Return => {
+                        falls = false;
+                        break;
+                    }
+                    _ if !inst.preserves_flags() => src = Source::Missing,
+                    _ => {}
+                }
+            }
+            if falls && b + 1 < incoming.len() {
+                incoming[b + 1].push(src);
+            }
+        }
+        if readers.is_empty() {
+            return Ok(());
+        }
+        let mut writes: HashMap<(usize, usize), Vec<ConditionCode>> = HashMap::default();
+        let mut predicates = HashMap::default();
+        let mut verified = crate::fast_hash::HashSet::default();
+        for &(b, i, cc) in &readers {
+            predicates.entry(cc).or_insert_with(|| {
+                MachineOperand::Register(MachineRegister::Virtual(func.alloc_vreg()))
+            });
+            let mut work = vec![b];
+            let mut produced = false;
+            let mut visited = crate::fast_hash::HashSet::default();
+            while let Some(at) = work.pop() {
+                if verified.contains(&(at, cc)) {
+                    produced = true;
+                    continue;
+                }
+                if !visited.insert((at, cc)) {
+                    continue;
+                }
+                if incoming[at].is_empty() {
+                    return Err(self.unsupported(
+                        func,
+                        &func.blocks[b].instructions[i],
+                        "no predecessor supplies the flags",
+                    ));
+                }
+                for &source in &incoming[at] {
+                    match source {
+                        Source::Incoming(from) => work.push(from),
+                        Source::Compare(from, pos) => {
+                            let conditions = writes.entry((from, pos)).or_default();
+                            if !conditions.contains(&cc) {
+                                conditions.push(cc);
+                            }
+                            produced = true;
+                        }
+                        Source::Missing => {
+                            return Err(self.unsupported(
+                                func,
+                                &func.blocks[b].instructions[i],
+                                "no compare produced the flags on an incoming path",
+                            ));
+                        }
+                    }
+                }
+            }
+            verified.extend(visited);
+            if !produced {
+                return Err(self.unsupported(
+                    func,
+                    &func.blocks[b].instructions[i],
+                    "no compare produced the flags this block reads",
+                ));
+            }
+        }
+        let mut readers = readers.into_iter().peekable();
+        for (b, block) in func.blocks.iter_mut().enumerate() {
+            let mut out = Vec::with_capacity(block.instructions.len());
+            for (i, inst) in std::mem::take(&mut block.instructions)
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(&(rb, ri, cc)) = readers.peek()
+                    && (rb, ri) == (b, i)
+                {
+                    readers.next();
+                    let src = predicates[&cc].clone();
+                    match inst {
+                        I::SetCc { dst, .. } => out.push(I::Move { dst, src }),
+                        I::BranchCc { target, .. } => {
+                            out.push(I::Compare {
+                                lhs: src,
+                                rhs: MachineOperand::Immediate(0),
+                            });
+                            out.push(I::BranchCc {
+                                cc: ConditionCode::NotEqual,
+                                target,
+                            });
+                        }
+                        _ => unreachable!(),
+                    }
+                } else {
+                    out.push(inst);
+                }
+                if let Some(conditions) = writes.get(&(b, i)) {
+                    for &cc in conditions {
+                        out.push(I::SetCc {
+                            cc,
+                            dst: predicates[&cc].clone(),
+                        });
+                    }
+                }
+            }
+            block.instructions = out;
+        }
+        Ok(())
     }
 
     /// Repeat a comparison right before each instruction that reads it, on copies
@@ -2390,6 +2573,7 @@ impl CodegenBackend for RiscVBackend {
         let reg_file = RiscVRegisterFile;
         let allocator = LinearScanAllocator::new(&reg_file);
         for func in &mut lowered.functions {
+            self.carry_conditions(func)?;
             Self::keep_compared_values(func);
             allocator.allocate(func).map_err(|e| {
                 CodegenError::new(self.target.triple_string(), e.to_string())

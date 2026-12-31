@@ -364,7 +364,7 @@ fn pretty_print_inner(
         }
 
         // Objects
-        Value::Object(obj) if crate::parsing::ast::is_weak_instance_object(obj) => {
+        Value::WeakInstance(_) => {
             output.push_str("<weak>");
         }
         Value::Object(obj) => {
@@ -491,6 +491,13 @@ fn pretty_print_inner(
             }
             pretty_print_inner(inner, options, output, depth, current_indent);
         }
+        Value::ArcBinding(_) => pretty_print_inner(
+            &value.read_binding(),
+            options,
+            output,
+            depth + 1,
+            current_indent,
+        ),
         Value::Share(strong_ref) => {
             let _ = write!(
                 output,

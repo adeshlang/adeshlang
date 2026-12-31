@@ -80,7 +80,7 @@ fn unencodable_instructions() -> Vec<(MachineInstruction, &'static str)> {
         (
             MachineInstruction::Mod {
                 dst: x(0),
-                src: x(1),
+                src: v(1),
             },
             "Mod",
         ),
@@ -1113,7 +1113,7 @@ fn riscv64_rejects_unallocated_registers_with_an_actionable_error() {
 /// A conditional branch is a 12-bit immediate, so a far label cannot be patched
 /// by masking the displacement.
 #[test]
-fn riscv64_rejects_a_conditional_branch_that_does_not_fit_the_b_type_immediate() {
+fn riscv64_expands_a_conditional_branch_that_does_not_fit_the_b_type_immediate() {
     let mut func = MachineFunction::new("far_conditional_branch");
     {
         let block = func.entry_block_mut();
@@ -1135,17 +1135,31 @@ fn riscv64_rejects_a_conditional_branch_that_does_not_fit_the_b_type_immediate()
     far.push(MachineInstruction::Return);
     func.blocks.push(far);
 
+    let bytes = riscv_backend().generate_function(&func).unwrap();
+    let (instructions, tail) = bytes.as_chunks::<4>();
+    assert!(tail.is_empty());
+    let words: Vec<_> = instructions
+        .iter()
+        .copied()
+        .map(u32::from_le_bytes)
+        .collect();
+    // BNE a0,a1,+8 skips a JAL x0,+4404. Check both displacements so a
+    // wrapped short branch or a missing instruction cannot pass.
+    let jump = 4404u32;
+    let jal = ((jump & 0x7fe) << 20) | ((jump & 0x800) << 9) | (jump & 0xff000) | 0x6f;
+    assert!(words.windows(2).any(|w| w == [0x00b5_1463, jal]));
+
+    // A still larger edge must fail closed rather than wrap the JAL.
+    func.entry_block_mut()
+        .instructions
+        .resize(262_150, MachineInstruction::Nop);
     let error = riscv_backend()
         .generate_function(&func)
-        .expect_err("a 4400-byte conditional branch has no B-type encoding");
-    let message = error.to_string();
+        .unwrap_err()
+        .to_string();
     assert!(
-        message.contains("does not fit the B-type immediate"),
-        "the error must name the field that overflowed, got: {message}"
-    );
-    assert!(
-        message.contains("far_block"),
-        "the error must name the label, got: {message}"
+        error.contains("JAL 21-bit") && error.contains("far_block"),
+        "{error}"
     );
 }
 

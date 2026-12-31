@@ -1,1 +1,3 @@
-print("phase13 riscv64 source");
+// Exercise the target runtime and loader even when literal writes are inlined.
+let message = "phase13 riscv64 source";
+print(message);

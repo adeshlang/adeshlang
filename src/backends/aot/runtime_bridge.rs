@@ -432,6 +432,7 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
         adesh_runtime::RuntimeValue::Tuple(arr) => {
             RuntimeValue::Tuple(arr.iter().map(adesh_rv_to_bridge_rv).collect())
         }
+        adesh_runtime::RuntimeValue::WeakInstance(h) => RuntimeValue::WeakInstance(*h),
         adesh_runtime::RuntimeValue::Instance(instance) => {
             adesh_rv_to_bridge_rv(&instance.fields())
         }
@@ -462,6 +463,7 @@ pub(crate) fn adesh_rv_to_bridge_rv(v: &adesh_runtime::RuntimeValue) -> RuntimeV
 
 pub(crate) fn bridge_rv_to_adesh_rv(v: &RuntimeValue) -> adesh_runtime::RuntimeValue {
     match v {
+        RuntimeValue::WeakInstance(h) => adesh_runtime::RuntimeValue::WeakInstance(*h),
         RuntimeValue::Instance(instance) => instance.convert(bridge_rv_to_adesh_rv),
         RuntimeValue::Int(n) => adesh_runtime::RuntimeValue::Int(*n),
         RuntimeValue::Float(f) => adesh_runtime::RuntimeValue::Float(*f),
@@ -537,6 +539,7 @@ pub(super) fn ast_value_to_runtime_value(v: &Value) -> RuntimeValue {
         Value::I32(n) => RuntimeValue::Int(*n as i64),
         Value::F32(n) => RuntimeValue::F32(*n),
         Value::F64(n) => RuntimeValue::F64(*n),
+        Value::WeakInstance(h) => RuntimeValue::WeakInstance(*h),
         Value::Object(m) => {
             // NativeFn method tables must not be flattened to empty Objects —
             // callers that need dispatch use `store_nativefn_namespace` instead.
@@ -868,6 +871,7 @@ fn runtime_value_to_ast_value_impl(rv: &RuntimeValue, depth: usize, max_depth: u
     }
 
     match rv {
+        RuntimeValue::WeakInstance(h) => Value::WeakInstance(*h),
         RuntimeValue::Instance(instance) => {
             instance.convert(|value| runtime_value_to_ast_value_impl(value, depth, max_depth))
         }
@@ -2142,7 +2146,16 @@ unsafe fn invoke_closure(cb_ptr: u64, [arg0, arg1, arg2]: [u64; 3]) -> u64 {
         }
         ret
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    {
+        // SAFETY: the checked cell remains live throughout this call.
+        unsafe { adesh_runtime::native_abi::call_native_closure(cb_ptr, [arg0, arg1, arg2, 0]) }
+    }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )))]
     {
         // SAFETY: guaranteed by the caller.
         let func: extern "C" fn(u64, u64, u64) -> u64 = unsafe { std::mem::transmute(code_ptr) };
@@ -4111,6 +4124,16 @@ pub(crate) fn bigint_word(number: &num_bigint::BigInt, kind: u64) -> Result<u64,
     }
 }
 
+/// Untyped JIT field loads interpret raw integers as signed words.
+/// Keep the upper half of u64 boxed so it cannot alias a negative word.
+pub(crate) fn unsigned_field(value: u64) -> RuntimeValue {
+    if value > i64::MAX as u64 {
+        RuntimeValue::BigInt(value.into())
+    } else {
+        RuntimeValue::U64(value)
+    }
+}
+
 /// What [`adesh_runtime::words::narrow_field_value`] is to executables, for the
 /// values of the JITs.
 pub(crate) fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Option<u64>, String> {
@@ -4170,6 +4193,9 @@ pub extern "C" fn aot_store_narrow_field(object: u64, table: u64, word: u64, kin
         None => Ok(None),
     };
     match checked {
+        Ok(Some(integer)) if number == Some(kinds::U64) => {
+            aot_set_field_str(object, name, aot_store_value(unsigned_field(integer)))
+        }
         Ok(Some(integer)) => aot_set_field_i64(object, name, integer as i64),
         Ok(None) if kind <= kinds::OWNED => aot_set_field_str(object, name, word),
         Ok(None) => match value {

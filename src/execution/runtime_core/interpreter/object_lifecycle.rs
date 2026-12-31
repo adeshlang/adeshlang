@@ -344,6 +344,20 @@ impl Interpreter {
         }
         for (env_idx, env) in self.envs.iter().enumerate() {
             for (name, value) in &env.values {
+                // Moving a catch variable into the nested handler leaves
+                // its old slot populated for diagnostics. It no longer owns
+                // the instance. Keep captured slots and borrowed receivers
+                // conservative, and still check every other live alias.
+                if matches!(value, Value::Instance(_))
+                    && !env.is_captured
+                    && !BORROWED_RECEIVERS.contains(&name.as_str())
+                    && env
+                        .ownership
+                        .get(name)
+                        .is_some_and(|owner| owner.is_moved())
+                {
+                    continue;
+                }
                 if let Some((skip_env, skip_name)) = skip_binding {
                     if env_idx == skip_env && name == skip_name {
                         continue;
@@ -438,6 +452,16 @@ impl Interpreter {
         }
     }
 
+    pub(crate) fn discard_popped_instance(
+        &mut self,
+        instance: &UserInstance,
+    ) -> Result<(), String> {
+        if !self.instance_referenced_elsewhere(instance.lifetime.id, None, &HashSet::new()) {
+            self.destroy_instance(instance)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn destroy_scope_instances(&mut self, idx: usize) {
         if idx >= self.envs.len() {
             return;
@@ -448,6 +472,12 @@ impl Interpreter {
             .rev()
             .collect();
         for name in names {
+            if self.envs[idx].captured_names.as_ref().is_some_and(|names| {
+                names.contains(&name)
+                    || !matches!(self.envs[idx].values.get(&name), Some(Value::Instance(_)))
+            }) {
+                continue;
+            }
             if BORROWED_RECEIVERS.contains(&name.as_str()) {
                 continue;
             }

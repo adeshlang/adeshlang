@@ -157,6 +157,7 @@ jobs:
         run: |
           cargo build -p adesh-runtime
           cargo build --bin adesh
+          cargo test --test compact_output
 
       - name: Core & runtime/object/codegen/linker crate suites
         run: |
@@ -358,6 +359,21 @@ jobs:
       - name: Build the host runtime
         run: cargo build -p adesh-runtime
 
+      - name: Concurrent shared field updates
+        run: cargo test --lib concurrent_field_writes_preserve_both_updates
+
+      - name: Mutable ARC captures across interpreter, both JITs and native AOT
+        run: >-
+          cargo test --test native_correctness_test --
+          mutable_arc_ mutable_capture_ mutable_weak_capture_
+          escaping_arc_rebinding_ sibling_closures_share_ arc_capture_count_
+          a_container_destroys_ a_thrown_instance_
+          --test-threads=1
+
+      - name: Cancellation cleanup on Apple Silicon
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo test --test phase29_class_async_safety -- cancelled_scope_destroys_ --test-threads=1
+
       - name: Phase 29 ownership debug execution and stress (macOS x86-64)
         if: matrix.target == 'x86_64-apple-darwin'
         run: cargo test --test phase29_ownership_execution --test phase29_ownership_stress --test phase29_class_async_safety -- --nocapture --test-threads=1
@@ -467,6 +483,17 @@ jobs:
       - name: Build the host runtime
         run: cargo build -p adesh-runtime
 
+      - name: Concurrent shared field updates
+        run: cargo test --lib concurrent_field_writes_preserve_both_updates
+
+      - name: Mutable ARC captures across interpreter, both JITs and native AOT
+        run: >-
+          cargo test --test native_correctness_test --
+          mutable_arc_ mutable_capture_ mutable_weak_capture_
+          escaping_arc_rebinding_ sibling_closures_share_ arc_capture_count_
+          a_container_destroys_ a_thrown_instance_
+          --test-threads=1
+
       - name: Phase 29 ownership debug execution and stress (Windows)
         run: cargo test --test phase29_ownership_execution --test phase29_ownership_stress --test phase29_class_async_safety -- --nocapture --test-threads=1
 
@@ -486,6 +513,9 @@ jobs:
         env:
           ADESH_REQUIRE_FOREIGN_EXEC: "1"
         run: cargo test --test native_phase18_source_tls_test -- --nocapture --test-threads=1 phase18_thread_local_exits_42_on_windows_x86_64
+
+      - name: Run compact output at every optimization level
+        run: cargo test --test compact_output
 
       - name: Phase 19 Windows x64 SEH execution & structural verification
         if: ${{ !cancelled() }}

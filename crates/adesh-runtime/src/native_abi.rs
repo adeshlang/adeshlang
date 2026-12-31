@@ -965,7 +965,7 @@ pub(crate) fn call_known(fp: usize, is_closure: bool, args: &[i64]) -> u64 {
     }
     if is_closure {
         // SAFETY: registered closures start with the address of a generated
-        // function using the platform C ABI plus R10 as the closure pointer.
+        // function using the platform C ABI plus the target static-chain register.
         return unsafe { call_native_closure(fp as u64, a) };
     }
     // SAFETY: a raw function value is the address of a C-ABI function taking
@@ -1141,7 +1141,45 @@ unsafe fn call_native_closure(closure: u64, a: [u64; 4]) -> u64 {
     ret
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+/// Invoke a generated closure with its static chain in X10 or t3, as
+/// selected by native lowering. The JIT and linked runtime share this ABI.
+///
+/// # Safety
+/// The caller must keep the cell and its generated entry point live for
+/// the call. Its first word must be code accepting the supplied ABI words.
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub unsafe fn call_native_closure(closure: u64, a: [u64; 4]) -> u64 {
+    // SAFETY: the cell layout and lifetime are guaranteed by the caller.
+    let code = unsafe { *(closure as *const usize) };
+    let result;
+    // SAFETY: supply the environment alongside the normal C arguments.
+    // The call clobbers the platform's volatile registers and link register.
+    unsafe {
+        #[cfg(target_arch = "aarch64")]
+        core::arch::asm!(
+            "blr x16",
+            in("x16") code, in("x10") closure,
+            inlateout("x0") a[0] => result,
+            in("x1") a[1], in("x2") a[2], in("x3") a[3],
+            clobber_abi("C"),
+        );
+        #[cfg(target_arch = "riscv64")]
+        core::arch::asm!(
+            "jalr ra, 0(t0)",
+            in("t0") code, in("t3") closure,
+            inlateout("a0") a[0] => result,
+            in("a1") a[1], in("a2") a[2], in("a3") a[3],
+            clobber_abi("C"),
+        );
+    }
+    result
+}
+
+#[cfg(not(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "riscv64"
+)))]
 unsafe fn call_native_closure(closure: u64, a: [u64; 4]) -> u64 {
     // Without a closure-register trampoline only capture-free closures work.
     // Read the code pointer as `usize` so this compiles on 32-bit targets
@@ -1402,7 +1440,7 @@ fn argument(handle: u64) -> RuntimeValue {
 fn fail_assertion(message_handle: u64, text: impl FnOnce(Option<&str>) -> String) -> i64 {
     let message = (message_handle != 0).then(|| argument(message_handle).as_string());
     let text = text(message.as_deref());
-    crate::with_current_exception(|exception| *exception = Some(RuntimeValue::String(text)));
+    crate::replace_current_exception(Some(RuntimeValue::String(text)));
     crate::INDEX_ERROR_WORD as i64
 }
 
@@ -1776,27 +1814,23 @@ pub extern "C" fn aot_str_slice_utf8(s_handle: u64, start: i64, end: i64) -> u64
     crate::ffi_guard(|| {
         let s = value_as_string(s_handle);
         if start < 0 || end < start {
-            crate::with_current_exception(|exc| {
-                *exc = Some(RuntimeValue::String(format!(
-                    "string slice bounds error: invalid range {}..{} for len {}",
-                    start,
-                    end,
-                    s.len()
-                )));
-            });
+            crate::replace_current_exception(Some(RuntimeValue::String(format!(
+                "string slice bounds error: invalid range {}..{} for len {}",
+                start,
+                end,
+                s.len()
+            ))));
             return aot_store_value(RuntimeValue::Null);
         }
         let start_u = start as usize;
         let end_u = end as usize;
         if end_u > s.len() || !s.is_char_boundary(start_u) || !s.is_char_boundary(end_u) {
-            crate::with_current_exception(|exc| {
-                *exc = Some(RuntimeValue::String(format!(
-                    "string slice UTF-8 boundary error: range {}..{} is not a valid UTF-8 boundary in string of {} bytes",
-                    start_u,
-                    end_u,
-                    s.len()
-                )));
-            });
+            crate::replace_current_exception(Some(RuntimeValue::String(format!(
+                "string slice UTF-8 boundary error: range {}..{} is not a valid UTF-8 boundary in string of {} bytes",
+                start_u,
+                end_u,
+                s.len()
+            ))));
             return aot_store_value(RuntimeValue::Null);
         }
         aot_store_value(RuntimeValue::String(s[start_u..end_u].to_string()))
@@ -1809,24 +1843,20 @@ pub extern "C" fn aot_str_char_at(s_handle: u64, idx: i64) -> u64 {
     crate::ffi_guard(|| {
         let s = value_as_string(s_handle);
         if idx < 0 {
-            crate::with_current_exception(|exc| {
-                *exc = Some(RuntimeValue::String(format!(
-                    "string index out of bounds: {}",
-                    idx
-                )));
-            });
+            crate::replace_current_exception(Some(RuntimeValue::String(format!(
+                "string index out of bounds: {}",
+                idx
+            ))));
             return aot_store_value(RuntimeValue::Null);
         }
         match s.chars().nth(idx as usize) {
             Some(ch) => aot_store_value(RuntimeValue::String(ch.to_string())),
             None => {
-                crate::with_current_exception(|exc| {
-                    *exc = Some(RuntimeValue::String(format!(
-                        "string index {} out of bounds for {} chars",
-                        idx,
-                        s.chars().count()
-                    )));
-                });
+                crate::replace_current_exception(Some(RuntimeValue::String(format!(
+                    "string index {} out of bounds for {} chars",
+                    idx,
+                    s.chars().count()
+                ))));
                 aot_store_value(RuntimeValue::Null)
             }
         }
@@ -2376,6 +2406,36 @@ fn image_base() -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    #[test]
+    fn closure_static_chain_preserves_all_four_words() {
+        #[unsafe(naked)]
+        unsafe extern "C" fn probe() -> u64 {
+            #[cfg(target_arch = "aarch64")]
+            core::arch::naked_asm!(
+                "add x0,x0,x10",
+                "add x0,x0,x1",
+                "add x0,x0,x2",
+                "add x0,x0,x3",
+                "ret"
+            );
+            #[cfg(target_arch = "riscv64")]
+            core::arch::naked_asm!(
+                "add a0,a0,t3",
+                "add a0,a0,a1",
+                "add a0,a0,a2",
+                "add a0,a0,a3",
+                "ret"
+            );
+        }
+
+        let cell = [probe as *const () as usize];
+        let address = cell.as_ptr() as u64;
+        // SAFETY: probe reads the static chain and all four input registers.
+        let result = unsafe { call_native_closure(address, [1, 2, 4, 8]) };
+        assert_eq!(result, address + 15);
+    }
 
     #[test]
     fn alloc_free_roundtrip_across_sizes() {

@@ -3,6 +3,7 @@
 .global main
 .type main, %function
 main:
+    .cfi_startproc
     mov x9, sp
     tst x9, #15
     b.ne bad_alignment
@@ -63,7 +64,17 @@ bad_envp:
 bad_write:
     mov x0, #85
     ret
+    .cfi_endproc
 .size main, .-main
+
+// Its frame record must disappear with this unreferenced section.
+.section .text.unused,"ax",%progbits
+.type unused, %function
+unused:
+    .cfi_startproc
+    ret
+    .cfi_endproc
+.size unused, .-unused
 
 .section .rodata
 sentinel:

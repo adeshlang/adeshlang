@@ -753,9 +753,7 @@ impl RelocationHandler for DefaultRelocationHandler {
             RelocationKind::PcRelative32
             | RelocationKind::PltRelative32
             | RelocationKind::GotRelative32 => {
-                let val = (symbol_va as i64)
-                    .wrapping_add(addend)
-                    .wrapping_sub(place_va as i64);
+                let val = pc_delta(symbol_va, addend, place_va);
                 if val < i32::MIN as i64 || val > i32::MAX as i64 {
                     return Err(LinkError::relocation_overflow(
                         reloc.kind.name(),
@@ -1447,4 +1445,10 @@ impl RelocationHandler for DefaultRelocationHandler {
 
         Ok(())
     }
+}
+
+pub(crate) fn pc_delta(symbol_va: u64, addend: i64, place_va: u64) -> i64 {
+    (symbol_va as i64)
+        .wrapping_add(addend)
+        .wrapping_sub(place_va as i64)
 }

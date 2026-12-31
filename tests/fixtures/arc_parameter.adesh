@@ -1,0 +1,16 @@
+fn dispatch(flag: bool) {
+    share x = 1;
+    share y = 2;
+    weak w = x;
+    let keep = fn() { x = x; };
+    let change = fn() { x = y; };
+    let action = keep;
+    if flag { action = change; }
+    action();
+    print(w.is_alive());
+}
+fn main() {
+    dispatch(false);
+    dispatch(true);
+}
+main();

@@ -65,6 +65,7 @@ pub(crate) fn dispatch_instruction(
         | LirInst::CmpEqF64(_, _, _)
         | LirInst::CmpNeF64(_, _, _)
         | LirInst::I64ToF64(_, _)
+        | LirInst::FloatToInt(_, _, _)
         | LirInst::F64ToI64(_, _)
         | LirInst::ConstI64(_, _)
         | LirInst::ConstF64(_, _)

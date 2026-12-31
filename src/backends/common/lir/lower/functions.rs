@@ -1044,9 +1044,28 @@ pub(super) fn lower_hir_function(
         share_parameter(&mut func, &ctx, name, name);
     }
 
+    let escaping = std::cell::OnceCell::new();
     for (idx, stmt) in hir_func.body.iter().enumerate() {
         let loc = format!("fn.{}", idx);
         lower_stmt(lir, &mut func, &mut ctx, stmt, &loc, drop_plan)?;
+        // A synchronous closure confined to this frame borrows its ARC
+        // words. Retaining them would change visible strong/weak counts.
+        if let HirStmt::Let {
+            name,
+            init: Some(HirExpr::Lambda(_, _, false)),
+            ..
+        } = stmt
+            && let Some(id) = func.get_var(name)
+            && func.arc_captures.contains_key(&id)
+            && !ctx.kept_locals.contains(name)
+            && !escaping
+                .get_or_init(|| {
+                    crate::backends::native::lower::compute_escaping_vars(&hir_func.body)
+                })
+                .contains(name)
+        {
+            func.arc_captures.remove(&id);
+        }
     }
     // Untyped functions still need an ABI return type that distinguishes
     // runtime handles (arrays/objects) from unboxed integers. Infer it when

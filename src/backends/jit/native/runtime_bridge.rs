@@ -214,7 +214,7 @@ thread_local! {
         RefCell::new(Default::default());
     /// The closures of functions that capture nothing, by name.
     static JIT_FUNCTION_VALUES: RefCell<FastMap<String, u64>> = RefCell::new(FastMap::default());
-    static JIT_CLOSURES: RefCell<FastMap<u64, (String, Vec<u64>)>> = RefCell::new(FastMap::default());
+    static JIT_CLOSURES: RefCell<FastMap<u64, (String, JitCaptures)>> = RefCell::new(FastMap::default());
     /// Imported stdlib/native module objects (`Value::Object` containing `NativeFn`s)
     /// that cannot be losslessly converted to `RuntimeValue`.
     static JIT_NATIVE_MODULES: RefCell<FastMap<u64, crate::parsing::ast::Value>> = RefCell::new(FastMap::default());
@@ -455,6 +455,9 @@ fn narrow_value(
         return Some(value);
     };
     match crate::backends::aot::runtime_bridge::narrow_field_value(&value, number) {
+        Ok(Some(integer)) if number == adesh_runtime::words::kind::U64 => Some(
+            crate::backends::aot::runtime_bridge::unsigned_field(integer),
+        ),
         Ok(Some(integer)) => Some(RuntimeValue::Int(integer as i64)),
         Ok(None) => Some(value),
         Err(message) => {
@@ -614,15 +617,15 @@ fn get_string_val(handle_or_ptr: u64) -> Option<String> {
 /// A function that the program passes to the runtime, with what it captured.
 struct JitCallback {
     function: JitFunction,
-    captures: Vec<u64>,
+    captures: JitCaptures,
 }
 
 impl JitCallback {
     fn call(&self, args: &[u64]) -> u64 {
-        if self.captures.is_empty() {
+        if self.captures.words.is_empty() {
             return self.function.call(args);
         }
-        self.function.call(&[&self.captures, args].concat())
+        self.function.call(&[&self.captures.words, args].concat())
     }
 }
 
@@ -631,7 +634,10 @@ fn jit_callback(raw: u64) -> Option<JitCallback> {
     let (name, captures) = if adesh_runtime::is_handle_tagged(raw) {
         JIT_CLOSURES.with(|closures| closures.borrow().get(&raw).cloned())?
     } else {
-        (adesh_runtime::try_cstr_abi_string(raw)?, Vec::new())
+        (
+            adesh_runtime::try_cstr_abi_string(raw)?,
+            JitCaptures::default(),
+        )
     };
     let function = jit_function(&name)?;
     Some(JitCallback { function, captures })
@@ -641,7 +647,7 @@ fn jit_callback(raw: u64) -> Option<JitCallback> {
 struct JitCallbackState {
     values: HandleSlab,
     functions: FastMap<String, JitFunction>,
-    closures: FastMap<u64, (String, Vec<u64>)>,
+    closures: FastMap<u64, (String, JitCaptures)>,
     modules: FastMap<u64, crate::parsing::ast::Value>,
     module_handles: FastMap<String, u64>,
     exception: Option<RuntimeValue>,
@@ -1808,6 +1814,7 @@ fn pretty_format(value: &RuntimeValue, mode: i64, depth: usize) -> String {
     }
 
     match value {
+        RuntimeValue::WeakInstance(_) => "<weak>".into(),
         RuntimeValue::Instance(instance) => pretty_format(&instance.read(), mode, depth + 1),
         RuntimeValue::Null => format!("{}null{}", null_color, reset),
         RuntimeValue::Bool(b) => {
@@ -2077,9 +2084,6 @@ fn format_object(
     type_hint_color: &str,
 ) -> String {
     use std::fmt::Write;
-    if obj.len() == 1 && obj.contains_key(adesh_runtime::weak_instance::KEY) {
-        return "<weak>".to_string();
-    }
     if let Some(text) = crate::backends::common::builtins::instance_text(obj) {
         return text;
     }
@@ -2168,6 +2172,7 @@ pub extern "C" fn jit_print_value(handle: u64, mode: i64) -> u64 {
     fn runtime_value_to_value(v: &RuntimeValue, expand: bool) -> Value {
         let runtime_value_to_value = |v: &RuntimeValue| runtime_value_to_value(v, expand);
         match v {
+            RuntimeValue::WeakInstance(h) => Value::WeakInstance(*h),
             RuntimeValue::Instance(instance) => instance.convert(runtime_value_to_value),
             RuntimeValue::Int(n) => infer_int_value_type(*n),
             RuntimeValue::Float(n) => Value::F64(*n),
@@ -2919,6 +2924,7 @@ pub extern "C" fn jit_print_value_pretty(handle: u64, mode_ptr: i64) -> u64 {
     // Helper to convert RuntimeValue to Value
     fn runtime_value_to_value(v: &RuntimeValue) -> Value {
         match v {
+            RuntimeValue::WeakInstance(h) => Value::WeakInstance(*h),
             RuntimeValue::Instance(instance) => instance.convert(runtime_value_to_value),
             RuntimeValue::Int(n) => infer_int_value_type(*n),
             RuntimeValue::Float(n) => Value::F64(*n),
@@ -3217,6 +3223,7 @@ pub extern "C" fn jit_get_field(obj_handle: u64, field_handle: u64) -> u64 {
                     crate::parsing::ast::Value::U64(n) => RuntimeValue::Int(*n as i64),
                     crate::parsing::ast::Value::Str(s) => RuntimeValue::String(s.clone()),
                     crate::parsing::ast::Value::Bool(b) => RuntimeValue::Bool(*b),
+                    crate::parsing::ast::Value::WeakInstance(h) => RuntimeValue::WeakInstance(*h),
                     crate::parsing::ast::Value::Object(m) => {
                         let mut map = crate::utils::collections::ObjectMap::default();
                         for (k, val_inner) in m.iter() {
@@ -4362,6 +4369,7 @@ fn runtime_value_to_ast_value(rv: &RuntimeValue) -> crate::parsing::ast::Value {
     use crate::parsing::ast::Value;
 
     match rv {
+        RuntimeValue::WeakInstance(h) => Value::WeakInstance(*h),
         RuntimeValue::Instance(instance) => instance.convert(runtime_value_to_ast_value),
         RuntimeValue::Int(i) => infer_int_value_type(*i),
         RuntimeValue::Float(f) => Value::F64(*f),
@@ -4847,6 +4855,7 @@ pub fn ast_value_to_runtime_value(v: &crate::parsing::ast::Value) -> RuntimeValu
         Value::BigInt(bi) => RuntimeValue::BigInt(bi.clone()),
         Value::Tuple(t) => RuntimeValue::Tuple(t.iter().map(ast_value_to_runtime_value).collect()),
         Value::Set(s) => RuntimeValue::Set(s.iter().map(ast_value_to_runtime_value).collect()),
+        Value::WeakInstance(h) => RuntimeValue::WeakInstance(*h),
         Value::Object(m) => {
             let mut map: crate::utils::collections::ObjectMap<RuntimeValue> =
                 crate::utils::collections::ObjectMap::default();
@@ -6139,6 +6148,163 @@ pub extern "C" fn jit_lookup_func(name_ptr: *const c_char) -> *mut u8 {
     jit_function(&name).map_or(std::ptr::null_mut(), |function| function.code as *mut u8)
 }
 
+// Callback snapshots may outlive the registering thread. Each ARC
+// capture is retained once, then released with its final snapshot.
+#[derive(Clone, Default)]
+struct JitCaptures {
+    words: Vec<u64>,
+    owners: Vec<std::sync::Arc<CapturedArc>>,
+}
+
+use crate::backends::common::lir::ArcCapture;
+
+struct CapturedArc {
+    handle: u64,
+    kind: ArcCapture,
+}
+
+impl Drop for CapturedArc {
+    fn drop(&mut self) {
+        use crate::execution::arc_bridge;
+        match self.kind {
+            ArcCapture::Cell => adesh_runtime::aot_release_handle(self.handle),
+            ArcCapture::Weak => {
+                arc_bridge::adesh_rt_weak_drop(self.handle);
+            }
+            ArcCapture::Strong => {
+                arc_bridge::adesh_rt_arc_drop(self.handle);
+            }
+        }
+    }
+}
+
+extern "C" fn jit_own_capture(closure: u64, index: u64, kind: u64) -> u64 {
+    use crate::execution::arc_bridge;
+    JIT_CLOSURES.with(|closures| {
+        let mut closures = closures.borrow_mut();
+        let Some((_, captures)) = closures.get_mut(&closure) else {
+            return 0;
+        };
+        let Some(&handle) = captures.words.get(index as usize) else {
+            return 0;
+        };
+        let kind = if kind == ArcCapture::Cell as u64 {
+            adesh_runtime::aot_retain_handle(handle);
+            ArcCapture::Cell
+        } else {
+            if !arc_bridge::is_arc_handle(handle) {
+                return 0;
+            }
+            let weak = kind == ArcCapture::Weak as u64;
+            let owned = if weak {
+                arc_bridge::adesh_rt_weak_clone(handle)
+            } else {
+                arc_bridge::adesh_rt_arc_clone(handle)
+            };
+            if owned == 0 {
+                set_bridge_error("invalid ARC closure capture".to_owned());
+                return 0;
+            }
+            if weak {
+                ArcCapture::Weak
+            } else {
+                ArcCapture::Strong
+            }
+        };
+        captures
+            .owners
+            .push(std::sync::Arc::new(CapturedArc { handle, kind }));
+        handle
+    })
+}
+
+thread_local! {
+    // A separate set for each nested run. Local drops remove their entry.
+    // Adesh JIT closures that escape keep their cell until the run ends.
+    static ARC_CELLS: RefCell<Vec<FastMap<u64,bool>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(super) extern "C" fn jit_arc_cell_drop(handle: u64) -> u64 {
+    let release = ARC_CELLS.with(|runs| {
+        let mut runs = runs.borrow_mut();
+        let Some(run) = runs.last_mut() else {
+            return false;
+        };
+        if run.get(&handle) != Some(&false) {
+            return false;
+        }
+        run.remove(&handle);
+        true
+    });
+    if release {
+        adesh_runtime::aot_release_handle(handle);
+    }
+    0
+}
+
+pub(super) extern "C" fn jit_arc_cell_keep(handle: u64) -> u64 {
+    ARC_CELLS.with(|runs| {
+        if let Some(kept) = runs
+            .borrow_mut()
+            .last_mut()
+            .and_then(|run| run.get_mut(&handle))
+        {
+            *kept = true;
+        }
+    });
+    handle
+}
+
+pub(super) extern "C" fn jit_arc_cell_new(word: u64, weak: u64) -> u64 {
+    use crate::execution::arc_bridge::*;
+    use adesh_runtime::arc_cell::ArcCell;
+    let cell = if weak == 0 {
+        ArcCell::new(word, false, adesh_rt_arc_clone, adesh_rt_arc_drop)
+    } else {
+        ArcCell::new(word, true, adesh_rt_weak_clone, adesh_rt_weak_drop)
+    };
+    let handle = adesh_runtime::aot_store_value(adesh_runtime::RuntimeValue::ArcCell(
+        std::sync::Arc::new(cell),
+    ));
+    ARC_CELLS.with(|runs| {
+        if let Some(run) = runs.borrow_mut().last_mut() {
+            run.insert(handle, false);
+        }
+    });
+    handle
+}
+
+static CLOSURE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Track the current execution's closure records, including nested runs.
+/// Retained callback snapshots keep their own references.
+pub(super) struct CaptureScope(u64);
+
+impl CaptureScope {
+    pub(super) fn enter() -> Self {
+        ARC_CELLS.with(|runs| runs.borrow_mut().push(FastMap::default()));
+        Self(CLOSURE_COUNTER.load(Ordering::Relaxed))
+    }
+}
+
+impl Drop for CaptureScope {
+    fn drop(&mut self) {
+        JIT_CLOSURES.with(|closures| {
+            let removed = closures
+                .borrow_mut()
+                .extract_if(|handle, (_, captures)| {
+                    !captures.owners.is_empty() && (*handle & 0x0FFF_FFFF_FFFF_FFFF) >= self.0
+                })
+                .collect::<Vec<_>>();
+            drop(removed);
+        });
+        let cells = ARC_CELLS.with(|runs| runs.borrow_mut().pop().unwrap_or_default());
+        for handle in cells.into_keys() {
+            adesh_runtime::aot_release_handle(handle);
+        }
+    }
+}
+
 /// Allocate a runtime closure handle holding a function name and captured values.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_make_closure(
@@ -6163,11 +6329,20 @@ pub extern "C" fn jit_make_closure(
         }
         unsafe { std::slice::from_raw_parts(caps_ptr, cap_count) }.to_vec()
     };
-    static CLOSURE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
     let id = CLOSURE_COUNTER.fetch_add(1, Ordering::Relaxed) & 0x0FFF_FFFF_FFFF_FFFF;
     let handle = HANDLE_TAG | (if id == 0 { 1 } else { id });
     JIT_CLOSURES.with(|closures| {
-        closures.borrow_mut().insert(handle, (name, captures));
+        closures.borrow_mut().insert(
+            handle,
+            (
+                name,
+                JitCaptures {
+                    words: captures,
+                    owners: Vec::new(),
+                },
+            ),
+        );
     });
     handle
 }
@@ -6187,26 +6362,11 @@ pub extern "C" fn jit_function_value(name_ptr: *const c_char) -> u64 {
     closure
 }
 
-/// Drop a JIT closure and release owned capture handles (Shared → arc_drop,
-/// other tagged handles → aot_free_handle). Idempotent for unknown handles.
+/// Only typed captures are owned. Scalar words may look like handles.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_drop_closure(handle: u64) -> u64 {
-    let Some((_name, captures)) =
-        JIT_CLOSURES.with(|closures| closures.borrow_mut().remove(&handle))
-    else {
-        return 0;
-    };
-    for cap in captures {
-        if cap == 0 {
-            continue;
-        }
-        if adesh_runtime::is_arc_handle_public(cap) {
-            let _ = adesh_runtime::adesh_rt_arc_drop(cap);
-        } else if adesh_runtime::is_handle_tagged(cap) {
-            adesh_runtime::aot_free_handle(cap);
-        }
-    }
-    1
+    let removed = JIT_CLOSURES.with(|closures| closures.borrow_mut().remove(&handle));
+    u64::from(removed.is_some())
 }
 
 /// Invoke either a closure handle (prepending captured values) or a plain function name pointer.
@@ -6256,7 +6416,7 @@ pub extern "C" fn jit_call_closure(callee_val: u64, args_ptr: *const u64, arg_co
         }
     } else {
         match adesh_runtime::try_cstr_abi_string(callee_val) {
-            Some(name) => (name, Vec::new()),
+            Some(name) => (name, JitCaptures::default()),
             None => {
                 set_bridge_error(
                     "jit_call_closure called on invalid function reference".to_string(),
@@ -6481,6 +6641,21 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_clock", jit_clock as *const u8),
         ("jit_date_now", jit_date_now as *const u8),
         ("jit_lookup_func", jit_lookup_func as *const u8),
+        ("jit_arc_cell_drop", jit_arc_cell_drop as *const u8),
+        ("aot_arc_cell_new", jit_arc_cell_new as *const u8),
+        (
+            "aot_arc_cell_load",
+            adesh_runtime::arc_cell::aot_arc_cell_load as *const u8,
+        ),
+        (
+            "aot_arc_cell_copy",
+            adesh_runtime::arc_cell::aot_arc_cell_copy as *const u8,
+        ),
+        (
+            "aot_arc_cell_store",
+            adesh_runtime::arc_cell::aot_arc_cell_store as *const u8,
+        ),
+        ("jit_own_capture", jit_own_capture as *const u8),
         ("jit_make_closure", jit_make_closure as *const u8),
         ("jit_drop_closure", jit_drop_closure as *const u8),
         ("jit_function_value", jit_function_value as *const u8),

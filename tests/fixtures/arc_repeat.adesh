@@ -1,0 +1,9 @@
+fn main() {
+    share x = 1;
+    share y = 2;
+    weak w = x;
+    let change = fn() { x = y; };
+    while w.is_alive() { change(); }
+    print(w.is_alive());
+}
+main();

@@ -4,27 +4,20 @@
 use super::RuntimeValue;
 use super::instance_ref::{InstanceRef, InstanceTable};
 use crate::execution::arc_bridge;
-use crate::utils::collections::ObjectMap;
 use adesh_runtime::weak_instance::{
-    IS_ALIVE, KEY, NEW, NOT_AN_INSTANCE, STRONG_COUNT, UPGRADE, decode, encode, method_of,
-    not_a_reference, unsupported,
+    IS_ALIVE, NEW, NOT_AN_INSTANCE, STRONG_COUNT, UPGRADE, method_of, not_a_reference, unsupported,
 };
 
 /// The instance that `value` observes, if it is a weak reference.
 pub fn observed(value: &RuntimeValue) -> Option<u64> {
     match value {
-        RuntimeValue::Object(fields) if fields.len() == 1 => match fields.get(KEY) {
-            Some(RuntimeValue::String(text)) => decode(text),
-            _ => None,
-        },
+        RuntimeValue::WeakInstance(handle) => Some(*handle),
         _ => None,
     }
 }
 
 fn reference(handle: u64) -> RuntimeValue {
-    let mut fields = ObjectMap::default();
-    fields.insert(KEY.to_string(), RuntimeValue::String(encode(handle)));
-    RuntimeValue::Object(fields)
+    RuntimeValue::WeakInstance(handle)
 }
 
 /// What an operation gives.
