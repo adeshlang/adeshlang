@@ -7243,6 +7243,12 @@ fn call_named_method(
     if weak_instance::is_operation(method_name) {
         return weak_instance::call(target_handle, method_name);
     }
+    if raw_args.is_empty()
+        && let Some(operation) = weak_instance::operation_for(method_name)
+        && weak_instance::is_observer(target_handle)
+    {
+        return weak_instance::call(target_handle, operation);
+    }
     if let Some(result) = call_array_method(target_handle, method_name, raw_args, want_result)
         .or_else(|| call_text_method(target_handle, method_name, raw_args))
     {

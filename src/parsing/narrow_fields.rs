@@ -20,6 +20,8 @@ pub fn narrow_annotation(annotation: &str) -> Option<HirType> {
         "u8" => HirType::U8,
         "u16" => HirType::U16,
         "u32" => HirType::U32,
+        "i128" => HirType::I128,
+        "u128" => HirType::U128,
         _ => return None,
     })
 }
@@ -35,6 +37,8 @@ pub fn narrow_kind(ty: &HirType) -> Option<u64> {
         HirType::U8 => kind::U8,
         HirType::U16 => kind::U16,
         HirType::U32 => kind::U32,
+        HirType::I128 => kind::I128,
+        HirType::U128 => kind::U128,
         _ => return None,
     })
 }

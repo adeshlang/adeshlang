@@ -97,7 +97,9 @@ impl Visit for Rewrite<'_> {
     }
 
     fn binding(&mut self, name: &str, init: Option<&HirExpr>) {
-        if matches!(init, Some(HirExpr::MethodCall(_, op, _)) if op == NEW || op == NEW_OR_ARC) {
+        if matches!(init, Some(HirExpr::MethodCall(_, op, _)) if op == NEW || op == NEW_OR_ARC)
+            || matches!(init, Some(HirExpr::LoadVar(other)) if self.observers.contains(other))
+        {
             self.observers.insert(name.to_owned());
         } else {
             self.observers.remove(name);
@@ -165,7 +167,8 @@ impl Visit for Rewrite<'_> {
         let HirExpr::MethodCall(target, method, args) = expr else {
             return;
         };
-        let observer = matches!(&**target, HirExpr::LoadVar(name) if self.observers.contains(name));
+        let observer = matches!(&**target, HirExpr::LoadVar(name) if self.observers.contains(name))
+            || matches!(&**target, HirExpr::MethodCall(_, op, _) if op == NEW || op == NEW_OR_ARC);
         if !args.is_empty() || (!observer && self.found.methods.contains(method.as_str())) {
             return;
         }

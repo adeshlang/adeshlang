@@ -5837,14 +5837,26 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
         return store_value(RuntimeValue::Null);
     };
 
-    if adesh_runtime::weak_instance::is_operation(&method_name) {
+    let weak_op = if adesh_runtime::weak_instance::is_operation(&method_name) {
+        Some(method_name.as_str())
+    } else if argc == 0 {
+        adesh_runtime::weak_instance::operation_for(&method_name).filter(|_| {
+            crate::backends::common::builtins::weak_instance::is_observer(
+                obj_handle,
+                &JIT_INSTANCES,
+            )
+        })
+    } else {
+        None
+    };
+    if let Some(weak_op) = weak_op {
         use crate::backends::common::builtins::weak_instance::{Outcome, call};
         let is_live = |handle: u64| {
             with_value_ref(handle, is_class_instance) == Some(true)
                 && !JIT_DESTROYING.with(|set| set.borrow().contains(&handle))
                 && !JIT_OWNERS.with(|owners| owners.borrow().is_unowned(handle))
         };
-        return match call(obj_handle, &method_name, &JIT_INSTANCES, is_live) {
+        return match call(obj_handle, weak_op, &JIT_INSTANCES, is_live) {
             Outcome::Value(value) => store_value(value),
             Outcome::Word(word) => word,
             Outcome::Error(message) => {

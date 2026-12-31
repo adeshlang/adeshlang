@@ -42,6 +42,8 @@ pub mod kind {
     /// As [`F64`], for the elements of a new array that is declared to have
     /// doubles. Without a declaration, their width depends on the numbers.
     pub const DECLARED_F64: u64 = 16;
+    pub const I128: u64 = 17;
+    pub const U128: u64 = 18;
 }
 
 /// One step of a path: a word and what it is.
@@ -1056,6 +1058,8 @@ fn integer_range(kind: u64) -> (&'static str, i128, i128) {
         kind::U32 => ("u32", 0, u32::MAX.into()),
         kind::U16 => ("u16", 0, u16::MAX.into()),
         kind::U8 => ("u8", 0, u8::MAX.into()),
+        kind::I128 => ("i128", i128::MIN, i128::MAX),
+        kind::U128 => ("u128", 0, i128::MAX),
         _ => ("i64", i64::MIN.into(), i64::MAX.into()),
     }
 }
@@ -1169,6 +1173,49 @@ pub fn narrow_type_error(kind: u64) -> String {
 /// What a class field declared as the narrow integer `kind` holds for `value`.
 /// Reject type mismatches before replacing the old field value.
 pub fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Option<u64>, String> {
+    if matches!(kind, kind::I128 | kind::U128) {
+        let name = if kind == kind::U128 { "u128" } else { "i128" };
+        return match value {
+            RuntimeValue::U128(n) => {
+                if kind == kind::I128 && i128::try_from(*n).is_err() {
+                    Err(format!("Value {n} out of range for i128"))
+                } else {
+                    Ok(None)
+                }
+            }
+            RuntimeValue::U64(_)
+            | RuntimeValue::U32(_)
+            | RuntimeValue::U16(_)
+            | RuntimeValue::U8(_) => Ok(None),
+            RuntimeValue::Int(_)
+            | RuntimeValue::I64(_)
+            | RuntimeValue::I32(_)
+            | RuntimeValue::I16(_)
+            | RuntimeValue::I8(_)
+            | RuntimeValue::I128(_) => {
+                let n = whole_number(value).expect("integer variant");
+                if kind == kind::U128 && n < 0 {
+                    Err(format!("Value {n} out of range for u128"))
+                } else {
+                    Ok(None)
+                }
+            }
+            RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => {
+                let Some(n) = whole_number(value) else {
+                    return Err(match value.as_f64() {
+                        Some(number) => format!("{name} requires an integer, got {number}"),
+                        None => narrow_type_error(kind),
+                    });
+                };
+                if kind == kind::U128 && n < 0 {
+                    Err(format!("Value {n} out of range for u128"))
+                } else {
+                    Ok(None)
+                }
+            }
+            _ => Err(narrow_type_error(kind)),
+        };
+    }
     match value {
         RuntimeValue::U128(n) => {
             let (name, _, _) = integer_range(kind);

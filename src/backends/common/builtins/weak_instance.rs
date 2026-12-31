@@ -16,6 +16,12 @@ pub fn observed(value: &RuntimeValue) -> Option<u64> {
     }
 }
 
+/// Whether `receiver` is a weak instance observer or an ARC handle.
+pub fn is_observer(receiver: u64, table: &'static dyn InstanceTable) -> bool {
+    table.read(receiver).as_ref().and_then(observed).is_some()
+        || arc_bridge::is_arc_handle(receiver)
+}
+
 fn reference(handle: u64) -> RuntimeValue {
     RuntimeValue::WeakInstance(handle)
 }

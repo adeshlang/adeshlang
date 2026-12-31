@@ -1697,9 +1697,21 @@ pub unsafe extern "C" fn aot_call_method(
     arg_count: usize,
 ) -> u64 {
     let named = get_string_val(method_name_ptr_or_handle);
-    if let Some(method_name) = named.as_deref()
-        && adesh_runtime::weak_instance::is_operation(method_name)
-    {
+    let weak_op = named.as_deref().and_then(|method_name| {
+        if adesh_runtime::weak_instance::is_operation(method_name) {
+            Some(method_name)
+        } else if arg_count == 0 {
+            adesh_runtime::weak_instance::operation_for(method_name).filter(|_| {
+                crate::backends::common::builtins::weak_instance::is_observer(
+                    obj_handle,
+                    &BRIDGE_INSTANCES,
+                )
+            })
+        } else {
+            None
+        }
+    });
+    if let Some(method_name) = weak_op {
         use crate::backends::common::builtins::weak_instance::{Outcome, call};
         let is_live = |handle: u64| {
             let mut is_unowned = false;
@@ -4142,6 +4154,22 @@ pub(crate) fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Opti
         RuntimeValue::Float(n) | RuntimeValue::F64(n) => Value::F64(*n),
         RuntimeValue::F32(n) => Value::F32(*n),
         RuntimeValue::U128(n) => Value::U128(*n),
+        RuntimeValue::BigInt(n) if kind == adesh_runtime::words::kind::I128 => {
+            use num_traits::ToPrimitive;
+            return if n.to_i128().is_some() {
+                Ok(None)
+            } else {
+                Err(format!("Value {n} out of range for i128"))
+            };
+        }
+        RuntimeValue::BigInt(n) if kind == adesh_runtime::words::kind::U128 => {
+            use num_traits::ToPrimitive;
+            return if n.to_u128().is_some() {
+                Ok(None)
+            } else {
+                Err(format!("Value {n} out of range for u128"))
+            };
+        }
         RuntimeValue::BigInt(n) => return bigint_word(n, kind).map(Some),
         RuntimeValue::Bool(_) => return Err(adesh_runtime::words::narrow_type_error(kind)),
         other => match crate::backends::common::builtins::comparison::whole_number(other) {

@@ -146,6 +146,11 @@ pub(crate) fn observed(value: &RuntimeValue) -> Option<u64> {
     }
 }
 
+/// Whether `receiver` is a weak instance observer or an ARC handle.
+pub fn is_observer(receiver: u64) -> bool {
+    with_value(receiver, observed).flatten().is_some() || crate::is_arc_handle(receiver)
+}
+
 fn reference(handle: u64) -> u64 {
     aot_store_value(RuntimeValue::WeakInstance(handle))
 }

@@ -6895,6 +6895,36 @@ fn weak_observer_and_class_method_can_share_a_name() {
 }
 
 #[test]
+fn indirect_weak_observer_and_class_method_collisions() {
+    assert_prints(
+        r#"
+        class N {
+            fn init() { this.n = 3; }
+            fn is_alive() { return 42; }
+            fn upgrade() { return 99; }
+        }
+        fn check_alive(x) { return x.is_alive(); }
+        fn check_upgrade(x) { return x.upgrade(); }
+        fn probe() {
+            let n = new N();
+            weak w = n;
+            let w2 = w;
+            share s = 3;
+            weak a = s;
+            print(n.is_alive(), check_alive(n));
+            print(w.is_alive(), check_alive(w), w2.is_alive(), (weak n).is_alive());
+            print(a.is_alive(), check_alive(a));
+            print(n.upgrade(), check_upgrade(n));
+            print(w.upgrade().n, check_upgrade(w).n, w2.upgrade().n);
+            print(a.upgrade() != null, check_upgrade(a) != null);
+        }
+        probe();
+    "#,
+        "42 42\ntrue true true true\ntrue true\n99 99\n3 3 3\ntrue true",
+    );
+}
+
+#[test]
 fn weak_references_to_instances_do_not_keep_them() {
     let program = |body: &str| {
         format!(
@@ -7360,6 +7390,32 @@ main();
             "range 1\nfraction 1\nnull 1",
         );
     }
+}
+
+#[test]
+fn i128_and_u128_fields_check_type_and_sign() {
+    assert_prints(
+        r#"
+class Base { v: i128 = 1; u: u128 = 2; }
+class D extends Base {}
+fn id(n) { return n; }
+fn main() {
+  let r = new D();
+  try { r.v = id("bad"); print("accepted_v", r.v); } catch (e) { print("str_v", r.v); }
+  try { r.v = id(1.25); print("accepted_vf", r.v); } catch (e) { print("frac_v", r.v); }
+  try { r.v = id(null); print("accepted_vn", r.v); } catch (e) { print("null_v", r.v); }
+  try { r.u = id(-1); print("accepted_u", r.u); } catch (e) { print("neg_u", r.u); }
+  try { r.u = id("bad"); print("accepted_us", r.u); } catch (e) { print("str_u", r.u); }
+  try { r.u = id(2.5); print("accepted_uf", r.u); } catch (e) { print("frac_u", r.u); }
+  try { r.u += id(-5); print("accepted_uc", r.u); } catch (e) { print("cmp_u", r.u); }
+  r.v = id(-42);
+  r.u = id(42);
+  print(r.v, r.u);
+}
+main();
+"#,
+        "str_v 1\nfrac_v 1\nnull_v 1\nneg_u 2\nstr_u 2\nfrac_u 2\ncmp_u 2\n-42 42",
+    );
 }
 
 #[test]

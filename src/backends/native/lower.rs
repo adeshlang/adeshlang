@@ -4838,6 +4838,9 @@ impl<'a> FunctionLoweringContext<'a> {
         if let Some(owner) = self.static_method_owner(target, owners) {
             return self.declared_result(&owner, method_name);
         }
+        if adesh_runtime::weak_instance::operation_for(method_name).is_some() {
+            return Some(HirType::Any);
+        }
         let mut results = owners.iter().map(|o| self.declared_result(o, method_name));
         let first = results.next().flatten()?;
         results

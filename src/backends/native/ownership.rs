@@ -1431,6 +1431,9 @@ impl<'a> FunctionLoweringContext<'a> {
         let Some(number) = self.scope.narrow_fields.kind_in(class, field) else {
             return true;
         };
+        if matches!(number, kind::I128 | kind::U128) {
+            return false;
+        }
         let ty = match number {
             kind::I64 => HirType::I64,
             kind::U64 => HirType::U64,
