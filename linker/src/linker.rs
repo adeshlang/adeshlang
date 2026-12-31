@@ -1357,7 +1357,27 @@ impl Linker {
         // default (see `LinkConfig::strip_symbols`): they are not needed at run
         // time and dominate the table size. `-s/--strip-all` implies the same,
         // `--no-strip` keeps every symbol.
-        let emit_symbols: Vec<crate::symbol::Symbol> = if ctx.config.should_strip_symbols() {
+        let emit_symbols: Vec<crate::symbol::Symbol> = if ctx.config.strip {
+            // Keep only names that the dynamic loader must resolve. The ELF
+            // writer uses this resolved-symbol view when constructing
+            // `.dynsym`; dropping imports here would leave a relocation with
+            // no matching dynamic symbol. All private names are omitted.
+            let mut dynamic_names = std::collections::HashSet::new();
+            dynamic_names.extend(ctx.resolver.dynamic_imports.iter().map(String::as_str));
+            dynamic_names.extend(copy_import_names.iter().map(String::as_str));
+            dynamic_names.extend(
+                ctx.layout
+                    .elf_dynamic_relocs
+                    .iter()
+                    .filter_map(|reloc| reloc.symbol.as_deref()),
+            );
+            ctx.layout
+                .resolved_symbols
+                .iter()
+                .filter(|s| !s.is_local() && dynamic_names.contains(s.name.as_str()))
+                .cloned()
+                .collect()
+        } else if ctx.config.should_strip_symbols() {
             ctx.layout
                 .resolved_symbols
                 .iter()

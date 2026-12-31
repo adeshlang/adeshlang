@@ -191,6 +191,22 @@ impl JitMemoryBlock {
 
         #[cfg(unix)]
         unsafe {
+            // Linux RISC-V synchronizes all harts for this process. A
+            // local fence.i is insufficient when a worker migrates. Flush
+            // before changing permissions so failure leaves the block RW.
+            #[cfg(all(target_arch = "riscv64", target_os = "linux"))]
+            {
+                const RISCV_FLUSH_ICACHE: libc::c_long = 259;
+                if libc::syscall(
+                    RISCV_FLUSH_ICACHE,
+                    self.ptr,
+                    self.ptr.add(self.size),
+                    0usize,
+                ) != 0
+                {
+                    return Err(JitMemoryError::ProtectionChangeFailed);
+                }
+            }
             let ret = libc::mprotect(
                 self.ptr as *mut _,
                 self.size,
@@ -268,7 +284,14 @@ mod tests {
         // Can write into it
         unsafe {
             let slice = std::slice::from_raw_parts_mut(mem.as_mut_ptr(), 64);
-            slice[0] = 0xC3; // RET instruction on x86
+            #[cfg(target_arch = "aarch64")]
+            slice[..4].copy_from_slice(&0xd65f03c0u32.to_le_bytes()); // ret
+            #[cfg(target_arch = "riscv64")]
+            slice[..4].copy_from_slice(&0x00008067u32.to_le_bytes()); // jalr x0, ra, 0
+            #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
+            {
+                slice[0] = 0xC3;
+            } // RET instruction on x86
         }
 
         // Seal to executable

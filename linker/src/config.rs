@@ -199,14 +199,23 @@ impl LinkConfig {
             OptLevel::O1 => {
                 self.gc_sections = true;
                 self.icf = IcfMode::Safe;
+                self.strip_symbols = true;
             }
             OptLevel::O2 => {
                 self.gc_sections = true;
                 self.icf = IcfMode::Safe;
+                self.strip_symbols = true;
             }
             OptLevel::O3 => {
                 self.gc_sections = true;
                 self.icf = IcfMode::All;
+                // Optimized production links do not need private compiler
+                // symbols. Strip the ordinary table by default; the writer
+                // still preserves loader-required dynamic names and unwind
+                // metadata, so release binaries stay debuggable by external
+                // DWARF files without carrying megabytes of symbol strings.
+                self.strip = true;
+                self.strip_symbols = true;
             }
             OptLevel::Os => {
                 self.gc_sections = true;

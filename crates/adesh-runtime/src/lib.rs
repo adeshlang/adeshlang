@@ -2771,9 +2771,9 @@ pub extern "C" fn aot_write_back_field(owner: u64, field: *const c_char, child: 
         let Some(value) = aot_get_value(child) else {
             return 0;
         };
-        if arc_set_object_field(owner, field, &value) {
+        let Err(value) = arc_set_object_field(owner, field, value) else {
             return owner;
-        }
+        };
         if !is_handle_tagged(owner) {
             return 0;
         }
@@ -2818,9 +2818,9 @@ fn write_field(handle: u64, field: impl Into<Name>, value: RuntimeValue) -> u64 
         },
         Name::Owned(_) => value,
     };
-    if arc_set_object_field(handle, &field, &value) {
+    let Err(value) = arc_set_object_field(handle, &field, value) else {
         return handle;
-    }
+    };
     if !is_handle_tagged(handle) {
         return 0;
     }
@@ -4180,24 +4180,6 @@ pub fn unpack_index(word: u64) -> RuntimeValue {
     unpack_aot_arg(word)
 }
 
-/// The result is always a handle. An element whose static type is unknown must
-/// keep its runtime type; as a bare word, a float could pass for an integer
-/// and an integer for a handle.
-/// The one-character string at `index` of a string, without a scan from the
-/// start and, for ASCII, without a table entry. `None` leaves the case to
-/// [`read_index`].
-fn index_text(container: u64, index: i64) -> Option<u64> {
-    if !is_handle_tagged(container) || immediate::is_immediate(container) {
-        return None;
-    }
-    let index = usize::try_from(index).ok()?;
-    let found = lock_shard(container).char_at(container, index)?;
-    Some(match u8::try_from(found) {
-        Ok(byte @ 1..=127) => immediate::ascii_string(byte),
-        _ => aot_store_value(RuntimeValue::String(found.to_string())),
-    })
-}
-
 /// An element that was read without the general code.
 pub(crate) enum QuickElement {
     /// Text that fits in its handle word.
@@ -4211,20 +4193,30 @@ pub(crate) fn quick_element(container: u64, index: i64) -> Option<QuickElement> 
     if !is_handle_tagged(container) || immediate::is_immediate(container) {
         return None;
     }
-    // Negative positions count from the end.
-    let index = usize::try_from(index).ok()?;
+    // Resolve negative indices against the same snapshot used for the read.
+    fn position(index: i64, len: usize) -> Option<usize> {
+        if index < 0 {
+            len.checked_sub(usize::try_from(index.unsigned_abs()).ok()?)
+        } else {
+            usize::try_from(index).ok()
+        }
+    }
     let mut shard = lock_shard(container);
     let shard = &mut *shard;
     let entry = shard.values.get_mut(&container)?;
     if let Some(typed) = &mut entry.typed {
+        let index = position(index, typed.len())?;
         if let Some(byte) = typed.text_byte(index) {
             return Some(QuickElement::Word(immediate::ascii_string(byte)));
         }
         return typed.get(index).map(QuickElement::Value);
     }
     let element = match &entry.value {
-        RuntimeValue::Array(items) => items.get(index)?,
+        RuntimeValue::Array(items) | RuntimeValue::Tuple(items) => {
+            items.get(position(index, items.len())?)?
+        }
         RuntimeValue::String(text) => {
+            let index = usize::try_from(index).ok()?;
             // Known from the last read, without looking for the text again.
             if shard.text.handle == container
                 && index < shard.text.ascii
@@ -4342,9 +4334,12 @@ fn aot_get_index_impl(container_handle: u64, index_handle: u64) -> u64 {
     }
     let index = unpack_index(index_handle);
     if let RuntimeValue::Int(index) = index
-        && let Some(word) = index_text(container_handle, index)
+        && let Some(item) = quick_element(container_handle, index)
     {
-        return word;
+        return match item {
+            QuickElement::Word(word) => word,
+            QuickElement::Value(value) => aot_store_value(value),
+        };
     }
     match with_arg(container_handle, |container| read_index(container, &index)) {
         Ok(element) => aot_store_value(element),
@@ -4479,8 +4474,11 @@ fn write_index(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_get_index_i64_unboxed(container_handle: u64, idx: i64) -> u64 {
     ffi_guard(|| {
-        if let Some(word) = index_text(container_handle, idx) {
-            return word;
+        if let Some(item) = quick_element(container_handle, idx) {
+            return match item {
+                QuickElement::Word(word) => word,
+                QuickElement::Value(value) => runtime_value_to_raw_or_handle(value),
+            };
         }
         // Bounds and sign are decided in one place; see `read_index`.
         match with_arg(container_handle, |container| {
@@ -4806,27 +4804,27 @@ pub(crate) fn arc_with_value_mut<R>(
     value.as_mut().map(change)
 }
 
-fn arc_set_object_field(handle: u64, field: &str, value: &RuntimeValue) -> bool {
+fn arc_set_object_field(handle: u64, field: &str, value: RuntimeValue) -> Result<(), RuntimeValue> {
     if !is_arc_handle(handle) {
-        return false;
+        return Err(value);
     }
     let map = get_arc_map();
     let Some(block) = map.get(&handle) else {
-        return false;
+        return Err(value);
     };
     let mut guard = block.value.lock();
     if let Some(RuntimeValue::Object(obj)) = guard.as_mut() {
         let old = if let Some(slot) = obj.get_mut(field) {
-            Some(core::mem::replace(slot, value.clone()))
+            Some(core::mem::replace(slot, value))
         } else {
-            obj.insert(field.to_string(), value.clone())
+            obj.insert(field.to_string(), value)
         };
         drop(guard);
         drop(map);
         drop(old);
-        true
+        Ok(())
     } else {
-        false
+        Err(value)
     }
 }
 
@@ -8329,6 +8327,45 @@ mod audit_tests {
     }
 
     #[test]
+    fn quick_index_preserves_short_text_and_negative_bounds() {
+        locked(|| {
+            let arr = aot_store_value(RuntimeValue::Array(
+                vec![RuntimeValue::String("x".into()), RuntimeValue::Int(27)].into(),
+            ));
+            assert!(matches!(
+                quick_element(arr, -2),
+                Some(QuickElement::Word(_))
+            ));
+            assert!(quick_element(arr, i64::MIN).is_none());
+            let item = aot_get_index_impl(arr, immediate::encode(&RuntimeValue::Int(-2)).unwrap());
+            assert!(matches!(aot_get_value(item),Some(RuntimeValue::String(s)) if s=="x"));
+            aot_free_handle(item);
+            aot_free_handle(arr);
+        });
+    }
+
+    #[test]
+    fn arc_field_replacement_preserves_readers() {
+        locked(|| {
+            let obj = aot_store_value(RuntimeValue::Object(BTreeMap::new().into()));
+            let shared = adesh_rt_arc_new(obj);
+            let value = str_handle("a long string stored in a field");
+            assert_eq!(aot_set_field_str(shared, c"key".as_ptr(), value), shared);
+            aot_free_handle(value);
+            let before = arc_get_runtime_value(shared).unwrap();
+            assert_eq!(aot_set_field_i64(shared, c"key".as_ptr(), 7), shared);
+            assert!(
+                matches!(before,RuntimeValue::Object(fields) if matches!(fields.get("key"),Some(RuntimeValue::String(s)) if s=="a long string stored in a field"))
+            );
+            assert!(
+                matches!(arc_get_runtime_value(shared),Some(RuntimeValue::Object(fields)) if matches!(fields.get("key"),Some(RuntimeValue::Int(7))))
+            );
+            adesh_rt_arc_drop(shared);
+            aot_free_handle(obj);
+        });
+    }
+
+    #[test]
     fn index_reads_count_from_the_end() {
         locked(|| {
             let arr = aot_store_value(RuntimeValue::Array(
@@ -8809,7 +8846,7 @@ mod audit_tests {
             println!("UNREACHABLE");
             return;
         }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
+        let child = crate::test_process::test_command()
             .args(["a_panic_in_the_runtime_stops_the_process", "--nocapture"])
             .env(CHILD, "1")
             .output()

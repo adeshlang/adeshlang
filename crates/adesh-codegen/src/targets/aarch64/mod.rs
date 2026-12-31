@@ -209,6 +209,12 @@ const AARCH64_RESERVED: [PhysicalRegister; 6] = [
 ];
 
 impl RegisterFile for AArch64RegisterFile {
+    fn scalar_result_register(&self, class: RegisterClass) -> PhysicalRegister {
+        match class {
+            RegisterClass::Gpr => PhysicalRegister(0),
+            RegisterClass::Float => PhysicalRegister(32),
+        }
+    }
     fn registers(&self) -> &[PhysicalRegister] {
         &AARCH64_ALL_REGS
     }
@@ -762,8 +768,13 @@ impl CodegenBackend for AArch64Backend {
         // Save used callee-saved registers below the local/spill area, whose
         // slots are addressed from X29 downwards and therefore occupy the
         // *top* `local_bytes` of the frame.
+        // A pair instruction cannot mix X and D registers. Keep a single
+        // continuous save area even if either bank has an odd count.
+        let (gprs, fps) =
+            used_callee_saved.split_at(used_callee_saved.partition_point(|r| r.0 < 32));
+        let save_groups = || gprs.chunks(2).chain(fps.chunks(2));
         let mut save_offset = 0;
-        for chunk in used_callee_saved.chunks(2) {
+        for chunk in save_groups() {
             if chunk.len() == 2 {
                 let r1 = chunk[0].0;
                 let r2 = chunk[1].0;
@@ -781,7 +792,7 @@ impl CodegenBackend for AArch64Backend {
                     let d2 = (r2.saturating_sub(32)) as u32;
                     // STP Dr1, Dr2, [SP, #imm7*8]
                     let imm7 = ((save_offset / 8) & 0x7F) as u32;
-                    let ins = 0x69000000u32 | (imm7 << 15) | (d2 << 10) | (31 << 5) | d1;
+                    let ins = 0x6D000000u32 | (imm7 << 15) | (d2 << 10) | (31 << 5) | d1;
                     code.extend_from_slice(&ins.to_le_bytes());
                 }
             } else {
@@ -799,7 +810,7 @@ impl CodegenBackend for AArch64Backend {
                     code.extend_from_slice(&ins.to_le_bytes());
                 }
             }
-            save_offset += 16;
+            save_offset += chunk.len() * 8;
         }
 
         for (b, block) in func.blocks.iter().enumerate() {
@@ -840,7 +851,7 @@ impl CodegenBackend for AArch64Backend {
                         // Restore callee-saved registers (mirrors the save
                         // area at the bottom of the frame).
                         let mut restore_offset = 0;
-                        for chunk in used_callee_saved.chunks(2) {
+                        for chunk in save_groups() {
                             if chunk.len() == 2 {
                                 let r1 = chunk[0].0;
                                 let r2 = chunk[1].0;
@@ -859,7 +870,7 @@ impl CodegenBackend for AArch64Backend {
                                     // LDP Dr1, Dr2, [SP, #imm7*8]
                                     let imm7 = ((restore_offset / 8) & 0x7F) as u32;
                                     let ins =
-                                        0x69400000u32 | (imm7 << 15) | (d2 << 10) | (31 << 5) | d1;
+                                        0x6D400000u32 | (imm7 << 15) | (d2 << 10) | (31 << 5) | d1;
                                     code.extend_from_slice(&ins.to_le_bytes());
                                 }
                             } else {
@@ -2698,6 +2709,32 @@ mod tests {
         let code = backend.generate_function(&func).expect("encodes");
         // Must contain STP X19, X20, [SP, #...] and LDP X19, X20, [SP, #...]
         assert!(code.len() >= 32);
+    }
+
+    #[test]
+    fn mixed_callee_saves_keep_gpr_and_fp_banks_separate() {
+        let mut backend = AArch64Backend::new(
+            TargetDescriptor::from_triple("aarch64-unknown-linux-gnu").unwrap(),
+        );
+        let mut func = MachineFunction::new("mixed_saves");
+        let block = func.entry_block_mut();
+        block.push(MachineInstruction::Move {
+            dst: MachineOperand::phys(19),
+            src: MachineOperand::Immediate(1),
+        });
+        block.push(MachineInstruction::Move {
+            dst: MachineOperand::phys(40),
+            src: MachineOperand::phys(41),
+        });
+        block.push(MachineInstruction::Return);
+        let code = backend.generate_function(&func).expect("encodes");
+        // STR/LDR x19 at sp, STP/LDP d8,d9 at sp+8.
+        for ins in [0xf90003f3u32, 0xf94003f3, 0x6d00a7e8, 0x6d40a7e8] {
+            assert!(
+                code.as_chunks::<4>().0.contains(&ins.to_le_bytes()),
+                "missing {ins:x}"
+            );
+        }
     }
 
     #[test]

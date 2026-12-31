@@ -566,7 +566,7 @@ pub extern "C" fn aot_index_load(root: u64, index: i64, form: u64) -> u64 {
         Some(crate::QuickElement::Value(element)) => return loaded(element, form),
         _ => {}
     }
-    // Reads that count from the end or are out of range come here too.
+    // Out-of-range reads and unsupported element types use the general path.
     let typed = crate::if_typed(root, |array| {
         let position = read_position(&RuntimeValue::Int(index), array.len()).ok()?;
         array.get(position)

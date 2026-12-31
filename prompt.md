@@ -142,15 +142,18 @@ B3. In executables, splitting at one character, catching a text of at most eight
 (`crates/adesh-runtime/src/sequence_methods.rs`, `words.rs`, `lib.rs`, test
 `split_untyped_containers_and_caught_texts`). At `-O2`, 20,000 rounds took 71.2, 5.66, 68.9 and 21.8 million instructions for
 those programs, from 92.3, 35.3, 90.7 and 28.4 million at `7c79f5b0`.
-Search and split borrow stored patterns for inline or same-shard receivers. Across shards, long patterns still copy but reuse up to 4 KiB per thread. Longer caught texts, field writes and untyped array indexing
-still copy. Empty delimiters preserve boundary parts in both JITs.
+Search and split borrow stored patterns for inline or same-shard receivers. Across shards, long patterns still copy but reuse up to 4 KiB per thread. ARC object writes move the incoming value into its field.
+Common untyped array and tuple reads use one lookup, including negative indices.
+Longer caught texts and independently owned string values still copy. Empty delimiters preserve boundary parts in both JITs.
 B4. Floating point on AArch64 and RISC-V is encoded
 (`crates/adesh-codegen/src/targets/`, tests `*_floats_compute_what_the_machine_ir_says`
 and `floats_compile_for_aarch64_and_riscv`). AArch64 now encodes remainder and
 constant masks. RV64 expands distant conditional branches within JAL range.
 Both support stack word copies and independent argument register banks.
 QEMU executed generated integer and mixed float functions via an ABI harness.
-RV64 now carries comparison results across control-flow edges. Full runtime execution on foreign targets remains open.
+RV64 now carries comparison results across control-flow edges. The debug runtime unit suite executes on both Linux targets with
+`bash scripts/test-foreign-runtime.sh`. The Phase 14 and 15 source suites include
+floating-point results across calls and stack arguments.
 Explicit float casts now saturate at the destination width. Verify full
 runtime execution on non-host targets separately from compilation.
 B5. Range checks for numbers in class fields declared `i8`, `i16`, `i32`, `u8`, `u16`
@@ -163,7 +166,9 @@ B6. Linker: each input is read once, inputs and archive members are parsed in
 parallel with the same output for any number of threads (`linker/src/parallel.rs`,
 `linker/tests/link_inputs_test.rs`), folding compares relocations and unwind
 information (`linker/src/icf.rs`), and `IncrementalState` keys a cache of linked
-output for `adeshlink --incremental`. Independent output sections copy data and rebase relocation offsets in parallel for large links. Large batches validate original relocation fields in parallel before assembly. Placement and final relocation writes remain serial.
+output for `adeshlink --incremental`. Independent output sections copy data and rebase relocation offsets in parallel for large links. Large batches validate original relocation fields in parallel before assembly. Independent output sections place their inputs in parallel. Large static x86-64 ELF
+sections containing sorted disjoint PC32 fields can also patch them in parallel.
+Mixed, overlapping, dynamic and relaxation-sensitive streams stay ordered.
 B7. Release builds on Windows and macOS were never tested. Someone has to run them
 there; exceptions are the risk, see 1.4 of the guide.
 

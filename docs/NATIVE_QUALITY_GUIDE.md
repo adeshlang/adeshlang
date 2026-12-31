@@ -68,7 +68,7 @@ instructions, a `throw` with its `catch` about 1,700.
 | Linux x86-64 | Tested on all engines, with random programs, and in CI |
 | Windows x64 | CI |
 | macOS, Apple Silicon and Intel | CI |
-| Linux AArch64, RISC-V 64, i686 | Random Machine IR and float operations under QEMU, and CI; floating-point source programs compile for AArch64 and RISC-V but were not run there |
+| Linux AArch64, RISC-V 64, i686 | Random Machine IR and float operations under QEMU, and CI; AArch64 and RV64 also execute floating-point source programs and debug runtime unit tests under Linux QEMU |
 | i8086, AVR, DSP56000 | Encoding tests and CI |
 | Release profile | Linux x86-64 only, see 1.4 |
 
@@ -144,18 +144,25 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
    it still ends the process.
 5. Fast arrays and slots are off while other threads run, and for good once the
    async runtime starts. A change here must show that no data race is possible.
-6. A stored pattern over 64 bytes, a caught text longer than eight bytes, writing a
-   dictionary field, and indexing an untyped array still copy through the handle table.
+6. Cross-shard text operations reuse up to 4 KiB per thread. ARC field stores
+   move the incoming value. Array and tuple reads handle negative indices in
+   the fast path. Independently owned long strings can still require a copy.
    The empty delimiter regression covers both boundary parts and Unicode scalars.
 7. AArch64 encodes integer remainders and constant bit operations. RV64
    expands distant conditional edges to an inverted branch over JAL. The
-   JAL displacement must still fit. Run the target execution tests under
-   QEMU and verify the full runtime separately on both targets.
+   JAL displacement must still fit. Run `bash scripts/test-foreign-runtime.sh`
+   with both GNU cross compilers, Rust target libraries, jq and QEMU user mode.
+   The Phase 14 and 15 source suites check normal and fast builds against
+   expected output and compare the corpus with x86-64. Stage both GNU runtime
+   archives first with `scripts/build-runtime-archives.sh --profile debug`
+   and the desired `--targets`. Check for skips and set `ADESH_REQUIRE_FOREIGN_EXEC=1`.
 8. `--njit` does not check the range of numbers stored in struct fields with a
    narrow type, and compiled code stores values that are no numbers in narrow
    class fields where the interpreter sometimes raises an error.
-9. Linker: only parsing inputs and archive members, hashing and part of code
-   folding run in parallel; layout and relocation still use one thread.
+9. Linker workers validate batches in input order and place independent output
+   sections. Static x86-64 ELF sections with at least 1,024 ordered disjoint
+   PC32 relocations can patch fields concurrently. TLS, overlapping writes,
+   paired relocations and loader metadata retain their required order.
 10. Not planned until a measurement asks for it: SSA form, splitting of live
    ranges, unrolling of short loops, a section for cold code.
 
@@ -249,7 +256,7 @@ replace this: the first release build failed 107 tests that passed in debug.
 python3 examples/perf/native_core/run.py --adesh target/debug/adesh --gate
 ```
 
-It builds each program, compares its output with Rust's, counts instructions
+The gate builds each program, compares its output with Rust's, counts instructions
 and measures time, and exits with 1 if a limit is exceeded. It needs `rustc` and
 `valgrind`. The limits are in `GATE` in that file; these are for Linux x86-64:
 
@@ -263,6 +270,12 @@ and measures time, and exits with 1 if a limit is exceeded. It needs `rustc` and
 | struct_update | 2,000,000 | 20.44 | 1.4 |
 | calls | 32 | 78.26 | 1.5 |
 | binary_trees | 14 | 41.31 | 1.7 |
+
+For a separate C and Rust comparison, run
+`python3 examples/perf/native_core/compare.py --adesh target/debug/adesh`.
+It checks outputs and reports interleaved median process times, including
+startup. Small differences can be noise. C uses the system compiler at
+`-O2` with FP contraction disabled. The comparison has no effect on the gate.
 
 The count of `calls` went up from 74.62 to 78.26 on 2026-12-27, on purpose: a
 function that can call itself compares the stack pointer with a limit (two
@@ -334,6 +347,18 @@ A change is **done** when its test failed before and passes now, the checks in
 and the report is written.
 
 ## Adjacent array accesses on x86-64
+
+## Release binary compaction
+
+Optimized O3 links enable dead-section collection, identical-code folding and
+loader-aware symbol stripping by default. `--strip` uses the same policy
+explicitly. Dynamic imports, copy/TLS relocation names and unwind metadata are
+retained, while the ordinary private symbol table is removed. On Linux x86-64,
+the hello-world artifact measured 3,825,168 bytes before this policy and
+663,984 bytes after it, and both artifacts executed successfully. O0 keeps
+symbols for debugging. Treat these measurements as a size gate, not as a
+promise for every target; repeat them for each supported object format and
+runtime profile.
 
 After register allocation, an LEA can produce an index that differs from a
 live register by a constant. The encoder can use the original register and

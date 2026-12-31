@@ -1407,6 +1407,19 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                     link_config.lto = adesh_linker::config::LtoMode::Thin;
                 }
                 link_config.strip_debug = !config.debug_info;
+                // `--strip` is parsed as a linker argument so it also works
+                // with the external linker bridge.  Apply it explicitly to
+                // the built-in linker too; otherwise the accepted flag would
+                // leave the ordinary ELF symbol table in the final binary.
+                if config
+                    .linker_args
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "-s" | "--strip" | "--strip-all"))
+                {
+                    link_config.strip = true;
+                    link_config.strip_symbols = true;
+                    link_config.strip_debug = true;
+                }
 
                 for dir in &config.lib_dirs {
                     link_config.library_search_paths.push(dir.clone());

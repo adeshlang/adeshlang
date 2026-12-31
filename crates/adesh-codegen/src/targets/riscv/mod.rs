@@ -248,6 +248,12 @@ const RISCV_RESERVED: [PhysicalRegister; 7] = [
 ];
 
 impl RegisterFile for RiscVRegisterFile {
+    fn scalar_result_register(&self, class: RegisterClass) -> PhysicalRegister {
+        match class {
+            RegisterClass::Gpr => PhysicalRegister(10),
+            RegisterClass::Float => PhysicalRegister(42),
+        }
+    }
     fn registers(&self) -> &[PhysicalRegister] {
         &RISCV_ALL_REGS
     }

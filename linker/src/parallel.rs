@@ -61,6 +61,34 @@ pub(crate) fn map<I: Sync, O: Send>(items: &[I], f: impl Fn(&I) -> O + Sync) -> 
         .collect()
 }
 
+/// Sorted non-overlapping writes. Split only at field boundaries, so a
+/// relocation spanning a page never straddles two workers' slices.
+pub(crate) fn write_words(data: &mut [u8], patches: &[(usize, [u8; 4])]) {
+    let workers = threads().min(patches.len().div_ceil(512)).max(1);
+    let batch = patches.len().div_ceil(workers).max(1);
+    std::thread::scope(|scope| {
+        let mut tail = data;
+        let mut base = 0;
+        for (i, part) in patches.chunks(batch).enumerate() {
+            let end = part.last().unwrap().0 + 4;
+            let (slice, rest) = tail.split_at_mut(end - base);
+            let mut apply = move || {
+                for &(offset, word) in part {
+                    let at = offset - base;
+                    slice[at..at + 4].copy_from_slice(&word);
+                }
+            };
+            if (i + 1) * batch >= patches.len() {
+                apply();
+            } else {
+                scope.spawn(apply);
+            }
+            base = end;
+            tail = rest;
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

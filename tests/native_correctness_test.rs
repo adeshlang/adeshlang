@@ -6807,73 +6807,13 @@ fn a_container_destroys_its_instances() {
 /// Float operations have an encoding on AArch64 and RISC-V.
 #[test]
 fn floats_compile_for_aarch64_and_riscv() {
-    let source = r#"
-struct P { x: f64; y: f32; };
-fn mix(a: f64, b: f64) -> f64 {
-    let c = (a + b) * (a - b) / 2.0;
-    return -c;
-}
-fn single(a: f32, b: f32) -> f32 {
-    let c: f32 = a * b + 0.5;
-    return -c;
-}
-fn compare(a: f64, b: f64) -> i64 {
-    let n: i64 = 0;
-    if (a == b) { n = n + 1; }
-    if (a != b) { n = n + 2; }
-    if (a < b) { n = n + 4; }
-    if (a <= b) { n = n + 8; }
-    if (a > b) { n = n + 16; }
-    if (a >= b) { n = n + 32; }
-    return n;
-}
-fn convert(n: i64, u: u64, x: f64, s: f32) -> i64 {
-    let a = n as f64;
-    let b = u as f64;
-    let c = n as f32;
-    let d = x as f32;
-    let e = s as f64;
-    print(a, b, c, d, e, x as u64, s as i64);
-    return x as i64;
-}
-fn many(n: i64) -> f64 {
-    let a: [f64] = [1.5, 2.5, 3.5];
-    let total: f64 = 0.0;
-    for (i in 0..n) { total = total + a[i] * 0.5; }
-    return total;
-}
-class C { v: f64; constructor(v: f64) { this.v = v; } };
-fn grow(start: f64) -> f64 {
-    let c = new C(start);
-    let x: f64 = c.v;
-    while (x < 10.0) { x = x + 1.0; }
-    let add = fn(y: f64) -> f64 { return y + x; };
-    let t = x > 1.0 && x != 4.0 ? add(1.0) : 0.0;
-    let f: [f32] = [1.0, 2.0];
-    f[0] = f[1] + 0.25;
-    print(f[0] < f[1], x % 3.0);
-    return t;
-}
-fn main() {
-    let p = P { x: 1.25, y: 2.5 };
-    print(mix(p.x, 3.0), single(p.y, 1.5), compare(p.x, 1.0));
-    print(convert(3, 4, p.x, p.y), many(3), grow(p.x));
-}
-main();
-"#;
+    let source = include_str!("fixtures/phase14_aarch64/floats.adesh");
     compile_for_aarch64_and_riscv(source);
 }
 
 #[test]
 fn stack_arguments_compile_for_aarch64_and_riscv() {
-    let source = r#"fn sum10(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64,h:i64,i:i64,j:i64) -> i64 {
-    return a+b+c+d+e+f+g+h+i+j;
-}
-fn main() {
-    print(sum10(1,2,3,4,5,6,7,8,9,10));
-}
-main();
-"#;
+    let source = include_str!("fixtures/phase14_aarch64/stack_arguments.adesh");
     compile_for_aarch64_and_riscv(source);
 }
 
