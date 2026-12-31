@@ -7069,23 +7069,48 @@ fn call_text_method(target: u64, method: &str, raw_args: &[u64]) -> Option<u64> 
                 | "lastIndexOf"
         )
     {
-        // Never hold two shards together. Copy a common non-inline pattern
-        // into stack storage before borrowing the receiver, even for s.split(s).
+        let search = |text: &str, pattern: &str| match method {
+            "split" => Some(sequence_methods::split(text, pattern)),
+            _ => sequence_methods::search(text, method, pattern),
+        };
+        // An inline receiver or two handles on the same shard need only one
+        // lock. Borrow both texts even for s.split(s), and store after unlock.
         let mut inline = [0; 8];
         let mut buffer = [0; 64];
-        let owned;
+        // Reuse bounded storage across long cross-shard searches. Take the
+        // buffer out of TLS so no borrow spans a lock or a nested call.
+        thread_local! {
+            static PATTERN: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };
+        }
+        let mut owned = String::new();
         let pattern = if let Some(text) = immediate::text(*word, &mut inline) {
             Some(text)
         } else if is_plain(*word) {
             let shard = lock_shard(*word);
             match &shard.values.get(word)?.value {
+                RuntimeValue::String(pattern)
+                    if short.is_some() || shard_index(target) == shard_index(*word) =>
+                {
+                    let text = match short {
+                        Some(text) => text,
+                        None => match &shard.values.get(&target)?.value {
+                            RuntimeValue::String(text) => text,
+                            _ => return None,
+                        },
+                    };
+                    let found = search(text, pattern);
+                    drop(shard);
+                    return found.map(aot_store_value);
+                }
+                // Distinct shards must never be held together.
                 RuntimeValue::String(s) if s.len() <= buffer.len() => {
                     let slice = &mut buffer[..s.len()];
                     slice.copy_from_slice(s.as_bytes());
                     core::str::from_utf8(slice).ok()
                 }
                 RuntimeValue::String(s) => {
-                    owned = s.clone();
+                    owned = PATTERN.try_with(std::cell::Cell::take).unwrap_or_default();
+                    owned.push_str(s);
                     Some(owned.as_str())
                 }
                 _ => None,
@@ -7094,17 +7119,17 @@ fn call_text_method(target: u64, method: &str, raw_args: &[u64]) -> Option<u64> 
             None
         };
         if let Some(pattern) = pattern {
-            let search = |text: &str| match method {
-                "split" => Some(sequence_methods::split(text, pattern)),
-                _ => sequence_methods::search(text, method, pattern),
-            };
             let found = match short {
-                Some(text) => search(text),
+                Some(text) => search(text, pattern),
                 None => match &lock_shard(target).values.get(&target)?.value {
-                    RuntimeValue::String(text) => search(text),
+                    RuntimeValue::String(text) => search(text, pattern),
                     _ => return None,
                 },
             };
+            if !owned.is_empty() && owned.capacity() <= 4096 {
+                owned.clear();
+                let _ = PATTERN.try_with(|slot| slot.set(owned));
+            }
             return found.map(aot_store_value);
         }
     }
@@ -7843,6 +7868,39 @@ mod audit_tests {
                     );
                 }
                 aot_free_handle(s);
+            }
+        });
+    }
+
+    #[test]
+    fn long_patterns_work_for_aliases_inline_and_stored_receivers() {
+        locked(|| {
+            let long = "日😀".repeat(64);
+            let pattern = str_handle(&long);
+            let inline = str_handle("abc");
+            let stored = str_handle(&format!("prefix{long}"));
+            for (receiver, expected) in [(pattern, true), (inline, false), (stored, true)] {
+                let result = call_text_method(receiver, "endsWith", &[pattern]).unwrap();
+                assert!(
+                    matches!(aot_get_value(result),Some(RuntimeValue::Bool(b)) if b == expected)
+                );
+                aot_free_handle(result);
+            }
+            for other in ["x".repeat(1024), "日".repeat(2000), long.clone()] {
+                let needle = str_handle(&other);
+                let result = call_text_method(stored, "endsWith", &[needle]).unwrap();
+                assert!(
+                    matches!(aot_get_value(result),Some(RuntimeValue::Bool(b)) if b == (other == long))
+                );
+                aot_free_handle(result);
+                aot_free_handle(needle);
+            }
+            let parts = call_text_method(pattern, "split", &[pattern]).unwrap();
+            assert!(
+                matches!(aot_get_value(parts),Some(RuntimeValue::Array(items)) if items.len()==2)
+            );
+            for h in [parts, stored, inline, pattern] {
+                aot_free_handle(h);
             }
         });
     }

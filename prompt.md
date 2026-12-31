@@ -142,7 +142,7 @@ B3. In executables, splitting at one character, catching a text of at most eight
 (`crates/adesh-runtime/src/sequence_methods.rs`, `words.rs`, `lib.rs`, test
 `split_untyped_containers_and_caught_texts`). At `-O2`, 20,000 rounds took 71.2, 5.66, 68.9 and 21.8 million instructions for
 those programs, from 92.3, 35.3, 90.7 and 28.4 million at `7c79f5b0`.
-Left: a stored pattern over 64 bytes, a longer caught text, writing a field and indexing an untyped array
+Search and split borrow stored patterns for inline or same-shard receivers. Across shards, long patterns still copy but reuse up to 4 KiB per thread. Longer caught texts, field writes and untyped array indexing
 still copy. Empty delimiters preserve boundary parts in both JITs.
 B4. Floating point on AArch64 and RISC-V is encoded
 (`crates/adesh-codegen/src/targets/`, tests `*_floats_compute_what_the_machine_ir_says`
@@ -163,7 +163,7 @@ B6. Linker: each input is read once, inputs and archive members are parsed in
 parallel with the same output for any number of threads (`linker/src/parallel.rs`,
 `linker/tests/link_inputs_test.rs`), folding compares relocations and unwind
 information (`linker/src/icf.rs`), and `IncrementalState` keys a cache of linked
-output for `adeshlink --incremental`. Independent output sections copy data and rebase relocation offsets in parallel for large links. Placement and final relocation writes remain serial.
+output for `adeshlink --incremental`. Independent output sections copy data and rebase relocation offsets in parallel for large links. Large batches validate original relocation fields in parallel before assembly. Placement and final relocation writes remain serial.
 B7. Release builds on Windows and macOS were never tested. Someone has to run them
 there; exceptions are the risk, see 1.4 of the guide.
 

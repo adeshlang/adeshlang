@@ -92,6 +92,18 @@ impl LayoutEngine {
         elf_dynamic: bool,
         elf_position_independent: bool,
     ) -> LinkResult<()> {
+        // Validate before rebasing offsets or allocating merged sections.
+        // Ordered batches preserve the first input error at any thread count.
+        let validate = |batch: &[ObjectFile]| batch.iter().try_for_each(ObjectFile::validate);
+        if objects.len() >= 32 && crate::parallel::threads() > 1 {
+            let batches: Vec<_> = objects.chunks(16).collect();
+            for result in crate::parallel::map(&batches, |batch| validate(batch)) {
+                result?;
+            }
+        } else {
+            validate(objects)?;
+        }
+
         // 1. Group input sections by category
         let mut text_merged = MergedSection::new(
             ".text",
@@ -2421,11 +2433,6 @@ impl LayoutEngine {
             align_to(memsz, align)
         });
 
-        // Validate variable fields against original section boundaries, not merged padding.
-        for object in objects {
-            object.validate()?;
-        }
-
         // 5. Apply Relocations to Merged Sections
         let handler = get_handler(target.arch);
 
@@ -4340,6 +4347,47 @@ mod tests {
     use crate::symbol::{Symbol, SymbolBinding, SymbolType};
     use crate::target::Target;
     use std::path::PathBuf;
+
+    #[test]
+    fn validate_before_rebasing_relocations_in_input_order() {
+        let target = Target::x86_64_linux();
+        let mut objects = Vec::new();
+        for i in 0..64 {
+            let mut object =
+                ObjectFile::new(PathBuf::from(format!("input-{i}.o")), target.clone(), i);
+            let mut text = Section::new_code(".text", vec![0; 256], 16);
+            for n in 0..64 {
+                let offset = if n == 63 && (i == 17 || i == 42) {
+                    u64::MAX
+                } else {
+                    n * 4
+                };
+                text.relocations.push(Relocation::new(
+                    offset,
+                    "main",
+                    RelocationKind::PcRelative32,
+                    -4,
+                ));
+            }
+            object.add_section(text);
+            objects.push(object);
+        }
+        let expected = objects[17].validate().unwrap_err().to_string();
+        for count in [1, 2, 8] {
+            let err = crate::parallel::with_threads(Some(count), || {
+                LayoutEngine::new().layout_and_relocate(
+                    &objects,
+                    &SymbolResolver::new(),
+                    &target,
+                    "main",
+                    false,
+                    false,
+                )
+            })
+            .unwrap_err();
+            assert_eq!(err.to_string(), expected);
+        }
+    }
 
     #[test]
     fn referenced_weak_code_symbol_is_diagnosed_during_relocation() {
