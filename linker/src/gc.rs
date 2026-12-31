@@ -86,6 +86,26 @@ impl GarbageCollector {
         root_symbols: &[String],
         print_gc: bool,
     ) -> usize {
+        Self::collect_dead_sections_inner(objects, root_symbols, print_gc, false)
+    }
+
+    /// Garbage-collect unreachable sections from static archive members while
+    /// preserving all user object sections (used at `-O0` so user code stays
+    /// intact for debugging without dumping megabytes of unused runtime).
+    pub fn collect_dead_archive_sections(
+        objects: &mut [ObjectFile],
+        root_symbols: &[String],
+        print_gc: bool,
+    ) -> usize {
+        Self::collect_dead_sections_inner(objects, root_symbols, print_gc, true)
+    }
+
+    fn collect_dead_sections_inner(
+        objects: &mut [ObjectFile],
+        root_symbols: &[String],
+        print_gc: bool,
+        preserve_user_sections: bool,
+    ) -> usize {
         let mut live_sections = LiveSections::new(objects);
         let mut worklist: VecDeque<(usize, usize)> = VecDeque::new();
 
@@ -148,11 +168,13 @@ impl GarbageCollector {
         // 1. Identify roots (entry point, exported symbols, init sections, metadata)
         for (f_idx, obj) in objects.iter().enumerate() {
             for (s_idx, sec) in obj.sections.iter().enumerate() {
-                // Keep metadata, notes, and init sections unconditionally
-                if sec.name == ".adesh.meta"
+                // Keep metadata, notes, and init sections unconditionally.
+                // Per-function `.gcc_except_table.*` sections are kept only
+                // when reachable from live `.eh_frame` entries or relocations.
+                if (preserve_user_sections && !obj.is_archive_member)
+                    || sec.name == ".adesh.meta"
                     || sec.name == ".adesh.fde_info"
                     || sec.name == ".gcc_except_table"
-                    || sec.name.starts_with(".gcc_except_table.")
                     || sec.name.contains("DW.ref.rust_eh_personality")
                     || sec.name.starts_with(".init")
                     || sec.name.starts_with(".fini")
@@ -609,6 +631,64 @@ mod tests {
         assert!(
             !objects[1].sections[0].is_live,
             "unreferenced dead_func must be collected"
+        );
+    }
+
+    #[test]
+    fn gc_archive_mode_preserves_user_sections_and_collects_dead_archive() {
+        let mut user = object_with_funcs("user.o", 0, &[("main", true), ("unused_user", false)]);
+        user.is_archive_member = false;
+        let mut archive =
+            object_with_funcs("lib.a(mod.o)", 1, &[("used_rt", false), ("dead_rt", false)]);
+        archive.is_archive_member = true;
+        user.sections[0].relocations.push(Relocation::new(
+            0,
+            "used_rt",
+            RelocationKind::PcRelative32,
+            0,
+        ));
+
+        let mut objects = vec![user, archive];
+        let removed = GarbageCollector::collect_dead_archive_sections(
+            &mut objects,
+            &["main".to_string()],
+            false,
+        );
+        assert_eq!(
+            removed, 1,
+            "only the unreachable archive section is dropped"
+        );
+        assert!(objects[0].sections[0].is_live, "main stays live");
+        assert!(
+            objects[0].sections[1].is_live,
+            "unused user section stays live at -O0"
+        );
+        assert!(
+            objects[1].sections[0].is_live,
+            "referenced archive section stays live"
+        );
+        assert!(
+            !objects[1].sections[1].is_live,
+            "unreferenced archive section is dropped"
+        );
+    }
+
+    #[test]
+    fn gc_drops_unreferenced_per_function_gcc_except_table() {
+        let mut obj = object_with_funcs("a.o", 0, &[("main", true), ("dead", false)]);
+        obj.add_section(Section::new_data(
+            ".gcc_except_table.dead",
+            vec![0; 16],
+            false,
+            4,
+        ));
+        let mut objects = vec![obj];
+        GarbageCollector::collect_dead_sections(&mut objects, &["main".to_string()], false);
+        assert!(objects[0].sections[0].is_live);
+        assert!(!objects[0].sections[1].is_live);
+        assert!(
+            !objects[0].sections[2].is_live,
+            "unreferenced .gcc_except_table.* must be collected"
         );
     }
 
