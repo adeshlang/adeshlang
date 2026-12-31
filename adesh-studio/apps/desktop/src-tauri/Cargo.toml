@@ -1,0 +1,24 @@
+[package]
+name = "adesh-studio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Adesh Studio desktop IDE"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+studio-core = { path = "../../../crates/studio-core" }
+studio-toolchain = { path = "../../../crates/studio-toolchain" }
+tauri = { version = "2", default-features = false, features = ["wry", "devtools"] }
+tauri-plugin-dialog = "2"
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+
+[lints]
+workspace = true

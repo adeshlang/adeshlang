@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" /><title>Studio project flows, browser fixture</title></head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    import { mockIPC } from '@tauri-apps/api/mocks';
+    window.isTauri = true;
+    let workspace = { workspace_id: 'preview', name: 'Studio Playground', root: 'C:\\Studio Playground', trusted: false, trust_decided: true };
+    let entries = [
+      { entry_id: 'src', name: 'src', relative_path: 'src', is_directory: true },
+      { entry_id: 'readme', name: 'README.md', relative_path: 'README.md', is_directory: false },
+    ];
+    let documents = [];
+    let settings = { theme: 'dark', font_size: 14, word_wrap: false };
+    const calls = [];
+    window.studioFixture = { calls };
+    mockIPC((_command, { request }) => {
+      const a = request.payload;
+      calls.push(a);
+      let value;
+      try {
+        switch (a.kind) {
+          case 'ready': value = { kind: 'ready', elapsed_ms: 12 }; break;
+          case 'state': value = { kind: 'state', workspace, documents, settings, recents: [] }; break;
+          case 'tools': value = { kind: 'tools', tools: [] }; break;
+          case 'list': value = { kind: 'entries', page: { entries: entries.filter(e => e.relative_path.split('/').slice(0, -1).join('/') === a.directory), next_offset: null } }; break;
+          case 'create_entry': {
+            const path = [a.directory, a.name].filter(Boolean).join('/');
+            if (entries.some(e => e.relative_path === path)) throw new Error('An entry with that name already exists.');
+            if (!a.name || /[\\/:]/.test(a.name)) throw new Error('Use a single file name without separators.');
+            const entry = { entry_id: crypto.randomUUID(), name: a.name, relative_path: path, is_directory: a.is_directory };
+            entries.push(entry); value = { kind: 'workspace_edit', entry, documents }; break;
+          }
+          case 'open': {
+            const entry = entries.find(e => e.entry_id === a.entry_id);
+            let document = documents.find(d => d.document_id === a.entry_id);
+            if (!document) {
+              document = { document_id: a.entry_id, relative_path: entry.relative_path, text: entry.name === 'README.md' ? '# Studio Playground\n\nA safe browser-only fixture.\n' : '', version: 1, saved_version: 1, newline: 'lf', has_bom: false, recovery_text: null };
+              documents.push(document);
+            }
+            value = { kind: 'document', document }; break;
+          }
+          case 'change': case 'save': {
+            const d = documents.find(d => d.document_id === a.document_id);
+            if (a.kind === 'change') { d.text = a.text; d.version++; } else d.saved_version = d.version;
+            value = { kind: 'document', document: d }; break;
+          }
+          case 'rename_entry': case 'delete_entry': {
+            const entry = entries.find(e => e.entry_id === a.entry_id);
+            const old = entry.relative_path;
+            const affected = path => path === old || path.startsWith(`${old}/`);
+            if (documents.some(d => affected(d.relative_path) && d.version !== d.saved_version)) throw new Error('Save or discard edits before changing this entry.');
+            if (a.kind === 'rename_entry') {
+              const next = [...old.split('/').slice(0, -1), a.name].join('/');
+              for (const e of entries) if (affected(e.relative_path)) { e.relative_path = next + e.relative_path.slice(old.length); e.name = e.relative_path.split('/').at(-1); }
+              for (const d of documents) if (affected(d.relative_path)) d.relative_path = next + d.relative_path.slice(old.length);
+              value = { kind: 'workspace_edit', entry, documents };
+            } else {
+              entries = entries.filter(e => !affected(e.relative_path)); documents = documents.filter(d => !affected(d.relative_path));
+              value = { kind: 'workspace_edit', entry: null, documents };
+            }
+            break;
+          }
+          case 'close_document': documents = documents.filter(d => d.document_id !== a.document_id); value = { kind: 'done' }; break;
+          case 'close_workspace': workspace = null; documents = []; value = { kind: 'done' }; break;
+          case 'settings': settings = a.settings; value = { kind: 'done' }; break;
+          case 'find_files': value = { kind: 'files', entries: entries.filter(e => !e.is_directory && e.name.includes(a.query)) }; break;
+          default: throw new Error(`Unsupported fixture action: ${a.kind}`);
+        }
+        return structuredClone({ protocol_version: 1, request_id: request.request_id, result: { status: 'ok', value } });
+      } catch (error) {
+        return { protocol_version: 1, request_id: request.request_id, result: { status: 'error', error: { code: 'fixture_error', message: error.message, retryable: false } } };
+      }
+    });
+    await import('/src/main.ts');
+    const badge = document.createElement('div');
+    badge.textContent = 'BROWSER FIXTURE · NO DISK ACCESS';
+    badge.style.cssText = 'position:fixed;right:16px;bottom:40px;padding:4px 9px;border:1px solid #76512e;border-radius:6px;background:#29231c;color:#e7bd8b;font:10px Segoe UI;z-index:200;pointer-events:none';
+    document.body.append(badge);
+  </script>
+</body>
+</html>

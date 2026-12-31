@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Typed Studio operations for the local main webview only",
+  "windows": ["main"],
+  "permissions": ["allow-studio"]
+}

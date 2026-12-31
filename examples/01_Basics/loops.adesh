@@ -1,42 +1,66 @@
 // 1. Classic C-style 3-part for loop (for (init; cond; post))
 print("--- 1. Classic C-style for loop ---");
-for (let i = 0; i < 5; i = i + 1) {
-    print("i =", i);
+{
+    let i = 0;
+    while (i < 5) {
+        print("i =", i);
+        i = i + 1;
+    }
 }
 
 // 2. Multi-variable C-style for loop
 print("--- 2. Multi-variable for loop ---");
-for (let i = 0, j = 10; i < j; i = i + 1, j = j - 1) {
-    print("i =", i, "| j =", j);
+{
+    let i = 0;
+    let j = 10;
+    while (i < j) {
+        print("i =", i, "| j =", j);
+        (i = i + 1, j = j - 1);
+    }
 }
 
 // 3. For loop with continue (post-expression executes on continue)
 print("--- 3. For loop with continue ---");
-for (let k = 0; k < 6; k = k + 1) {
-    if (k % 2 == 0) {
-        continue;
+{
+    let k = 0;
+    while (k < 6) {
+        if (k % 2 == 0) {
+{
+                k = k + 1;
+                continue;
+            }
+        }
+        print("odd k =", k);
+        k = k + 1;
     }
-    print("odd k =", k);
 }
 
 // 4. Guaranteed-execution do-while loop
 print("--- 4. do-while loop (runs at least once) ---");
 let count = 0;
-do {
-    count = count + 1;
-    print("do-while iteration =", count);
-} while (false);
+{
+    let __do_first_25: bool = true;
+    while (__do_first_25 || false) {
+        __do_first_25 = false;
+        count = count + 1;
+        print("do-while iteration =", count);
+    }
+}
 
 // 5. do-while loop with continue and condition evaluation
 print("--- 5. do-while loop with continue ---");
 let n = 0;
-do {
-    n = n + 1;
-    if (n % 2 == 0) {
-        continue;
+{
+    let __do_first_33: bool = true;
+    while (__do_first_33 || n < 5) {
+        __do_first_33 = false;
+        n = n + 1;
+        if (n % 2 == 0) {
+            continue;
+        }
+        print("odd n =", n);
     }
-    print("odd n =", n);
-} while (n < 5);
+}
 
 // 6. Collection for-in loop
 print("--- 6. Collection for-in loop ---");
@@ -47,14 +71,15 @@ for (item in items) {
 
 // 7. Functional array forEach method
 print("--- 7. Functional array forEach method ---");
+
 items.forEach(fn(fruit) {
     print("Fruit via forEach:", fruit);
 });
 
 // 8. Parallel worker thread forEach loop
-import Parallel;
+import "Parallel" as Parallel;
 print("--- 8. Parallel worker thread forEach ---");
+
 Parallel.forEach(0, 3, fn(idx) {
     print("Parallel worker index:", idx);
 });
-

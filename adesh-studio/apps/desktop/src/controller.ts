@@ -1,0 +1,636 @@
+import { createStudioStore } from './state/store';
+import type { Transport } from './ipc/client';
+import type { Action } from './ipc/generated/Action';
+import type { Value } from './ipc/generated/Value';
+import type { StudioEvent } from './ipc/generated/StudioEvent';
+import type { Settings } from './ipc/generated/Settings';
+import type { RunMode } from './ipc/generated/RunMode';
+import type { AdobMode } from './ipc/generated/AdobMode';
+import type { AdlCommand } from './ipc/generated/AdlCommand';
+export type { LocalDocument, DiffState, AdobState, DoctorState, ReferencesState } from './state/types';
+
+function expect<K extends Value['kind']>(value: Value, kind: K): Extract<Value, { kind: K }> {
+  if (value.kind !== kind) throw new Error(`Unexpected Studio response (${value.kind}).`);
+  return value as Extract<Value, { kind: K }>;
+}
+
+export class StudioController {
+  private readonly store = createStudioStore();
+  readonly state = this.store.view;
+  private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private inFlight = new Map<string, Promise<void>>();
+  private earlyDiagnostics = new Map<string, Extract<StudioEvent, { kind: 'diagnostics' }>>();
+  private earlyStops = new Set<string>();
+  private disposed = false;
+
+  constructor(private transport: Transport) {}
+  private get current() { return this.store.snapshot; }
+  private rpc(action: Action, workspaceId = this.current.workspace?.workspace_id ?? null) { return this.transport(action, workspaceId); }
+  private report(error: unknown) {
+    this.store.dispatch({ type: 'errorReported', message: error instanceof Error ? error.message : 'Studio could not complete the operation.' });
+  }
+  clearError() { this.store.dispatch({ type: 'errorReported', message: null }); }
+
+  dispose() {
+    this.disposed = true;
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+    this.clearAutoSaveTimers();
+  }
+
+  private clearAutoSaveTimers() {
+    for (const timer of this.autoSaveTimers.values()) clearTimeout(timer);
+    this.autoSaveTimers.clear();
+  }
+
+  private clearAutoSaveTimer(id: string) {
+    const timer = this.autoSaveTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      this.autoSaveTimers.delete(id);
+    }
+  }
+
+  private canAutoSave(id: string): boolean {
+    if (this.disposed) return false;
+    const document = this.current.documents.byId[id];
+    if (!document) return false;
+    if (document.server.recovery_text !== null) return false;
+    return document.revision !== document.acknowledgedRevision || document.server.version !== document.server.saved_version;
+  }
+
+  private scheduleAutoSave(id: string) {
+    this.clearAutoSaveTimer(id);
+    if (this.current.settings.auto_save !== 'after_delay') return;
+    const delay = Math.max(300, Math.min(60_000, this.current.settings.auto_save_delay_ms));
+    this.autoSaveTimers.set(id, setTimeout(() => {
+      this.autoSaveTimers.delete(id);
+      if (this.current.settings.auto_save !== 'after_delay') return;
+      void this.autoSaveDocument(id);
+    }, delay));
+  }
+
+  private async autoSaveDocument(id: string) {
+    if (!this.canAutoSave(id)) return;
+    try {
+      await this.save(id, { automatic: true });
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
+  onWindowBlur() {
+    if (this.current.settings.auto_save !== 'on_window_change') return;
+    for (const id of [...this.current.documents.order]) {
+      if (this.canAutoSave(id)) void this.autoSaveDocument(id);
+    }
+  }
+
+  async toggleAutoSave() {
+    const next = this.current.settings.auto_save === 'off' ? 'after_delay' : 'off';
+    await this.settings({ ...this.current.settings, auto_save: next });
+  }
+
+  async perform(work: () => Promise<void>) {
+    const id = crypto.randomUUID();
+    this.store.dispatch({ type: 'operationStarted', id });
+    try { await work(); } catch (error) { this.report(error); }
+    finally { this.store.dispatch({ type: 'operationFinished', id }); }
+  }
+
+  async initialize() {
+    await this.perform(async () => {
+      const ready = expect(await this.transport({ kind: 'ready' }, null, event => this.event(event)), 'ready');
+      const state = expect(await this.rpc({ kind: 'state' }), 'state');
+      this.store.dispatch({ type: 'bootstrapped', workspace: state.workspace, recents: state.recents, settings: state.settings, elapsedMs: ready.elapsed_ms });
+      if (state.workspace) {
+        for (const document of state.documents) this.store.dispatch({ type: 'documentOpened', document, workspaceId: state.workspace.workspace_id });
+        await this.list('');
+      }
+      this.store.dispatch({ type: 'toolsLoaded', tools: expect(await this.rpc({ kind: 'tools' }), 'tools').tools });
+    });
+  }
+
+  async flushAll() {
+    for (const id of this.current.documents.order) await this.flush(id);
+  }
+
+  private async prepareWorkspaceChange() {
+    await this.flushAll();
+    if (Object.values(this.current.documents.byId).some(d => d.revision !== d.acknowledgedRevision || d.server.version !== d.server.saved_version || d.server.recovery_text !== null)) {
+      throw new Error('Save or explicitly discard open edits before changing workspaces.');
+    }
+  }
+
+  async chooseWorkspace(recentId?: string) {
+    await this.prepareWorkspaceChange();
+    await this.openWorkspace(recentId ? { kind: 'open_recent', recent_id: recentId } : { kind: 'choose_workspace' });
+  }
+
+  async newWorkspace(name: string) {
+    await this.prepareWorkspaceChange();
+    await this.openWorkspace({ kind: 'new_workspace', name });
+  }
+
+  private async openWorkspace(action: Action) {
+    const value = await this.rpc(action);
+    if (value.kind === 'cancelled') return;
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+    this.earlyDiagnostics.clear();
+    this.store.dispatch({ type: 'workspaceOpened', workspace: expect(value, 'workspace').workspace });
+    await this.list('');
+    this.store.dispatch({ type: 'recentsLoaded', recents: expect(await this.rpc({ kind: 'state' }), 'state').recents });
+  }
+
+  async closeWorkspace() {
+    await this.prepareWorkspaceChange();
+    await this.rpc({ kind: 'close_workspace' });
+    this.earlyDiagnostics.clear();
+    this.store.dispatch({ type: 'workspaceClosed' });
+  }
+
+  async resolveAll(save: boolean) {
+    for (const id of [...this.current.documents.order]) {
+      const document = this.current.documents.byId[id];
+      if (!document) continue;
+      if (save) {
+        if (document.server.recovery_text !== null) await this.recovery(id, true);
+        await this.save(id);
+      } else await this.close(id, true);
+    }
+  }
+
+  private async mutateEntry(action: Action, languageStopped: boolean) {
+    await this.flushAll();
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) throw new Error('Open a workspace folder first.');
+    const result = expect(await this.rpc(action, workspaceId), 'workspace_edit');
+    this.store.dispatch({ type: 'entriesChanged', workspaceId, documents: result.documents, languageStopped });
+    await this.list('');
+    return result.entry;
+  }
+
+  async createEntry(directory: string, name: string, isDirectory: boolean) {
+    const entry = await this.mutateEntry({ kind: 'create_entry', directory, name, is_directory: isDirectory }, false);
+    if (directory) {
+      let path = '';
+      for (const part of directory.split('/')) {
+        path = path ? `${path}/${part}` : part;
+        await this.toggleDirectory(path);
+      }
+    }
+    if (entry && !isDirectory) await this.open(entry.entry_id);
+  }
+
+  async renameEntry(entryId: string, name: string) {
+    await this.mutateEntry({ kind: 'rename_entry', entry_id: entryId, name }, true);
+  }
+
+  async deleteEntry(entryId: string) {
+    await this.mutateEntry({ kind: 'delete_entry', entry_id: entryId }, true);
+  }
+
+  async list(directory: string, offset = 0) {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) return;
+    const page = expect(await this.rpc({ kind: 'list', directory, offset }, workspaceId), 'entries').page;
+    this.store.dispatch({ type: 'directoryLoaded', workspaceId, directory, page, offset });
+  }
+
+  async toggleDirectory(directory: string) {
+    if (!this.current.explorer.expanded.includes(directory) && !this.current.explorer.pages[directory]) await this.list(directory);
+    this.store.dispatch({ type: 'directoryToggled', directory });
+  }
+
+  async open(entryId: string) {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) return;
+    const document = expect(await this.rpc({ kind: 'open', entry_id: entryId }, workspaceId), 'document').document;
+    this.store.dispatch({ type: 'documentOpened', document, workspaceId });
+    this.select(document.document_id);
+  }
+  select(id: string) {
+    const previous = this.current.documents.activeId;
+    this.store.dispatch({ type: 'documentSelected', id });
+    if (previous && previous !== id && this.current.settings.auto_save === 'on_focus_change') {
+      void this.autoSaveDocument(previous);
+    }
+  }
+
+  edit(id: string, text: string) {
+    this.store.dispatch({ type: 'documentEdited', id, text });
+    clearTimeout(this.timers.get(id));
+    this.timers.set(id, setTimeout(() => { void this.flush(id).catch(error => this.report(error)); }, 250));
+    this.scheduleAutoSave(id);
+  }
+
+  async flush(id: string): Promise<void> {
+    if (this.disposed) return;
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+    const inFlight = this.inFlight.get(id);
+    if (inFlight) {
+      await inFlight;
+      const document = this.current.documents.byId[id];
+      if (document && document.revision !== document.acknowledgedRevision) return this.flush(id);
+      return;
+    }
+    const work = this.flushLoop(id);
+    this.inFlight.set(id, work);
+    try { await work; } finally { this.inFlight.delete(id); }
+  }
+
+  private async flushLoop(id: string) {
+    while (!this.disposed) {
+      const document = this.current.documents.byId[id];
+      if (!document || document.revision === document.acknowledgedRevision) return;
+      const revision = document.revision;
+      const snapshot = expect(await this.rpc({ kind: 'change', document_id: id, version: document.server.version, text: document.text }), 'document').document;
+      this.store.dispatch({ type: 'documentAcknowledged', document: snapshot, revision });
+    }
+  }
+
+  async save(id = this.current.documents.activeId, options: { automatic?: boolean } = {}) {
+    if (!id) return;
+    this.clearAutoSaveTimer(id);
+    const pre = this.current.documents.byId[id];
+    if (!options.automatic && pre && this.current.settings.format_on_save && this.current.workspace?.trusted && pre.server.relative_path.endsWith('.adesh')) {
+      try { await this.format(id); } catch { /* keep save unblocked when formatter fails */ }
+    }
+    await this.flush(id);
+    const document = this.current.documents.byId[id];
+    if (!document) return;
+    if (options.automatic && (document.server.recovery_text !== null || document.server.version === document.server.saved_version)) return;
+    const snapshot = expect(await this.rpc({ kind: 'save', document_id: id, version: document.server.version }), 'document').document;
+    this.store.dispatch({ type: 'documentSaved', document: snapshot });
+  }
+
+  async openPath(relativePath: string) {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) throw new Error('Open a workspace folder first.');
+    const document = expect(await this.rpc({ kind: 'open_path', relative_path: relativePath }, workspaceId), 'document').document;
+    this.store.dispatch({ type: 'documentOpened', document, workspaceId });
+    return document;
+  }
+
+  async reloadDocument(id = this.current.documents.activeId, discard = false) {
+    if (!id) return;
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+    this.clearAutoSaveTimer(id);
+    const document = expect(await this.rpc({ kind: 'reload_document', document_id: id, discard }), 'document').document;
+    this.store.dispatch({ type: 'documentReloaded', document });
+  }
+
+  async definition(line: number, character: number) {
+    const id = this.current.documents.activeId;
+    if (!id) return [];
+    await this.flush(id);
+    const document = this.current.documents.byId[id];
+    if (!document) return [];
+    const locations = expect(await this.rpc({ kind: 'definition', document_id: id, version: document.server.version, line, character }), 'locations').locations;
+    if (locations.length > 1) {
+      this.store.dispatch({ type: 'referencesLoaded', references: { label: `Definitions (${locations.length})`, items: locations } });
+    }
+    return locations;
+  }
+
+  async references(line: number, character: number) {
+    const id = this.current.documents.activeId;
+    if (!id) return [];
+    await this.flush(id);
+    const document = this.current.documents.byId[id];
+    if (!document) return [];
+    const locations = expect(await this.rpc({ kind: 'references', document_id: id, version: document.server.version, line, character }), 'locations').locations;
+    this.store.dispatch({ type: 'referencesLoaded', references: { label: `${document.server.relative_path}:${line + 1}:${character + 1}`, items: locations } });
+    return locations;
+  }
+
+  async signatureHelp(line: number, character: number) {
+    const id = this.current.documents.activeId;
+    if (!id) return null;
+    await this.flush(id);
+    const document = this.current.documents.byId[id];
+    if (!document) return null;
+    const data = expect(await this.rpc({ kind: 'signature_help', document_id: id, version: document.server.version, line, character }), 'language_result').data as {
+      signatures?: Array<{ label?: string }>;
+      activeSignature?: number;
+    } | null;
+    const idx = data?.activeSignature ?? 0;
+    const sig = data?.signatures?.[idx]?.label ?? data?.signatures?.[0]?.label ?? null;
+    if (sig) this.store.dispatch({ type: 'statusChanged', message: `Signature: ${sig}` });
+    else this.store.dispatch({ type: 'statusChanged', message: 'No signature help at cursor' });
+    return sig;
+  }
+
+  async workspaceSymbols(query: string) {
+    if (!this.current.workspace?.trusted) return [];
+    return expect(await this.rpc({ kind: 'workspace_symbols', query }), 'workspace_symbols').symbols;
+  }
+
+  async doctor() {
+    const report = expect(await this.rpc({ kind: 'doctor' }), 'doctor_report');
+    this.store.dispatch({ type: 'doctorLoaded', report: { text: report.text, envJson: report.env_json } });
+    return report;
+  }
+
+  async inspectAdob(entryId: string, mode: AdobMode = 'inspect') {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) throw new Error('Open a workspace folder first.');
+    if (!this.current.workspace?.trusted) throw new Error('Trust this workspace before inspecting ADOB binaries.');
+    const report = expect(await this.rpc({ kind: 'inspect_adob', entry_id: entryId, mode }, workspaceId), 'adob_report');
+    this.store.dispatch({ type: 'adobOpened', workspaceId, adob: { entryId, path: report.path, mode: report.mode, output: report.output } });
+  }
+
+  closeAdob() { this.store.dispatch({ type: 'adobClosed' }); }
+  setAdlGraphOpen(open: boolean) { this.store.dispatch({ type: 'adlGraphToggled', open }); }
+  closeCodeGraph() { this.store.dispatch({ type: 'codeGraphClosed' }); }
+  setStatus(message: string) { this.store.dispatch({ type: 'statusChanged', message }); }
+
+  async analyzeFolder(folder = '') {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) throw new Error('Open a workspace folder first.');
+    const report = expect(await this.rpc({ kind: 'analyze_folder', folder }, workspaceId), 'folder_analysis').report;
+    this.store.dispatch({ type: 'codeGraphLoaded', workspaceId, report });
+    return report;
+  }
+
+  async close(id: string, discard = false) {
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+    this.clearAutoSaveTimer(id);
+    if (discard) await this.inFlight.get(id)?.catch(() => {});
+    else await this.flush(id);
+    await this.rpc({ kind: 'close_document', document_id: id, discard });
+    this.store.dispatch({ type: 'documentClosed', id });
+  }
+
+  async recovery(id: string, restore: boolean) {
+    await this.flush(id);
+    const revision = this.current.documents.byId[id]?.revision;
+    if (revision === undefined) return;
+    const snapshot = expect(await this.rpc({ kind: 'recovery', document_id: id, restore }), 'document').document;
+    this.store.dispatch({ type: 'documentRecovered', document: snapshot, revision });
+  }
+
+  async trust() {
+    const value = await this.rpc({ kind: 'trust' });
+    if (value.kind === 'workspace') this.store.dispatch({ type: 'workspaceTrusted', workspace: value.workspace });
+  }
+
+  async restrict() {
+    const value = expect(await this.rpc({ kind: 'restrict' }), 'workspace');
+    this.store.dispatch({ type: 'workspaceTrusted', workspace: value.workspace });
+    this.store.dispatch({ type: 'languageStopped' });
+    for (const id of [...this.current.terminals.order]) this.store.dispatch({ type: 'terminalClosed', id });
+  }
+
+  async connectAls() {
+    if (this.current.language.phase === 'connecting') throw new Error('ALS is already connecting.');
+    await this.flushAll();
+    this.earlyDiagnostics.clear(); this.earlyStops.clear();
+    this.store.dispatch({ type: 'languageRequested' });
+    const generation = this.current.language.generation;
+    try {
+      const info = expect(await this.rpc({ kind: 'connect_als' }), 'language').info;
+      this.store.dispatch({ type: 'languageConnected', generation, info });
+      for (const event of this.earlyDiagnostics.values()) this.store.dispatch({ type: 'diagnosticsReceived', event });
+      if (this.earlyStops.has(info.session_id)) this.store.dispatch({ type: 'languageExited', sessionId: info.session_id, message: 'ALS stopped while connecting. Restart it to reconnect.' });
+    } catch (error) {
+      this.store.dispatch({ type: 'languageFailed', generation });
+      throw error;
+    } finally { this.earlyDiagnostics.clear(); this.earlyStops.clear(); }
+  }
+
+  async stopAls() {
+    await this.rpc({ kind: 'stop_als' });
+    this.store.dispatch({ type: 'languageStopped' });
+  }
+
+  async languageResult(kind: 'hover' | 'complete', id: string, line: number, character: number, text: string) {
+    const language = this.current.language;
+    if (language.phase !== 'connected') return null;
+    await this.flush(id);
+    const doc = this.current.documents.byId[id];
+    if (!doc || doc.text !== text || doc.server.text !== text) return null;
+    const revision = doc.revision;
+    const value = await this.rpc({ kind, document_id: id, version: doc.server.version, line, character });
+    const latest = this.current.documents.byId[id], latestLanguage = this.current.language;
+    if (!latest || latest.revision !== revision || latestLanguage.phase !== 'connected' || latestLanguage.info.session_id !== language.info.session_id) return null;
+    return expect(value, 'language_result').data;
+  }
+
+  setRunMode(mode: RunMode) {
+    this.store.dispatch({ type: 'runModeChanged', mode });
+  }
+
+  async run(mode: RunMode = this.current.runMode, args: string[] = []) {
+    const id = this.current.documents.activeId;
+    if (!id) return;
+    if (this.current.jobs.starting || (this.current.jobs.activeId && this.current.jobs.byId[this.current.jobs.activeId]?.phase === 'running')) {
+      throw new Error('Stop the current run before starting another.');
+    }
+    await this.flush(id);
+    const document = this.current.documents.byId[id];
+    if (!document || document.server.version !== document.server.saved_version) throw new Error('Save the current document before running.');
+    this.store.dispatch({ type: 'jobRequested' });
+    try {
+      const value = mode === 'interpreter' && args.length === 0
+        ? expect(await this.rpc({ kind: 'run', document_id: id, version: document.server.version }), 'job')
+        : expect(await this.rpc({ kind: 'run_task', document_id: id, version: document.server.version, mode, args }), 'job');
+      this.store.dispatch({ type: 'jobStarted', id: value.job_id, mode });
+    } catch (error) { this.store.dispatch({ type: 'jobFailed' }); throw error; }
+  }
+
+  async format(id = this.current.documents.activeId) {
+    if (!id) return;
+    if (!this.current.workspace?.trusted) throw new Error('Trust this workspace before formatting with adesh.');
+    await this.flush(id);
+    const document = this.current.documents.byId[id];
+    if (!document) return;
+    if (!document.server.relative_path.endsWith('.adesh')) throw new Error('Format is available for .adesh source files only.');
+    const revision = document.revision;
+    const formatted = expect(await this.rpc({ kind: 'format', document_id: id, version: document.server.version }), 'formatted').text;
+    const latest = this.current.documents.byId[id];
+    if (!latest || latest.revision !== revision) {
+      this.store.dispatch({ type: 'statusChanged', message: 'Format skipped because the document changed.' });
+      return;
+    }
+    if (latest.text === formatted) {
+      this.store.dispatch({ type: 'statusChanged', message: 'Already formatted' });
+      return;
+    }
+    this.edit(id, formatted);
+    this.store.dispatch({ type: 'statusChanged', message: 'Formatted with adesh format' });
+  }
+
+  async gitStatus() {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId || !this.current.workspace?.trusted) return;
+    const status = expect(await this.rpc({ kind: 'git_status' }, workspaceId), 'git_state').status;
+    this.store.dispatch({ type: 'gitLoaded', workspaceId, status });
+  }
+
+  async gitLog(limit = 30) {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId || !this.current.workspace?.trusted) return;
+    const commits = expect(await this.rpc({ kind: 'git_log', limit }, workspaceId), 'git_history').commits;
+    this.store.dispatch({ type: 'gitLogLoaded', workspaceId, commits });
+  }
+
+  async gitDiff(path: string, staged: boolean) {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId || !this.current.workspace?.trusted) return;
+    const value = expect(await this.rpc({ kind: 'git_diff', path, staged }, workspaceId), 'git_diff');
+    this.store.dispatch({ type: 'gitDiffOpened', workspaceId, diff: { path: value.path, staged: value.staged, patch: value.patch } });
+  }
+
+  closeDiff() {
+    this.store.dispatch({ type: 'gitDiffClosed' });
+  }
+
+  private async gitMutate(action: Action, refreshLog = false) {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) throw new Error('Open a workspace folder first.');
+    if (!this.current.workspace?.trusted) throw new Error('Trust this workspace before running Git actions.');
+    const value = expect(await this.rpc(action, workspaceId), 'git_output');
+    this.store.dispatch({ type: 'statusChanged', message: value.summary });
+    await this.gitStatus();
+    if (refreshLog) await this.gitLog();
+    return value;
+  }
+
+  async gitInit() { await this.gitMutate({ kind: 'git_init' }, true); }
+  async gitStage(paths: string[]) { await this.gitMutate({ kind: 'git_stage', paths }); }
+  async gitStageAll() { await this.gitMutate({ kind: 'git_stage_all' }); }
+  async gitUnstage(paths: string[]) { await this.gitMutate({ kind: 'git_unstage', paths }); }
+  async gitDiscard(path: string) {
+    await this.gitMutate({ kind: 'git_discard', path });
+    if (this.current.gitDiff?.path === path) this.store.dispatch({ type: 'gitDiffClosed' });
+  }
+  async gitCommit(message: string) { await this.gitMutate({ kind: 'git_commit', message }, true); }
+  async gitCheckout(branch: string) {
+    this.store.dispatch({ type: 'gitDiffClosed' });
+    await this.gitMutate({ kind: 'git_checkout', branch }, true);
+  }
+  async gitCreateBranch(name: string) { await this.gitMutate({ kind: 'git_create_branch', name }, true); }
+  async gitPull() { await this.gitMutate({ kind: 'git_pull' }, true); }
+  async gitPush() { await this.gitMutate({ kind: 'git_push' }, true); }
+
+  async githubInfo() {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId || !this.current.workspace?.trusted) return;
+    const info = expect(await this.rpc({ kind: 'git_hub_info' }, workspaceId), 'git_hub_state').info;
+    this.store.dispatch({ type: 'githubLoaded', workspaceId, info });
+  }
+
+  async githubCreatePr(title: string, body: string, base: string | null, draft: boolean) {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) throw new Error('Open a workspace folder first.');
+    if (!this.current.workspace?.trusted) throw new Error('Trust this workspace before creating a pull request.');
+    const value = expect(await this.rpc({ kind: 'git_hub_create_pr', title, body, base, draft }, workspaceId), 'git_output');
+    this.store.dispatch({ type: 'statusChanged', message: value.output || value.summary });
+    await this.githubInfo();
+    return value.output;
+  }
+
+  async adlStatus() {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId || !this.current.workspace?.trusted) return;
+    const status = expect(await this.rpc({ kind: 'adl_status' }, workspaceId), 'adl_state').status;
+    this.store.dispatch({ type: 'adlLoaded', workspaceId, status });
+  }
+
+  async adlAction(command: AdlCommand, pkg: string | null = null, version: string | null = null) {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) throw new Error('Open a workspace folder first.');
+    if (!this.current.workspace?.trusted) throw new Error('Trust this workspace before running adl commands.');
+    const value = expect(await this.rpc({ kind: 'adl_action', command, package: pkg, version }, workspaceId), 'adl_output');
+    this.store.dispatch({ type: 'adlOutputChanged', output: value.output || value.summary });
+    this.store.dispatch({ type: 'statusChanged', message: value.summary });
+    if (command !== 'why') await this.adlStatus();
+    return value;
+  }
+
+  async saveAll() {
+    for (const id of [...this.current.documents.order]) {
+      const doc = this.current.documents.byId[id];
+      if (doc && (doc.revision !== doc.acknowledgedRevision || doc.server.version !== doc.server.saved_version)) await this.save(id);
+    }
+  }
+
+  async cancelRun() { await this.rpc({ kind: 'cancel_run' }); }
+
+  async findFiles(query: string) {
+    if (!this.current.workspace) return [];
+    return expect(await this.rpc({ kind: 'find_files', query }), 'files').entries;
+  }
+
+  async searchText(query: string, caseSensitive: boolean) {
+    if (!this.current.workspace) return { matches: [], truncated: false };
+    const value = expect(await this.rpc({ kind: 'search_text', query, case_sensitive: caseSensitive }), 'search_results');
+    return { matches: value.matches, truncated: value.truncated };
+  }
+
+  async openEntry(entryId: string) { await this.open(entryId); }
+
+  async startTerminal(cols = 100, rows = 24) {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) throw new Error('Open a workspace folder first.');
+    if (!this.current.workspace?.trusted) throw new Error('Trust this workspace before opening a terminal.');
+    const value = expect(await this.rpc({ kind: 'terminal_start', cols, rows }, workspaceId), 'terminal');
+    this.store.dispatch({ type: 'terminalOpened', id: value.terminal_id, shell: value.shell, workspaceId });
+    return value.terminal_id;
+  }
+  selectTerminal(id: string) { this.store.dispatch({ type: 'terminalSelected', id }); }
+  async terminalWrite(id: string, data: string) { await this.rpc({ kind: 'terminal_write', terminal_id: id, data }); }
+  async terminalResize(id: string, cols: number, rows: number) { await this.rpc({ kind: 'terminal_resize', terminal_id: id, cols, rows }); }
+  async terminalRead(id: string) {
+    const value = expect(await this.rpc({ kind: 'terminal_read', terminal_id: id }), 'terminal_output');
+    if (value.exited) this.store.dispatch({ type: 'terminalExited', id });
+    return value;
+  }
+  async closeTerminal(id: string) {
+    try { await this.rpc({ kind: 'terminal_close', terminal_id: id }); }
+    finally { this.store.dispatch({ type: 'terminalClosed', id }); }
+  }
+  clearOutput() { this.store.dispatch({ type: 'outputCleared' }); }
+  async settings(settings: Settings) {
+    await this.rpc({ kind: 'settings', settings });
+    this.store.dispatch({ type: 'settingsSaved', settings });
+    if (settings.auto_save === 'after_delay') {
+      for (const id of this.current.documents.order) {
+        if (this.canAutoSave(id)) this.scheduleAutoSave(id);
+      }
+    } else {
+      this.clearAutoSaveTimers();
+    }
+  }
+
+  private async prepareClose(closeId: string) {
+    this.store.dispatch({ type: 'closeStarted' });
+    let canClose = false;
+    try { await this.flushAll(); canClose = true; }
+    catch (error) { this.report(error); }
+    try { await this.rpc({ kind: 'confirm_close', close_id: closeId, can_close: canClose }); }
+    catch (error) { this.report(error); }
+    finally { this.store.dispatch({ type: 'closeFinished' }); }
+  }
+
+  event(event: StudioEvent) {
+    if (this.disposed) return;
+    switch (event.kind) {
+      case 'close_requested': void this.prepareClose(event.close_id); break;
+      case 'output': case 'job_finished': this.store.dispatch({ type: 'jobEvent', event }); break;
+      case 'language_stopped':
+        if (this.current.language.phase === 'connecting' && this.earlyStops.size < 16) this.earlyStops.add(event.session_id);
+        this.store.dispatch({ type: 'languageExited', sessionId: event.session_id, message: event.message });
+        break;
+      case 'diagnostics':
+        if (this.current.language.phase === 'connecting' && this.earlyDiagnostics.size < 16 && JSON.stringify(event).length <= 65536) this.earlyDiagnostics.set(event.uri, event);
+        this.store.dispatch({ type: 'diagnosticsReceived', event });
+    }
+  }
+}
