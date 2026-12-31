@@ -169,7 +169,10 @@ information (`linker/src/icf.rs`), and `IncrementalState` keys a cache of linked
 output for `adeshlink --incremental`. Independent output sections copy data and rebase relocation offsets in parallel for large links. Large batches validate original relocation fields in parallel before assembly. Independent output sections place their inputs in parallel. Large static x86-64 ELF
 sections containing sorted disjoint PC32 fields can also patch them in parallel.
 Mixed, overlapping, dynamic and relaxation-sensitive streams stay ordered.
-B7. Release builds on Windows and macOS were never tested. Someone has to run them
+B7. Verify compact output on Windows and measure Mach-O on both Mac architectures.
+Keep signing, page alignment and dynamic linking intact. Measure runtime archive
+contributions for programs beyond literal output before further pruning.
+Release builds on Windows and macOS were never tested. Someone has to run them
 there; exceptions are the risk, see 1.4 of the guide.
 
 Leave SSA form, live-range splitting, unrolling of short loops and a cold section

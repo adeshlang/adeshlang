@@ -1,3 +1,13 @@
+## Native executable sizes
+
+With the debug compiler, `fn main() { println("Hello, World!"); }` produced
+244 bytes on Linux x86-64, 258 on Linux AArch64 and RV64, and 3072 on
+Windows x64. Linux execution matched across default, fast, O0 through O3,
+Os, Oz, release and strip. Foreign Linux runs used QEMU. Windows imports
+and unwind data were inspected on Linux. See `tests/compact_output.rs`.
+This optimization covers constant output. The floating-point fixture still
+uses the full runtime (1,184,176 bytes with Os on Linux x86-64).
+
 ## Mixed weak declarations and WASM host compatibility
 
 On Linux x86-64, `weak w = instance` and an ARC weak declaration can coexist in one function. Reusing local names across functions does not change the tested result. See `weak_declarations_distinguish_instances_from_shared_values`. This covers the interpreter, both JITs and native executables. Strong cycles and user-defined method name conflicts remain open.

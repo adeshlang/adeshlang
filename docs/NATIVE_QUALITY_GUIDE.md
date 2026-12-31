@@ -346,19 +346,23 @@ A change is **done** when its test failed before and passes now, the checks in
 2.3 pass, the gate passes, all engines agree or the difference is documented,
 and the report is written.
 
-## Adjacent array accesses on x86-64
-
 ## Release binary compaction
 
-Optimized O3 links enable dead-section collection, identical-code folding and
-loader-aware symbol stripping by default. `--strip` uses the same policy
-explicitly. Dynamic imports, copy/TLS relocation names and unwind metadata are
-retained, while the ordinary private symbol table is removed. On Linux x86-64,
-the hello-world artifact measured 3,825,168 bytes before this policy and
-663,984 bytes after it, and both artifacts executed successfully. O0 keeps
-symbols for debugging. Treat these measurements as a size gate, not as a
-promise for every target; repeat them for each supported object format and
-runtime profile.
+For native Adesh executables, optimized builds compact ELF and Mach-O
+symbols unless debug information is requested. Shared libraries keep their
+exports. PE images can use loader zero fill for trailing zeros in .data.
+
+After validation, a program consisting solely of one or more single ASCII
+literal print or println calls can use a runtime-free executable on Linux
+x86-64, AArch64 and RV64 and Windows x64. The payload limit is 4000 bytes
+(2047 on RV64). Debug builds requested with `-g`, custom libraries and
+programs with other operations use the ordinary pipeline. The small path
+writes directly to stdout and returns failure on an output error. Windows
+also treats a short write as failure. Linux retries interrupted and partial
+writes. Run `cargo test --test compact_output` to check size and execution.
+The 5000-byte test applies only to the small fixture on these targets.
+
+## Adjacent array accesses on x86-64
 
 After register allocation, an LEA can produce an index that differs from a
 live register by a constant. The encoder can use the original register and

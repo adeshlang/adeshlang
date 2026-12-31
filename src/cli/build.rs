@@ -1225,6 +1225,9 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
 
             let mut backend =
                 create_backend(target.clone()).map_err(|e| format!("Backend error: {}", e))?;
+            if !is_wasm && super::literal_output::emit(config, &linked_ast, &output)? {
+                return Ok(());
+            }
             let opt = match config.opt_level {
                 0 => adesh_codegen::opt::OptLevel::O0,
                 1 => adesh_codegen::opt::OptLevel::O1,
@@ -1407,6 +1410,12 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                     link_config.lto = adesh_linker::config::LtoMode::Thin;
                 }
                 link_config.strip_debug = !config.debug_info;
+                if config.debug_info {
+                    link_config.strip = false;
+                    link_config.strip_symbols = false;
+                } else if config.opt_level > 0 && !link_config.shared {
+                    link_config.strip = true;
+                }
                 // `--strip` is parsed as a linker argument so it also works
                 // with the external linker bridge.  Apply it explicitly to
                 // the built-in linker too; otherwise the accepted flag would

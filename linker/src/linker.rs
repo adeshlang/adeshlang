@@ -1357,7 +1357,13 @@ impl Linker {
         // default (see `LinkConfig::strip_symbols`): they are not needed at run
         // time and dominate the table size. `-s/--strip-all` implies the same,
         // `--no-strip` keeps every symbol.
-        let emit_symbols: Vec<crate::symbol::Symbol> = if ctx.config.strip {
+        let compact = ctx.config.strip
+            && !ctx.config.shared
+            && matches!(
+                ctx.config.target.format,
+                ObjectFormat::Elf | ObjectFormat::MachO
+            );
+        let emit_symbols: Vec<crate::symbol::Symbol> = if compact {
             // Keep only names that the dynamic loader must resolve. The ELF
             // writer uses this resolved-symbol view when constructing
             // `.dynsym`; dropping imports here would leave a relocation with
