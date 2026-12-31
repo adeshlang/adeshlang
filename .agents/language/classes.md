@@ -1,5 +1,21 @@
-# Classes
+# AdeshLang Classes & OOP
 
-Classes are implemented in `src/parsing/parser/classes.rs`.
+Authoritative sources: `docs/oop-guide.md`, `examples/oop/`.
 
-Constructors are methods named after the class. Inheritance uses `extends`. Field initialization and destructor order are part of the Phase 29 ownership work; consult `docs/phase-29/PHASE29_ARCHITECTURE.md` and the compiler rather than assuming Rust drop semantics.
+- Constructors use either `ClassName(...)` or `fn init(...)`; subclass constructors call `super(...)`.
+- Instance field access uses `this` (almost all examples; `self` is also a reserved keyword).
+- Single inheritance via `extends`, interface conformance via `implements`.
+- Modifiers: `abstract`, `sealed`, `static`, `readonly`, `get`, `set`, `operator`.
+- Visibility: `public` / `pub` (default), `protected`, `private`.
+- Method/constructor overloading by arity is supported inside classes.
+
+```adesh
+class Animal {
+    fn Animal(name: string) { this.name = name; }
+    fn speak(): string { return "..."; }
+}
+class Dog extends Animal {
+    fn Dog(name: string) { super(name); }
+    fn speak(): string { return `${this.name}: woof`; }
+}
+```

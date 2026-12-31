@@ -160,6 +160,16 @@ else
     exit 1
 fi
 
+# skills/ — official Agent Skills tree (including SKILLS.md).
+if [[ -d "$DIST_DIR/skills" ]]; then
+    /usr/bin/ditto "$DIST_DIR/skills" "$STAGE/skills"
+elif [[ -f "$ROOT/skills/SKILLS.md" ]]; then
+    /usr/bin/ditto "$ROOT/skills" "$STAGE/skills"
+else
+    echo "error: skills/ is missing; the dmg cannot bundle Agent Skills." >&2
+    exit 1
+fi
+
 # The Finder-double-clickable installer (offline install from this DMG).
 cp "$ROOT/installer/macos/Install-AdeshLang.command" "$STAGE/Install-AdeshLang.command"
 chmod +x "$STAGE/Install-AdeshLang.command"

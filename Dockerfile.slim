@@ -26,14 +26,18 @@ COPY mobile/ ./mobile/
 COPY benches/ ./benches/
 COPY lib/ ./lib/
 COPY installer/ ./installer/
+COPY .agents/ ./.agents/
+COPY skills/ ./skills/
 COPY LICENSE ./
 
 RUN cargo build --release --bin adesh --bin adl
 
-RUN mkdir -p /opt/adeshlang/bin /opt/adeshlang/std /opt/adeshlang/licenses && \
+RUN mkdir -p /opt/adeshlang/bin /opt/adeshlang/std /opt/adeshlang/licenses /opt/adeshlang/.agents /opt/adeshlang/skills && \
     cp target/release/adesh /opt/adeshlang/bin/ && \
     cp target/release/adl /opt/adeshlang/bin/ && \
     cp -r src/stdlib/* /opt/adeshlang/std/ && \
+    cp -r .agents/. /opt/adeshlang/.agents/ && \
+    cp -r skills/. /opt/adeshlang/skills/ && \
     cp LICENSE /opt/adeshlang/licenses/
 
 # ------------------------------------------------------------------------------

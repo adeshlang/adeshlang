@@ -57,9 +57,33 @@
 {:else if !github}
   <p class="sidebar-hint">Loading GitHub status…</p>
   <div class="panel-pad"><button class="subtle-button" disabled={busy} onclick={onrefresh}>Load GitHub</button></div>
-{:else if !github.available || !github.authenticated || !github.repo_name}
-  <p class="sidebar-hint">{github.message ?? 'GitHub integration unavailable.'}</p>
-  <div class="panel-pad"><button class="subtle-button" disabled={busy} onclick={onrefresh}>Retry</button></div>
+{:else if !github.available}
+  <div class="trust-card">
+    <div class="trust-label"><span class="status-dot"></span>GitHub CLI (<code>gh</code>) not installed</div>
+    <p>{github.message ?? 'Install the GitHub CLI to view Pull Requests, Issues, and Actions runs directly in Adesh Studio.'}</p>
+    <p><strong>Fallback:</strong> You can still use full Git staging, diffs, branches, pull/push, and the commit graph in the <strong>Git</strong> tab, or manage PRs on <code>github.com</code>.</p>
+    <div class="panel-pad" style="padding: 4px 0 6px; display: flex; flex-direction: column; gap: 5px; font-size: 11px;">
+      <span><strong>Windows:</strong> <code>winget install --id GitHub.cli</code></span>
+      <span><strong>macOS:</strong> <code>brew install gh</code></span>
+      <span><strong>Linux:</strong> <code>sudo apt install gh</code></span>
+    </div>
+    <p>After installing, run <code>gh auth login</code> in your terminal, then click Retry.</p>
+    <button class="subtle-button" disabled={busy} onclick={onrefresh}>Retry</button>
+  </div>
+{:else if !github.authenticated}
+  <div class="trust-card">
+    <div class="trust-label"><span class="status-dot"></span>Not signed in to GitHub</div>
+    <p>{github.message ?? 'GitHub CLI is installed, but not authenticated yet.'}</p>
+    <p>Run <code>gh auth login</code> in the Terminal (<code>Ctrl+`</code>) to connect your account, then retry. Standard Git pull/push continues to work in the <strong>Git</strong> tab.</p>
+    <button class="subtle-button" disabled={busy} onclick={onrefresh}>Retry</button>
+  </div>
+{:else if !github.repo_name}
+  <div class="trust-card">
+    <div class="trust-label"><span class="status-dot"></span>No GitHub remote detected</div>
+    <p>{github.message ?? 'This workspace is not linked to a GitHub repository remote.'}</p>
+    <p>Add a GitHub remote (<code>git remote add origin &lt;url&gt;</code>) or use local Source Control in the <strong>Git</strong> tab.</p>
+    <button class="subtle-button" disabled={busy} onclick={onrefresh}>Retry</button>
+  </div>
 {:else}
   <div class="gh-repo-card">
     <strong title={github.repo_url ?? ''}>{github.repo_name}</strong>

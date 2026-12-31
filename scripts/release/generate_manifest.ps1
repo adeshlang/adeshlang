@@ -135,7 +135,42 @@ $Components["runtime"] = @{
 }
 Write-Host "  ✓ Packaged runtime:  $([math]::Round($rtSize / 1MB, 2)) MB (SHA256: $rtHash)" -ForegroundColor Green
 
-# 4. Generate stable.json Release Manifest
+# 4. Package ADI Knowledge (.agents/) and Agent Skills (skills/)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+$AgentsSrc = Join-Path $WorkspaceRoot ".agents"
+if (Test-Path -LiteralPath (Join-Path $AgentsSrc "AGENTS.md")) {
+    $AgentsZip = Join-Path $VersionDir "agents.zip"
+    if (Test-Path $AgentsZip) { Remove-Item -Force $AgentsZip }
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($AgentsSrc, $AgentsZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+    $agentsSize = (Get-Item $AgentsZip).Length
+    $agentsHash = Get-Sha256 $AgentsZip
+    $Components["agents"] = @{
+        version = $Version
+        size    = $agentsSize
+        sha256  = $agentsHash
+        url     = "https://downloads.adeshlang.org/releases/stable/$Version/agents.zip"
+    }
+    Write-Host "  ✓ Packaged agents:   $([math]::Round($agentsSize / 1KB, 2)) KB (SHA256: $agentsHash)" -ForegroundColor Green
+}
+
+$SkillsSrc = Join-Path $WorkspaceRoot "skills"
+if (Test-Path -LiteralPath (Join-Path $SkillsSrc "SKILLS.md")) {
+    $SkillsZip = Join-Path $VersionDir "skills.zip"
+    if (Test-Path $SkillsZip) { Remove-Item -Force $SkillsZip }
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($SkillsSrc, $SkillsZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+    $skillsSize = (Get-Item $SkillsZip).Length
+    $skillsHash = Get-Sha256 $SkillsZip
+    $Components["skills"] = @{
+        version = $Version
+        size    = $skillsSize
+        sha256  = $skillsHash
+        url     = "https://downloads.adeshlang.org/releases/stable/$Version/skills.zip"
+    }
+    Write-Host "  ✓ Packaged skills:   $([math]::Round($skillsSize / 1KB, 2)) KB (SHA256: $skillsHash)" -ForegroundColor Green
+}
+
+# 5. Generate stable.json Release Manifest
 $Manifest = @{
     version             = $Version
     channel             = "stable"

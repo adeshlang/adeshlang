@@ -2,6 +2,7 @@ import type { StudioState, DocumentState, JobState, DiffState, AdobState, Doctor
 import type { DocumentSnapshot } from '../ipc/generated/DocumentSnapshot';
 import type { WorkspaceInfo } from '../ipc/generated/WorkspaceInfo';
 import type { Settings } from '../ipc/generated/Settings';
+import { DEFAULT_SETTINGS } from '../appearance';
 import type { EntryPage } from '../ipc/generated/EntryPage';
 import type { RecentWorkspace } from '../ipc/generated/RecentWorkspace';
 import type { ToolInfo } from '../ipc/generated/ToolInfo';
@@ -83,7 +84,7 @@ export function initialState(): StudioState {
     jobs: { byId: {}, activeId: null, starting: false },
     runMode: 'interpreter', buildHistory: [], boards: [], testReport: null, git: null, gitLog: [], gitDiff: null, github: null,
     adl: null, adlOutput: '', adlGraphOpen: false, codeGraph: null, adob: null, doctor: null,
-    recents: [], tools: [], settings: { theme: 'dark', font_size: 14, font_family: 'cascadia', font_ligatures: true, word_wrap: false, tab_size: 4, format_on_save: false, auto_save: 'off', auto_save_delay_ms: 1000 },
+    recents: [], tools: [], settings: { ...DEFAULT_SETTINGS },
     operations: {}, error: null, status: 'Ready', readyMs: null, closing: false,
     terminals: { byId: {}, order: [], activeId: null, created: 0 },
   };

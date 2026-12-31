@@ -53,6 +53,9 @@ if [ "$1" -ge 1 ]; then
     else
         echo "Warning: ADI knowledge tree (.agents) is missing from this package."
     fi
+    if [ -f "/usr/lib/adeshlang/skills/SKILLS.md" ]; then
+        echo "Agent Skills bundled at /usr/lib/adeshlang/skills"
+    fi
     # Self-verify the bundled native toolchain (fast; no downloads).
     if [ -x /usr/lib/adeshlang/bin/adesh ]; then
         ADESH_HOME="/usr/lib/adeshlang" /usr/lib/adeshlang/bin/adesh toolchain check || true

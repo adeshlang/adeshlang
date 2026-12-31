@@ -1,12 +1,12 @@
-# AdeshLang overview
+# AdeshLang Overview
 
-AdeshLang is a statically typed, multi-backend language with compile-time memory safety and no tracing garbage collector.
+AdeshLang (`v0.3.0`) is a statically-typed, zero-GC, multi-backend programming language with compile-time memory safety, deterministic ownership, and a self-contained native toolchain (`adesh-codegen`, ADOB object format, and `adeshlink`).
 
 Verified entry points:
-
-- Compiler CLI: `adesh`
-- Package/project CLI: `adl`
+- Compiler CLI: `adesh` (`src/main.rs`)
+- Package/project CLI: `adl` (`src/bin/adl.rs`)
 - Library crate: `src/lib.rs`
-- Version: `0.3.0` (`Cargo.toml`)
+- Agent skills index: `skills/SKILLS.md` (`adesh skills` / `adesh help skills`)
+- Bundled knowledge tree: `.agents/AGENTS.md`
 
-Ordinary compilation does not require AI. ADI is reached only through `adesh ai`.
+Ordinary compilation never requires AI. ADI is reached only through `adesh ai`.

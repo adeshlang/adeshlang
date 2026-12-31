@@ -210,6 +210,16 @@ Copy-Item `
     -Recurse `
     -Force
 
+$SkillsDir = Join-Path $DistDir "skills"
+if (-not (Test-Path -LiteralPath (Join-Path $SkillsDir "SKILLS.md"))) {
+    throw "Distribution staging is missing skills\SKILLS.md. Run scripts\release\build_windows_dist.ps1 first."
+}
+Copy-Item `
+    -LiteralPath $SkillsDir `
+    -Destination $SourceDir `
+    -Recurse `
+    -Force
+
 # ==============================================================================
 # LOCATE WIX
 # ==============================================================================

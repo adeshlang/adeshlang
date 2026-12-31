@@ -35,3 +35,7 @@ export function joinLines(text: string): string {
     .filter(line => line.length > 0)
     .join(' ');
 }
+
+export function toTitleCase(text: string): string {
+  return text.replace(/\b([a-zA-Z])([a-zA-Z]*)\b/g, (_m, first: string, rest: string) => first.toUpperCase() + rest.toLowerCase());
+}

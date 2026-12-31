@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
   import logo from '../../../assets/logo/Logo.svg?url';
   import Editor, { type EditorCommandName } from './editor/Editor.svelte';
+  import PreviewPane, { type PreviewMode } from './editor/PreviewPane.svelte';
   import DiffView from './editor/DiffView.svelte';
   import DepGraphView from './editor/DepGraphView.svelte';
   import CodeGraphView from './editor/CodeGraphView.svelte';
@@ -13,6 +15,8 @@
   import BoardsPanel from './panels/BoardsPanel.svelte';
   import TestExplorerPanel from './panels/TestExplorerPanel.svelte';
   import RenamePreviewPanel from './panels/RenamePreviewPanel.svelte';
+  import EmbeddedWorkbench from './panels/EmbeddedWorkbench.svelte';
+  import AdiChatPanel from './panels/AdiChatPanel.svelte';
   import { summarizeWorkspaceEdit, type WorkspaceEditPreview } from './editor/workspaceEditPreview';
   import TerminalView from './terminal/TerminalView.svelte';
   import AnsiOutput from './terminal/AnsiOutput.svelte';
@@ -20,7 +24,7 @@
   import { desktopAvailable, nativeTransport } from './ipc/client';
   import { languageId, languageLabel } from './editor/languages';
   import { displayPath, fileBadge, outline, parseProgramArgs } from './workbench';
-  import { THEMES, FONTS, fontStack, nextTheme, themeLabel } from './appearance';
+  import { DEFAULT_SETTINGS, THEMES, FONTS, fontStack, nextTheme, themeLabel } from './appearance';
   import type { Entry } from './ipc/generated/Entry';
   import type { Settings } from './ipc/generated/Settings';
   import type { SearchMatch } from './ipc/generated/SearchMatch';
@@ -39,19 +43,108 @@
   let view = $state<View>('files');
   let renamePreview = $state<WorkspaceEditPreview | null>(null);
   let renamePreviewSymbol = $state('');
+  let gitStatusByPath = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const c of $model.git?.changes ?? []) {
+      const norm = c.path.replaceAll('\\', '/');
+      const letter = c.conflicted ? '!' : c.untracked ? 'U' : (c.staged ? c.index_status : c.worktree_status);
+      map.set(norm, letter);
+    }
+    return map;
+  });
+  let diagByPath = $derived.by(() => {
+    const map = new Map<string, { errors: number; warnings: number }>();
+    for (const d of $model.documents) {
+      const items = $model.diagnostics[d.document_id] ?? [];
+      if (!items.length) continue;
+      let errors = 0, warnings = 0;
+      for (const item of items) {
+        if (item.severity === 1) errors += 1;
+        else if (item.severity === 2) warnings += 1;
+      }
+      if (errors || warnings) map.set(d.relative_path.replaceAll('\\', '/'), { errors, warnings });
+    }
+    return map;
+  });
+  function rowGitLetter(path: string): string { return gitStatusByPath.get(path.replaceAll('\\', '/')) ?? ''; }
+  function rowDiag(path: string) { return diagByPath.get(path.replaceAll('\\', '/')); }
+  function rowClass(path: string): string {
+    const d = rowDiag(path);
+    if (d?.errors) return 'diag-err';
+    if (d?.warnings) return 'diag-warn';
+    const g = rowGitLetter(path);
+    if (g === 'A' || g === 'U') return 'git-add';
+    if (g === 'D') return 'git-del';
+    if (g === 'M' || g === '!') return 'git-mod';
+    return '';
+  }
+
   let sidebarVisible = $state(true);
+  let showMinimap = $state(true);
+  let splitMode = $state<'none' | 'code' | 'preview'>('none');
+  let splitDocId = $state<string | null>(null);
+  let previewMode = $state<PreviewMode>('markdown');
+  let splitDoc = $derived($model.documents.find(d => d.document_id === splitDocId) ?? $model.documents.find(d => d.document_id === $model.activeId) ?? null);
+  function openPreview(forced?: PreviewMode) {
+    if (forced) {
+      previewMode = forced;
+    } else if (active) {
+      const lower = active.relative_path.toLowerCase();
+      previewMode = lower.endsWith('.md') || lower.endsWith('.markdown') ? 'markdown'
+        : lower.endsWith('.html') || lower.endsWith('.htm') ? 'html'
+        : lower.endsWith('.svg') ? 'svg'
+        : 'localhost';
+    } else {
+      previewMode = 'localhost';
+    }
+    splitMode = splitMode === 'preview' && !forced ? 'none' : 'preview';
+  }
+  function toggleSplitCode() {
+    if (splitMode === 'code') { splitMode = 'none'; return; }
+    splitDocId = active?.document_id ?? $model.documents[0]?.document_id ?? null;
+    splitMode = 'code';
+  }
   let sidebarWidth = $state(268);
-  let panelVisible = $state(true);
+  let panelVisible = $state(false);
   let panelHeight = $state(230);
   let panelTab = $state<PanelTab>('output');
   let openMenu = $state<string | null>(null);
-  let cursor = $state({ line: 1, column: 1 });
+  let cursor = $state({ line: 1, column: 1, count: 1 });
+  let embeddedMode = $state(false);
+  let adiVisible = $state(false);
+  let adiWidth = $state(360);
+  let adiFocusToken = $state(0);
+  let adiQuickRequest = $state<{ kind: string; token: number } | null>(null);
+  function triggerAdi(kind: string) {
+    adiVisible = true;
+    adiQuickRequest = { kind, token: Date.now() + Math.random() };
+  }
+  function insertAdiCode(code: string) {
+    if (!active) return;
+    const sep = active.text.length === 0 || active.text.endsWith('\n') ? '\n' : '\n\n';
+    controller.edit(active.document_id, `${active.text}${sep}${code}\n`);
+  }
   let target = $state<{ documentId: string; line: number; character: number; token: number } | null>(null);
   let editorCommand = $state<{ name: EditorCommand; token: number } | null>(null);
   let chord = $state(false);
 
+  type SettingsTab = 'appearance' | 'editor' | 'files' | 'terminal' | 'ai';
   let settingsDialog = $state<HTMLDialogElement>(null!);
-  let draft = $state<Settings>({ theme: 'dark', font_size: 14, font_family: 'cascadia', font_ligatures: true, word_wrap: false, tab_size: 4, format_on_save: false, auto_save: 'off', auto_save_delay_ms: 1000 });
+  let settingsTab = $state<SettingsTab>('appearance');
+  let draft = $state<Settings>({ ...DEFAULT_SETTINGS });
+  let isMaximized = $state(false);
+  let splashVisible = $state(true);
+  let splashFading = $state(false);
+  let splashStartedAt = Date.now();
+  function dismissSplash() {
+    if (!splashVisible || splashFading) return;
+    splashFading = true;
+    setTimeout(() => { splashVisible = false; }, 280);
+  }
+  const appWindow = desktopAvailable ? getCurrentWindow() : null;
+  function winMinimize() { void appWindow?.minimize(); }
+  function winToggleMaximize() { void appWindow?.toggleMaximize(); }
+  function winClose() { void appWindow?.close(); }
   let quickSymbols = $state<WorkspaceSymbolItem[]>([]);
   let closeTarget = $state<LocalDocument | null>(null);
   let closeDialog = $state<HTMLDialogElement>(null!);
@@ -300,11 +393,12 @@
       if (doc) goTo(doc.document_id, match.line, match.character);
     });
   }
-  function drag(kind: 'sidebar' | 'panel', event: PointerEvent) {
+  function drag(kind: 'sidebar' | 'panel' | 'adi', event: PointerEvent) {
     event.preventDefault();
-    const start = { x: event.clientX, y: event.clientY, width: sidebarWidth, height: panelHeight };
+    const start = { x: event.clientX, y: event.clientY, width: sidebarWidth, height: panelHeight, adiWidth };
     const move = (e: PointerEvent) => {
       if (kind === 'sidebar') sidebarWidth = Math.min(560, Math.max(180, start.width + e.clientX - start.x));
+      else if (kind === 'adi') adiWidth = Math.min(640, Math.max(280, start.adiWidth - (e.clientX - start.x)));
       else panelHeight = Math.min(window.innerHeight - 220, Math.max(110, start.height - (e.clientY - start.y)));
     };
     const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
@@ -316,6 +410,7 @@
     return [
       { id: 'file.new', group: 'File', label: 'New File…', key: 'Ctrl+N', enabled: ws && !busy, run: () => editEntry('file') },
       { id: 'file.newFolder', group: 'File', label: 'New Folder…', key: 'Ctrl+Shift+N', enabled: ws && !busy, run: () => editEntry('folder') },
+      { id: 'file.newWindow', group: 'File', label: 'New Window', key: 'Ctrl+Alt+N', enabled: desktopAvailable, run: () => work(() => controller.newWindow()) },
       { id: 'file.newProject', group: 'File', label: 'New Project…', enabled: desktopAvailable && !busy, run: newProject },
       { id: 'file.open', group: 'File', label: 'Open Project / Folder…', key: 'Ctrl+O', enabled: desktopAvailable && !busy, run: () => changeProject(() => controller.chooseWorkspace()) },
       { id: 'file.closeFolder', group: 'File', label: 'Close Folder', enabled: ws && !busy, run: () => changeProject(() => controller.closeWorkspace()) },
@@ -338,12 +433,31 @@
       { id: 'edit.comment', group: 'Edit', label: 'Toggle Line Comment', key: 'Ctrl+/', enabled: doc, run: () => editorDo('comment') },
       { id: 'edit.format', group: 'Edit', label: 'Format Document (adesh format)', key: 'Shift+Alt+F', enabled: doc && trusted && !!active?.relative_path.endsWith('.adesh'), run: formatDoc },
       { id: 'sel.all', group: 'Selection', label: 'Select All', key: 'Ctrl+A', enabled: doc, run: () => editorDo('selectAll') },
+      { id: 'sel.line', group: 'Selection', label: 'Select Current Line', key: 'Ctrl+L', enabled: doc, run: () => editorDo('selectLine') },
       { id: 'sel.next', group: 'Selection', label: 'Add Next Occurrence', key: 'Ctrl+D', enabled: doc, run: () => editorDo('selectNext') },
+      { id: 'sel.allOcc', group: 'Selection', label: 'Select All Occurrences', key: 'Ctrl+Shift+L', enabled: doc, run: () => editorDo('selectAllOccurrences') },
+      { id: 'sel.cursorUp', group: 'Selection', label: 'Add Cursor Above', key: 'Ctrl+Alt+↑', enabled: doc, run: () => editorDo('addCursorAbove') },
+      { id: 'sel.cursorDown', group: 'Selection', label: 'Add Cursor Below', key: 'Ctrl+Alt+↓', enabled: doc, run: () => editorDo('addCursorBelow') },
+      { id: 'sel.lineEnds', group: 'Selection', label: 'Add Cursors to Line Ends', key: 'Shift+Alt+I', enabled: doc, run: () => editorDo('cursorsAtLineEnds') },
+      { id: 'sel.deleteLine', group: 'Selection', label: 'Delete Line', key: 'Ctrl+Shift+K', enabled: doc, run: () => editorDo('deleteLine') },
       { id: 'sel.moveUp', group: 'Selection', label: 'Move Line Up', key: 'Alt+↑', enabled: doc, run: () => editorDo('moveLineUp') },
       { id: 'sel.moveDown', group: 'Selection', label: 'Move Line Down', key: 'Alt+↓', enabled: doc, run: () => editorDo('moveLineDown') },
       { id: 'sel.copyDown', group: 'Selection', label: 'Copy Line Down', key: 'Shift+Alt+↓', enabled: doc, run: () => editorDo('copyLineDown') },
       { id: 'sel.copyUp', group: 'Selection', label: 'Copy Line Up', key: 'Shift+Alt+↑', enabled: doc, run: () => editorDo('copyLineUp') },
+      { id: 'sel.bracket', group: 'Selection', label: 'Jump to Matching Bracket', key: 'Ctrl+Shift+\\', enabled: doc, run: () => editorDo('jumpToBracket') },
+      { id: 'sel.upper', group: 'Selection', label: 'Transform Selection to Uppercase', enabled: doc, run: () => editorDo('uppercase') },
+      { id: 'sel.lower', group: 'Selection', label: 'Transform Selection to Lowercase', enabled: doc, run: () => editorDo('lowercase') },
+      { id: 'sel.title', group: 'Selection', label: 'Transform Selection to Title Case', enabled: doc, run: () => editorDo('titleCase') },
       { id: 'sel.cursor', group: 'Selection', label: 'Add Cursor (Alt+Click in Editor)', key: 'Alt+Click', enabled: doc, run: () => {} },
+      { id: 'view.embedded', group: 'View', label: embeddedMode ? 'Switch to Code Editor' : 'Open Embedded IDE (Boards & Flash)', run: () => { embeddedMode = !embeddedMode; if (embeddedMode && !$model.boards.length) void controller.loadBoards().catch(() => {}); } },
+      { id: 'view.adi', group: 'View', label: adiVisible ? 'Hide ADI Assistant Panel' : 'Show ADI Assistant Panel', key: 'Ctrl+Shift+A', run: () => { adiVisible = !adiVisible; } },
+      { id: 'view.adiFocus', group: 'View', label: 'Ask ADI Inline Chat', key: 'Ctrl+I', run: () => { adiVisible = true; adiFocusToken += 1; } },
+      { id: 'adi.explain', group: 'Run', label: 'ADI: Explain Active File', enabled: doc && trusted, run: () => triggerAdi('explain') },
+      { id: 'adi.fix', group: 'Run', label: 'ADI: Fix Active File', enabled: doc && trusted, run: () => triggerAdi('fix') },
+      { id: 'adi.review', group: 'Run', label: 'ADI: Review Active File', enabled: doc && trusted, run: () => triggerAdi('review') },
+      { id: 'adi.optimize', group: 'Run', label: 'ADI: Optimize Active File', enabled: doc && trusted, run: () => triggerAdi('optimize') },
+      { id: 'adi.security', group: 'Run', label: 'ADI: Security Scan', enabled: trusted, run: () => triggerAdi('security_scan') },
+      { id: 'view.adiSettings', group: 'View', label: 'AI & ADI Settings…', enabled: desktopAvailable, run: () => { settingsTab = 'ai'; openSettings(); } },
       { id: 'view.palette', group: 'View', label: 'Command Palette…', key: 'Ctrl+Shift+P', run: () => openQuick('>') },
       { id: 'view.files', group: 'View', label: 'Files', key: 'Ctrl+Shift+E', run: () => showView('files') },
       { id: 'view.search', group: 'View', label: 'Search', key: 'Ctrl+Shift+F', enabled: ws, run: () => showView('search') },
@@ -354,6 +468,10 @@
       { id: 'view.outline', group: 'View', label: 'Outline', key: 'Ctrl+Shift+O', run: () => showView('outline') },
       { id: 'view.tools', group: 'View', label: 'Toolchain', run: () => showView('tools') },
       { id: 'view.sidebar', group: 'View', label: sidebarVisible ? 'Hide Side Panel' : 'Show Side Panel', key: 'Ctrl+B', run: () => { sidebarVisible = !sidebarVisible; } },
+      { id: 'view.minimap', group: 'View', label: showMinimap ? 'Hide Code Minimap' : 'Show Code Minimap', run: () => { showMinimap = !showMinimap; } },
+      { id: 'view.splitCode', group: 'View', label: splitMode === 'code' ? 'Close Split Editor' : 'Split Editor Right', key: 'Ctrl+\\', enabled: doc, run: toggleSplitCode },
+      { id: 'view.preview', group: 'View', label: 'Open Live Preview (MD / HTML / SVG)', enabled: doc, run: () => openPreview() },
+      { id: 'view.previewLocal', group: 'View', label: 'Open Localhost Preview', run: () => openPreview('localhost') },
       { id: 'view.panel', group: 'View', label: panelVisible ? 'Hide Bottom Panel' : 'Show Bottom Panel', key: 'Ctrl+J', run: () => { panelVisible = !panelVisible; } },
       { id: 'view.zoomIn', group: 'View', label: 'Larger Editor Text', key: 'Ctrl+=', enabled: desktopAvailable, run: () => zoom(1) },
       { id: 'view.zoomOut', group: 'View', label: 'Smaller Editor Text', key: 'Ctrl+-', enabled: desktopAvailable, run: () => zoom(-1) },
@@ -420,7 +538,16 @@
   let byId = $derived(new Map(allCommands.map(c => [c.id, c])));
   const exec = (id: string) => { const c = byId.get(id); if (c && c.enabled !== false) c.run(); };
 
-  onMount(() => { void controller.initialize(); return () => controller.dispose(); });
+  onMount(() => {
+    void controller.initialize();
+    let unlisten: (() => void) | undefined;
+    if (appWindow) {
+      const sync = () => { void appWindow.isMaximized().then(v => { isMaximized = v; }).catch(() => {}); };
+      sync();
+      void appWindow.onResized(sync).then(fn => { unlisten = fn; }).catch(() => {});
+    }
+    return () => { unlisten?.(); controller.dispose(); };
+  });
   $effect(() => {
     document.documentElement.dataset.theme = $model.settings.theme;
     document.documentElement.style.setProperty('--editor-font', fontStack($model.settings.font_family));
@@ -428,6 +555,14 @@
   });
   $effect(() => { void workspaceId; selectedEntry = null; entryEdit = null; contextMenu = null; searchResults = null; });
   $effect(() => { void quickQuery; if (quickOpen) { const t = setTimeout(() => void refreshQuick(), 90); return () => clearTimeout(t); } });
+  $effect(() => {
+    if ($model.readyMs !== null && splashVisible && !splashFading) {
+      const elapsed = Date.now() - splashStartedAt;
+      const wait = Math.max(0, 650 - elapsed);
+      const t = setTimeout(dismissSplash, wait);
+      return () => clearTimeout(t);
+    }
+  });
 
   function keydown(event: KeyboardEvent) {
     if ($model.closing) { event.preventDefault(); return; }
@@ -449,11 +584,12 @@
     else if (ctrl && !alt) {
       if (key === 'k' && !shift) { event.preventDefault(); chord = true; setTimeout(() => { chord = false; }, 1500); return; }
       const table: Record<string, string> = shift
-        ? { n: 'file.newFolder', p: 'view.palette', f: 'view.search', e: 'view.files', g: 'view.git', o: 'view.outline', m: 'go.problems', b: 'run.check', t: 'run.test', ' ': 'go.sig', '`': 'term.new', '~': 'term.new', tab: 'go.prev' }
-        : { n: 'file.new', o: 'file.open', p: 'file.quick', s: 'file.save', w: 'file.close', t: 'go.wsSym', ',': 'file.prefs', h: 'edit.replace', b: 'view.sidebar', j: 'view.panel',
+        ? { n: 'file.newFolder', p: 'view.palette', f: 'view.search', e: 'view.files', g: 'view.git', o: 'view.outline', m: 'go.problems', b: 'run.check', t: 'run.test', a: 'view.adi', ' ': 'go.sig', '`': 'term.new', '~': 'term.new', tab: 'go.prev' }
+        : { n: 'file.new', o: 'file.open', p: 'file.quick', s: 'file.save', w: 'file.close', t: 'go.wsSym', i: 'view.adiFocus', '\\': 'view.splitCode', ',': 'file.prefs', h: 'edit.replace', b: 'view.sidebar', j: 'view.panel',
             '=': 'view.zoomIn', '+': 'view.zoomIn', '-': 'view.zoomOut', '0': 'view.zoomReset', g: 'go.line', tab: 'go.next', '`': 'term.toggle', enter: 'run.run' };
       id = table[key] ?? null;
     } else if (ctrl && alt && key === 's') id = 'file.saveAll';
+    else if (ctrl && alt && key === 'n') id = 'file.newWindow';
     if (id) { event.preventDefault(); openMenu = null; exec(id); }
     else if (key === 'escape' && openMenu) openMenu = null;
     else if (key === 'escape') { contextMenu = null; entryEdit = null; }
@@ -469,7 +605,7 @@
     {#if name === 'files'}<path d="M5 4h7l4 4v12H5z"/><path d="M12 4v4h4"/><path d="M16 8h3v12h-3"/>
     {:else if name === 'search'}<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>
     {:else if name === 'outline'}<path d="M5 6h3M5 12h3M5 18h3M11 6h8M11 12h8M11 18h8"/>
-    {:else if name === 'tools'}<path d="M14.5 5.5a4 4 0 0 0 4.9 4.9l-8.9 8.9a2 2 0 1 1-2.8-2.8l8.9-8.9a4 4 0 0 0-2.1-2.1z"/>
+    {:else if name === 'tools'}<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
     {:else if name === 'settings'}<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>
     {:else if name === 'terminal'}<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="m7.5 10 3 2.5-3 2.5M12.5 15.5h4"/>
     {:else if name === 'play'}<path d="M8 5.5v13l10-6.5z"/>
@@ -478,6 +614,7 @@
     {:else if name === 'trash'}<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>
     {:else if name === 'panel'}<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 14.5h17"/>
     {:else if name === 'sidebar'}<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15"/>
+    {:else if name === 'chip'}<rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/>
     {:else if name === 'git'}<circle cx="6.5" cy="6.5" r="2.2"/><circle cx="17.5" cy="8.5" r="2.2"/><circle cx="6.5" cy="17.5" r="2.2"/><path d="M6.5 8.7v6.6M8.7 17.5h4.3a4.5 4.5 0 0 0 4.5-4.5v-2.3"/>
     {:else if name === 'github'}<circle cx="12" cy="12" r="8.5"/><path d="M9 17.5v-2c0-1 .4-1.7 1-2-2.2-.3-3.5-1.2-3.5-3.4 0-.8.3-1.5.8-2-.2-.6-.1-1.3.1-1.8.8 0 1.6.4 2.1.8.8-.2 1.7-.3 2.5-.3s1.7.1 2.5.3c.5-.4 1.3-.8 2.1-.8.2.5.3 1.2.1 1.8.5.5.8 1.2.8 2 0 2.2-1.3 3.1-3.5 3.4.6.3 1 1 1 2v2"/>
     {:else if name === 'packages'}<path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/>
@@ -488,9 +625,30 @@
 
 <svelte:window onkeydown={keydown} onpointerdown={closeMenus} onblur={() => controller.onWindowBlur()} />
 
-<div class={["studio", { closing: $model.closing }]} style:--sidebar-width="{sidebarVisible ? sidebarWidth : 0}px">
-  <header class="forge-bar">
-    <div class="brand"><img src={logo} alt="" width="24" height="24" /><span class="brand-name">Adesh<strong>Studio</strong></span></div>
+{#if splashVisible}
+  <div class={["studio-splash", { fading: splashFading }]} role="status" aria-live="polite" aria-label="Loading Adesh Studio">
+    <div class="splash-card">
+      <div class="splash-logo-wrap">
+        <div class="splash-glow"></div>
+        <img src={logo} alt="Adesh Studio" width="76" height="76" />
+      </div>
+      <div class="splash-title">Adesh<strong>Studio</strong></div>
+      <div class="splash-subtitle">Systems IDE &amp; Compiler Workbench · v0.1.0</div>
+      <div class="splash-track" aria-hidden="true"><div class="splash-bar"></div></div>
+      <div class="splash-status">
+        {#if $model.readyMs !== null}
+          {$model.workspace ? `Opened ${$model.workspace.name}` : 'Ready'}
+        {:else}
+          Initializing workspace &amp; toolchain…
+        {/if}
+      </div>
+    </div>
+  </div>
+{/if}
+
+<div class={["studio", { closing: $model.closing, 'no-status-bar': embeddedMode || !($model.settings.show_status_bar ?? true) }]} style:--sidebar-width="{sidebarVisible ? sidebarWidth : 0}px">
+  <header class="forge-bar" data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region><img src={logo} alt="" width="24" height="24" data-tauri-drag-region /><span class="brand-name" data-tauri-drag-region>Adesh<strong data-tauri-drag-region>Studio</strong></span></div>
     <nav class="menubar" aria-label="Application menu">
       {#each menus as menu}
         <div class="menu-root">
@@ -518,6 +676,7 @@
       {:else}
         <button class="chip" disabled={!trusted || $model.busy} onclick={() => work(() => controller.connectAls())} title={trusted ? 'Start language server' : 'Trust the workspace first'}><span class="status-dot"></span>ALS off</button>
       {/if}
+      <button type="button" class={["adi-toggle-chip", { active: adiVisible }]} title="Toggle ADI Assistant Panel (Ctrl+Shift+A)" onclick={() => { adiVisible = !adiVisible; }}>✦ ADI</button>
       <select class="mode-select" aria-label="Run mode" value={$model.runMode}
         onchange={event => controller.setRunMode((event.currentTarget as HTMLSelectElement).value as RunMode)}>
         <option value="interpreter">Interpreter</option>
@@ -533,9 +692,42 @@
         <button class="run-pill" disabled={byId.get('run.run')?.enabled === false} onclick={() => run($model.runMode)} title="Run saved file (F5)">{@render icon('play')}{$model.runMode === 'check' ? 'Check' : $model.runMode === 'test' ? 'Test' : $model.runMode === 'build_dev' ? 'Build' : 'Run'}</button>
       {/if}
     </div>
+    <div class="window-controls" aria-label="Window controls">
+      <button type="button" class="win-btn" title="Minimize" aria-label="Minimize window" disabled={!desktopAvailable} onclick={winMinimize}>
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" /></svg>
+      </button>
+      <button type="button" class="win-btn" title={isMaximized ? 'Restore Down' : 'Maximize'} aria-label={isMaximized ? 'Restore window' : 'Maximize window'} disabled={!desktopAvailable} onclick={winToggleMaximize}>
+        {#if isMaximized}
+          <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="4" width="6" height="6" rx="0.6" /><path d="M4 4V2.5a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 .5.5v5a.5.5 0 0 1-.5.5H8" /></svg>
+        {:else}
+          <svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="0.8" /></svg>
+        {/if}
+      </button>
+      <button type="button" class="win-btn close" title="Close" aria-label="Close window" disabled={!desktopAvailable} onclick={winClose}>
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
+      </button>
+    </div>
   </header>
 
-  <div class="body">
+  {#if embeddedMode}
+    <EmbeddedWorkbench
+      {controller}
+      settings={$model.settings}
+      language={$model.language}
+      boards={$model.boards}
+      {trusted}
+      activeDocument={active ?? null}
+      diagnostics={active && !active.pending ? $model.diagnostics[active.document_id] ?? [] : []}
+      busy={$model.busy}
+      onclose={() => { embeddedMode = false; }}
+      onverify={() => { embeddedMode = false; panelVisible = true; panelTab = 'output'; run('check'); }}
+      onbuild={() => { embeddedMode = false; panelVisible = true; panelTab = 'output'; run('build_dev'); }}
+      onformat={formatDoc}
+      onsave={save}
+      ontoggleAls={() => work(() => $model.language ? controller.stopAls() : controller.connectAls())}
+    />
+  {:else}
+  <div class={["body", { 'with-adi': adiVisible }]} style:--adi-width="{adiWidth}px">
     <nav class="dock" aria-label="Views">
       {#each [['files', 'Files'], ['search', 'Search'], ['git', 'Git'], ['github', 'GitHub'], ['packages', 'ADL'], ['outline', 'Outline'], ['tools', 'Tools']] as [id, label]}
         <button class={["dock-item", { active: sidebarVisible && view === id }]} title={label} aria-pressed={sidebarVisible && view === id} onclick={() => showView(id as View)}>
@@ -544,7 +736,7 @@
         </button>
       {/each}
       <button class={["dock-item", { active: !!$model.codeGraph }]} title="Dependency Graph 2D/3D & Static Analysis" disabled={!$model.workspace || $model.busy} onclick={() => work(async () => { await controller.analyzeFolder(selectedEntry?.is_directory ? selectedEntry.relative_path : (selectedEntry?.relative_path.split('/').slice(0, -1).join('/') ?? '')); })}>{@render icon('graph')}<span>Graph</span></button>
-      <button class={["dock-item", { active: panelVisible && panelTab === 'terminal' }]} title="Terminal (Ctrl+`)" onclick={toggleTerminal}>{@render icon('terminal')}<span>Shell</span></button>
+      <button class={["dock-item", { active: embeddedMode }]} title="Embedded IDE — Boards, Ports & Flashing" onclick={() => { embeddedMode = !embeddedMode; if (embeddedMode && !$model.boards.length) void controller.loadBoards().catch(() => {}); }}>{@render icon('chip')}<span>Embed</span></button>
       <div class="dock-spacer"></div>
       <button class="dock-item" title="Preferences (Ctrl+,)" disabled={!desktopAvailable} onclick={openSettings}>{@render icon('settings')}<span>Prefs</span></button>
     </nav>
@@ -573,7 +765,7 @@
               {#each flat as row (row.entry?.entry_id ?? `${row.path}-more`)}
                 {#if row.entry}
                   <div class={["tree-entry", { selected: selectedEntry?.entry_id === row.entry.entry_id }]}>
-                  <button class={["tree-row", { "tree-active": active?.relative_path === row.entry!.relative_path }]} style:padding-left="{10 + row.depth * 14}px" disabled={$model.busy}
+                  <button class={["tree-row", rowClass(row.entry!.relative_path), { "tree-active": active?.relative_path === row.entry!.relative_path }]} style:padding-left="{10 + row.depth * 14}px" disabled={$model.busy}
                     aria-expanded={row.entry!.is_directory ? $model.expanded.includes(row.entry!.relative_path) : undefined} title={row.entry!.relative_path}
                     onfocus={() => { selectedEntry = row.entry; }}
                     onkeydown={explorerKey}
@@ -582,6 +774,14 @@
                     <span class="tree-chevron">{row.entry!.is_directory ? ($model.expanded.includes(row.entry!.relative_path) ? '▾' : '▸') : ''}</span>
                     {#if row.entry!.is_directory}<span class="folder-glyph"></span>{:else}<span class="file-badge" style:--badge={fileBadge(row.entry!.name).color}>{fileBadge(row.entry!.name).text}</span>{/if}
                     <span class="file-name">{row.entry!.name}</span>
+                    {#if !row.entry!.is_directory && rowDiag(row.entry!.relative_path)?.errors}
+                      <span class="tree-diag err" title="Errors">{rowDiag(row.entry!.relative_path)!.errors}</span>
+                    {:else if !row.entry!.is_directory && rowDiag(row.entry!.relative_path)?.warnings}
+                      <span class="tree-diag warn" title="Warnings">{rowDiag(row.entry!.relative_path)!.warnings}</span>
+                    {/if}
+                    {#if !row.entry!.is_directory && rowGitLetter(row.entry!.relative_path)}
+                      <span class={["tree-git", rowClass(row.entry!.relative_path)]} title="Git status">{rowGitLetter(row.entry!.relative_path)}</span>
+                    {/if}
                   </button>
                   <button class="entry-more" aria-label="Actions for {row.entry.name}" disabled={$model.busy} onclick={event => { selectedEntry = row.entry; const rect = event.currentTarget.getBoundingClientRect(); contextMenu = { entry: row.entry!, x: rect.right, y: rect.bottom }; }}>⋯</button>
                   </div>
@@ -751,25 +951,60 @@
       {:else if active}
         <div class="tabstrip" role="tablist" aria-label="Open files">
           {#each $model.documents as document (document.document_id)}
-            <div class={["tab", { active: document.document_id === active.document_id, dirty: isDirty(document) }]} role="presentation"
+            <div class={["tab", rowClass(document.relative_path), { active: document.document_id === active.document_id, dirty: isDirty(document) }]} role="presentation"
               onauxclick={event => { if (event.button === 1) closeDocument(document); }}>
               <button role="tab" aria-selected={document.document_id === active.document_id} class="tab-select" onclick={() => controller.select(document.document_id)} title={document.relative_path}>
                 <span class="file-badge" style:--badge={fileBadge(document.relative_path).color}>{fileBadge(document.relative_path).text}</span>{document.relative_path.split('/').at(-1)}
+                {#if rowDiag(document.relative_path)?.errors}<span class="tab-diag err">{rowDiag(document.relative_path)!.errors}</span>
+                {:else if rowDiag(document.relative_path)?.warnings}<span class="tab-diag warn">{rowDiag(document.relative_path)!.warnings}</span>{/if}
               </button>
               <button class="tab-close" aria-label="Close {document.relative_path}" onclick={() => closeDocument(document)}><span class="dirty-dot"></span><span class="x">×</span></button>
             </div>
           {/each}
+          <div class="tabstrip-actions">
+            <button type="button" class={["tab-action-btn", { active: splitMode === 'preview' }]} title="Open Live Preview (Markdown + Mermaid, HTML, SVG, Localhost)" onclick={() => openPreview()}>◉ Preview</button>
+            <button type="button" class={["tab-action-btn", { active: splitMode === 'code' }]} title="Split Editor Right (Ctrl+\)" onclick={toggleSplitCode}>⊞ Split</button>
+          </div>
         </div>
         <div class="crumbs"><span>{$model.workspace?.name}</span>{#each active.relative_path.split('/') as part}<span class="crumb-sep">›</span><span>{part}</span>{/each}</div>
         {#if active.recovery_text !== null}
           <div class="recovery-banner" role="status"><span>Unsaved recovery is available for this file. The file on disk has not changed.</span><button onclick={() => work(() => controller.recovery(active!.document_id, true))}>Restore edits</button><button onclick={() => work(() => controller.recovery(active!.document_id, false))}>Discard recovery</button></div>
         {/if}
-        <div class="editor-area">
-          <Editor document={active} openIds={$model.documents.map(d => d.document_id)} settings={$model.settings} readOnly={$model.closing || $model.busy}
-            diagnostics={active.pending ? [] : $model.diagnostics[active.document_id] ?? []} {target} command={editorCommand}
-            onchange={(id, text) => controller.edit(id, text)} onsave={save} onrun={() => run($model.runMode)}
-            oncursor={(line, column) => { cursor = { line, column }; }}
-            language={(...args) => controller.languageResult(...args)} />
+        <div class={["editor-area", { 'is-split': splitMode !== 'none' }]}>
+          <div class="editor-pane-primary">
+            <Editor document={active} openIds={$model.documents.map(d => d.document_id)} settings={$model.settings} readOnly={$model.closing || $model.busy} {showMinimap}
+              diagnostics={active.pending ? [] : $model.diagnostics[active.document_id] ?? []} {target} command={editorCommand}
+              onchange={(id, text) => controller.edit(id, text)} onsave={save} onrun={() => run($model.runMode)}
+              oncursor={(line, column, count) => { cursor = { line, column, count }; }}
+              language={(...args) => controller.languageResult(...args)} />
+          </div>
+          {#if splitMode === 'preview'}
+            <PreviewPane
+              mode={previewMode}
+              fileName={active.relative_path.split('/').at(-1) ?? active.relative_path}
+              content={active.text}
+              onmode={m => { previewMode = m; }}
+              onclose={() => { splitMode = 'none'; }}
+            />
+          {:else if splitMode === 'code' && splitDoc}
+            <div class="editor-pane-split">
+              <div class="split-pane-head">
+                <select aria-label="Split pane file" value={splitDoc.document_id} onchange={e => { splitDocId = (e.currentTarget as HTMLSelectElement).value; }}>
+                  {#each $model.documents as d (d.document_id)}
+                    <option value={d.document_id}>{d.relative_path}</option>
+                  {/each}
+                </select>
+                <button type="button" class="icon-button" title="Close split editor (Ctrl+\)" aria-label="Close split editor" onclick={() => { splitMode = 'none'; }}>×</button>
+              </div>
+              <div class="split-pane-body">
+                <Editor document={splitDoc} openIds={$model.documents.map(d => d.document_id)} settings={$model.settings} readOnly={$model.closing || $model.busy} showMinimap={false}
+                  diagnostics={splitDoc.pending ? [] : $model.diagnostics[splitDoc.document_id] ?? []} target={null}
+                  onchange={(id, text) => controller.edit(id, text)} onsave={() => work(() => controller.save(splitDoc!.document_id))} onrun={() => run($model.runMode)}
+                  oncursor={() => {}}
+                  language={(...args) => controller.languageResult(...args)} />
+              </div>
+            </div>
+          {/if}
         </div>
       {:else}
         <div class="welcome">
@@ -838,7 +1073,7 @@
           <div class="panel-body">
             <div class={["terminal-stack", { hidden: panelTab !== 'terminal' }]}>
               {#each $model.terminals as session (session.id)}
-                <TerminalView {controller} id={session.id} visible={panelTab === 'terminal' && session.id === $model.activeTerminalId} fontSize={Math.max(11, $model.settings.font_size - 1)} theme={$model.settings.theme} fontFamily={$model.settings.font_family} fontLigatures={$model.settings.font_ligatures} />
+                <TerminalView {controller} id={session.id} visible={panelTab === 'terminal' && session.id === $model.activeTerminalId} fontSize={$model.settings.terminal_font_size ?? 13} theme={$model.settings.theme} fontFamily={$model.settings.font_family} fontLigatures={$model.settings.font_ligatures} cursorBlink={$model.settings.terminal_cursor_blink ?? true} />
               {/each}
               {#if !$model.terminals.length}
                 <div class="output-empty"><span class="output-prompt">›_</span><div><strong>{trusted ? 'No terminal yet.' : 'Terminals need a trusted workspace.'}</strong>
@@ -893,8 +1128,25 @@
         </section>
       {/if}
     </main>
+    {#if adiVisible}
+      <div class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Resize ADI panel" onpointerdown={event => drag('adi', event)}></div>
+      <AdiChatPanel
+        {controller}
+        settings={$model.settings}
+        {trusted}
+        activePath={active?.relative_path ?? null}
+        diagnosticCount={active && !active.pending ? ($model.diagnostics[active.document_id]?.length ?? 0) : 0}
+        focusToken={adiFocusToken}
+        quickRequest={adiQuickRequest}
+        onclose={() => { adiVisible = false; }}
+        onopenSettings={() => { settingsTab = 'ai'; openSettings(); }}
+        oninsertCode={insertAdiCode}
+      />
+    {/if}
   </div>
+  {/if}
 
+  {#if !embeddedMode && ($model.settings.show_status_bar ?? true)}
   <footer class="statusbar">
     <div>
       <span class={["status-seg brand-seg", { trusted }]}>{$model.workspace ? (trusted ? 'Trusted' : 'Restricted') : 'No folder'}</span>
@@ -907,7 +1159,7 @@
     </div>
     <div>
       {#if active}
-        <button class="status-seg" onclick={() => openQuick(':')} title="Go to line (Ctrl+G)">Ln {cursor.line}, Col {cursor.column}</button>
+        <button class="status-seg" onclick={() => openQuick(':')} title="Go to line (Ctrl+G)">Ln {cursor.line}, Col {cursor.column}{cursor.count > 1 ? ` (${cursor.count} cursors)` : ''}</button>
         <span class="status-seg">{active.has_bom ? 'UTF-8 BOM' : 'UTF-8'}</span>
         <span class="status-seg">{active.newline.toUpperCase()}</span>
         <span class="status-seg">{languageLabel(active.relative_path)}{languageId(active.relative_path) === 'adesh' && $model.language ? ' · ALS' : ''}</span>
@@ -917,6 +1169,7 @@
       {#if chord}<span class="status-seg">Ctrl+K pressed…</span>{/if}
     </div>
   </footer>
+  {/if}
 </div>
 
 {#if contextMenu}
@@ -971,37 +1224,298 @@
 </dialog>
 
 <dialog class="studio-dialog settings-dialog" bind:this={settingsDialog}>
-  <div class="dialog-heading"><h2>Preferences</h2><button class="icon-button" aria-label="Close preferences" onclick={() => settingsDialog.close()}>×</button></div>
-  <p>Stored locally. No account or network connection required.</p>
-  <form onsubmit={async event => { event.preventDefault(); await controller.perform(async () => { await controller.settings({ ...draft, font_size: Number(draft.font_size), tab_size: Number(draft.tab_size), auto_save_delay_ms: Number(draft.auto_save_delay_ms) }); settingsDialog.close(); }); }}>
-    <label>Color theme
-      <div class="theme-swatches" role="radiogroup" aria-label="Color theme">
-        {#each THEMES as t}
-          <button type="button" role="radio" aria-checked={draft.theme === t.id} class={["theme-swatch", { active: draft.theme === t.id }]} onclick={() => { draft.theme = t.id; }}>
-            <span class="theme-dot" style:background={t.swatch} style:box-shadow="inset 0 0 0 2px {t.bg}"></span>
-            <span>{t.label}</span>
+  <div class="settings-header">
+    <div>
+      <h2>Preferences</h2>
+      <p>Stored locally on this machine. No account or network connection required.</p>
+    </div>
+    <button type="button" class="icon-button" aria-label="Close preferences" onclick={() => settingsDialog.close()}>×</button>
+  </div>
+  <form class="settings-form" onsubmit={async event => {
+    event.preventDefault();
+    await controller.perform(async () => {
+      await controller.settings({
+        ...draft,
+        font_size: Number(draft.font_size),
+        line_height: Number(draft.line_height),
+        tab_size: Number(draft.tab_size),
+        auto_save_delay_ms: Number(draft.auto_save_delay_ms),
+        terminal_font_size: Number(draft.terminal_font_size),
+        ai_temperature: Number(draft.ai_temperature),
+        ai_max_tokens: Number(draft.ai_max_tokens),
+        ai_panel_width: Number(draft.ai_panel_width),
+      });
+      adiWidth = Number(draft.ai_panel_width) || 360;
+      settingsDialog.close();
+    });
+  }}>
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="Settings categories">
+        {#each [
+          ['appearance', 'Appearance', 'Theme, fonts & layout'],
+          ['editor', 'Editor', 'Indentation, guides & cursor'],
+          ['files', 'Files & Saving', 'Auto save & hygiene'],
+          ['terminal', 'Terminal', 'Font size & cursor'],
+          ['ai', 'AI & ADI', 'Provider, agents & context'],
+        ] as [id, title, sub]}
+          <button type="button" class={["settings-tab", { active: settingsTab === id }]} onclick={() => { settingsTab = id as SettingsTab; }}>
+            <strong>{title}</strong>
+            <small>{sub}</small>
           </button>
         {/each}
+      </nav>
+      <div class="settings-content">
+        {#if settingsTab === 'appearance'}
+          <section class="settings-group">
+            <h3>Color Theme</h3>
+            <div class="theme-swatches" role="radiogroup" aria-label="Color theme">
+              {#each THEMES as t}
+                <button type="button" role="radio" aria-checked={draft.theme === t.id} class={["theme-swatch", { active: draft.theme === t.id }]} onclick={() => { draft.theme = t.id; }}>
+                  <span class="theme-dot" style:background={t.swatch} style:box-shadow="inset 0 0 0 2px {t.bg}"></span>
+                  <span>{t.label}</span>
+                </button>
+              {/each}
+            </div>
+          </section>
+          <section class="settings-group">
+            <h3>Typography</h3>
+            <div class="settings-grid">
+              <label>Font family
+                <select bind:value={draft.font_family}>
+                  {#each FONTS as f}
+                    <option value={f.id} style:font-family={f.css}>{f.label}</option>
+                  {/each}
+                </select>
+                <span class="field-help">Used in Editor, Terminal, Output & Hover docs.</span>
+              </label>
+              <label>Font size (px)
+                <input type="number" min="10" max="28" required bind:value={draft.font_size} />
+                <span class="field-help">10–28 px. Ctrl+= / Ctrl+- also adjust.</span>
+              </label>
+              <label>Line height
+                <input type="number" min="1.2" max="2.2" step="0.05" required bind:value={draft.line_height} />
+                <span class="field-help">Vertical breathing room (1.2–2.2).</span>
+              </label>
+            </div>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.font_ligatures} />
+              <span><strong>Enable font ligatures</strong><small>Combine operators like <code>-&gt;</code>, <code>=&gt;</code>, <code>!=</code>, and <code>&lt;=</code> when supported by the font.</small></span>
+            </label>
+            <div class="settings-preview" style:font-family={fontStack(draft.font_family)} style:font-size="{Math.min(20, Math.max(11, Number(draft.font_size) || 14))}px" style:line-height={draft.line_height} style:font-variant-ligatures={draft.font_ligatures ? 'normal' : 'none'}>
+              <span class="pv-kw">fn</span> <span class="pv-fn">greet</span>(name: <span class="pv-ty">String</span>): <span class="pv-ty">Bool</span> {'{'}<br />
+              &nbsp;&nbsp;<span class="pv-kw">return</span> name != <span class="pv-str">""</span> =&gt; <span class="pv-str">`"Hello, ${'{name}'}"`</span>;<br />
+              {'}'}
+            </div>
+          </section>
+          <section class="settings-group">
+            <h3>Workbench Layout</h3>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.show_status_bar} />
+              <span><strong>Show status bar</strong><small>Display branch, diagnostics, cursor position, encoding, and theme controls at the bottom.</small></span>
+            </label>
+          </section>
+        {:else if settingsTab === 'editor'}
+          <section class="settings-group">
+            <h3>Indentation & Wrapping</h3>
+            <div class="settings-grid">
+              <label>Tab size
+                <input type="number" min="2" max="8" required bind:value={draft.tab_size} />
+                <span class="field-help">2–8 columns per indent level.</span>
+              </label>
+            </div>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.insert_spaces} />
+              <span><strong>Insert spaces when pressing Tab</strong><small>Uncheck to indent with literal tab characters.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.word_wrap} />
+              <span><strong>Wrap long lines</strong><small>Soft-wrap lines that exceed the editor viewport width (Alt+Z).</small></span>
+            </label>
+          </section>
+          <section class="settings-group">
+            <h3>Gutter & Visual Aids</h3>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.line_numbers} />
+              <span><strong>Show line numbers</strong><small>Display line numbers in the left editor gutter.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.fold_gutter} />
+              <span><strong>Show code folding controls</strong><small>Allow collapsing blocks and functions from the gutter.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.highlight_active_line} />
+              <span><strong>Highlight active line</strong><small>Subtly accent the line and gutter number holding the cursor.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.bracket_matching} />
+              <span><strong>Bracket pair matching</strong><small>Highlight matching parentheses, braces, and brackets around the cursor.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.auto_close_brackets} />
+              <span><strong>Auto-close brackets & quotes</strong><small>Automatically insert matching closing delimiters while typing.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.show_whitespace} />
+              <span><strong>Render whitespace characters</strong><small>Show spaces and tabs subtly inside source lines.</small></span>
+            </label>
+          </section>
+        {:else if settingsTab === 'files'}
+          <section class="settings-group">
+            <h3>Auto Save</h3>
+            <div class="settings-grid">
+              <label>Auto Save mode
+                <select bind:value={draft.auto_save}>
+                  <option value="off">Off</option>
+                  <option value="after_delay">After delay</option>
+                  <option value="on_focus_change">On focus change</option>
+                  <option value="on_window_change">On window change</option>
+                </select>
+                <span class="field-help">Skips files with unresolved recovery. Quick toggle: File → Auto Save.</span>
+              </label>
+              {#if draft.auto_save === 'after_delay'}
+                <label>Auto Save delay (ms)
+                  <input type="number" min="300" max="60000" step="100" required bind:value={draft.auto_save_delay_ms} />
+                  <span class="field-help">300–60000 ms after your last edit.</span>
+                </label>
+              {/if}
+            </div>
+          </section>
+          <section class="settings-group">
+            <h3>On Manual Save</h3>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.format_on_save} />
+              <span><strong>Format .adesh files on save</strong><small>Runs the Adesh formatter when saving manually in a trusted workspace.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.trim_trailing_whitespace_on_save} />
+              <span><strong>Trim trailing whitespace on save</strong><small>Removes extra spaces or tabs at the end of lines when saving manually.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.insert_final_newline_on_save} />
+              <span><strong>Insert final newline on save</strong><small>Ensures non-empty files end with a newline matching the file's EOL style.</small></span>
+            </label>
+          </section>
+        {:else if settingsTab === 'terminal'}
+          <section class="settings-group">
+            <h3>Integrated Terminal</h3>
+            <div class="settings-grid">
+              <label>Terminal font size (px)
+                <input type="number" min="10" max="24" required bind:value={draft.terminal_font_size} />
+                <span class="field-help">10–24 px. Independent of the code editor font size.</span>
+              </label>
+            </div>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.terminal_cursor_blink} />
+              <span><strong>Blinking cursor</strong><small>Animate the terminal cursor when the shell pane is focused.</small></span>
+            </label>
+            <p class="settings-note">Open or toggle the integrated shell anytime with <kbd>Ctrl</kbd> + <kbd>`</kbd> or via <strong>Terminal → New Terminal</strong>.</p>
+          </section>
+        {:else if settingsTab === 'ai'}
+          <section class="settings-group">
+            <h3>Provider &amp; Model</h3>
+            <div class="settings-grid">
+              <label>Provider
+                <select bind:value={draft.ai_provider}>
+                  <option value="ollama">Ollama (Local)</option>
+                  <option value="native">Native GGUF (adesh-coder-0.5b)</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="anthropic">Anthropic</option>
+                  <option value="gemini">Google Gemini</option>
+                </select>
+                <span class="field-help">Passed to <code>adesh ai setup --provider</code>.</span>
+              </label>
+              <label>Model
+                <input type="text" bind:value={draft.ai_model} placeholder="adesh-coder-0.5b-q4_0" />
+                <span class="field-help">e.g. <code>adesh-coder-0.5b-q4_0</code>, <code>llama3</code>, <code>gpt-4.1</code>.</span>
+              </label>
+              <label>Base URL
+                <input type="text" bind:value={draft.ai_base_url} placeholder="http://localhost:11434" />
+                <span class="field-help">Used for Ollama or OpenAI-compatible endpoints.</span>
+              </label>
+              <label>API Key Environment Variable
+                <input type="text" bind:value={draft.ai_api_key_env} placeholder="OPENAI_API_KEY" />
+                <span class="field-help">Env var <em>name</em> only — secrets are never saved to disk.</span>
+              </label>
+            </div>
+          </section>
+          <section class="settings-group">
+            <h3>Routing &amp; Default Agent</h3>
+            <div class="settings-grid">
+              <label>ADI Mode
+                <select bind:value={draft.ai_mode}>
+                  <option value="local">Local (no cloud fallback)</option>
+                  <option value="offline">Offline (no network)</option>
+                  <option value="auto">Auto</option>
+                  <option value="fast">Fast</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="reasoning">Reasoning</option>
+                  <option value="coding">Coding</option>
+                </select>
+                <span class="field-help">Local mode never falls back to cloud providers.</span>
+              </label>
+              <label>Default Agent Persona
+                <select bind:value={draft.ai_default_agent}>
+                  <option value="syntax">Syntax</option>
+                  <option value="architect">Architect</option>
+                  <option value="compiler">Compiler</option>
+                  <option value="debugger">Debugger</option>
+                  <option value="memory-safety">Memory Safety</option>
+                  <option value="async">Async</option>
+                </select>
+                <span class="field-help">Initial agent selected in the right-side ADI panel.</span>
+              </label>
+            </div>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.ai_allow_cloud_fallback} />
+              <span><strong>Allow cloud fallback</strong><small>Only applies in Auto/Balanced/Coding modes. Ignored in Local and Offline modes.</small></span>
+            </label>
+          </section>
+          <section class="settings-group">
+            <h3>Generation &amp; Panel</h3>
+            <div class="settings-grid">
+              <label>Temperature
+                <input type="number" min="0" max="2" step="0.05" required bind:value={draft.ai_temperature} />
+                <span class="field-help">0.0 (deterministic) – 2.0 (creative).</span>
+              </label>
+              <label>Max tokens
+                <input type="number" min="128" max="32768" step="128" required bind:value={draft.ai_max_tokens} />
+                <span class="field-help">128 – 32768 tokens per response.</span>
+              </label>
+              <label>Right panel width (px)
+                <input type="number" min="280" max="640" step="10" required bind:value={draft.ai_panel_width} />
+                <span class="field-help">280 – 640 px. Also drag the vertical splitter.</span>
+              </label>
+            </div>
+          </section>
+          <section class="settings-group">
+            <h3>Context &amp; Custom Instructions</h3>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.ai_include_active_file} />
+              <span><strong>Attach active file by default</strong><small>Includes the active file path as context when sending ADI prompts.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.ai_include_diagnostics} />
+              <span><strong>Attach ALS diagnostics by default</strong><small>Mentions current compiler error/warning counts in the prompt context.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.ai_stream_output} />
+              <span><strong>Prefer streaming output</strong><small>Used when the underlying ADI provider supports streaming responses.</small></span>
+            </label>
+            <label>Custom instructions
+              <textarea rows="3" bind:value={draft.ai_custom_instructions} placeholder="Optional preferences for Adesh code style, conventions, or constraints…"></textarea>
+              <span class="field-help">Stored locally in your Studio config.</span>
+            </label>
+          </section>
+        {/if}
       </div>
-    </label>
-    <label>Font style
-      <select bind:value={draft.font_family}>
-        {#each FONTS as f}
-          <option value={f.id} style:font-family={f.css}>{f.label}</option>
-        {/each}
-      </select>
-      <span class="field-help">Applies to Editor, Terminal, Output, and Hover docs.</span>
-    </label>
-    <label>Editor font size<input type="number" min="10" max="28" required bind:value={draft.font_size} /><span class="field-help">10–28 pixels. Ctrl+= and Ctrl+- also change it.</span></label>
-    <label class="checkbox-label"><input type="checkbox" bind:checked={draft.font_ligatures} /> Enable font ligatures (e.g. -&gt;, =&gt;, !=)</label>
-    <label>Tab size<input type="number" min="2" max="8" required bind:value={draft.tab_size} /><span class="field-help">2–8 spaces per indent level.</span></label>
-    <label>Auto Save<select bind:value={draft.auto_save}><option value="off">Off</option><option value="after_delay">After delay</option><option value="on_focus_change">On focus change</option><option value="on_window_change">On window change</option></select><span class="field-help">Skips files with unresolved recovery. Toggle quickly under File → Auto Save.</span></label>
-    {#if draft.auto_save === 'after_delay'}
-      <label>Auto Save delay (ms)<input type="number" min="300" max="60000" step="100" required bind:value={draft.auto_save_delay_ms} /><span class="field-help">300–60000 ms after your last edit.</span></label>
-    {/if}
-    <label class="checkbox-label"><input type="checkbox" bind:checked={draft.word_wrap} /> Wrap long lines</label>
-    <label class="checkbox-label"><input type="checkbox" bind:checked={draft.format_on_save} /> Format .adesh files on manual save</label>
-    <div class="dialog-actions"><button type="button" class="subtle-button" onclick={() => settingsDialog.close()}>Cancel</button><button class="primary-button" type="submit" disabled={$model.busy}>Save preferences</button></div>
+    </div>
+    <div class="settings-footer">
+      <button type="button" class="subtle-button" onclick={() => { draft = { ...DEFAULT_SETTINGS }; }}>Reset defaults</button>
+      <div class="dialog-actions">
+        <button type="button" class="subtle-button" onclick={() => settingsDialog.close()}>Cancel</button>
+        <button class="primary-button" type="submit" disabled={$model.busy}>Save preferences</button>
+      </div>
+    </div>
   </form>
 </dialog>
 

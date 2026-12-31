@@ -38,6 +38,8 @@
         </Directory>
         <!-- Official ADI knowledge notes used by `adesh ai`. -->
         <Directory Id="AGENTSDIR" Name=".agents" />
+        <!-- Official Agent Skills tree (skills\ + SKILLS.md). -->
+        <Directory Id="SKILLSDIR" Name="skills" />
       </Directory>
     </StandardDirectory>
 
@@ -58,6 +60,7 @@
       <Files Include="$(var.SourceDir)\licenses\**" Directory="LICENSEDIR" />
       <Files Include="$(var.SourceDir)\ai\**" Directory="AIDIR" />
       <Files Include="$(var.SourceDir)\.agents\**" Directory="AGENTSDIR" />
+      <Files Include="$(var.SourceDir)\skills\**" Directory="SKILLSDIR" />
     </ComponentGroup>
 
     <!-- Explicit GUID: this component's keypath is the directory (no file),

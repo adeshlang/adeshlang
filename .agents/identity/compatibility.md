@@ -1,11 +1,11 @@
-# Compatibility
+# Compatibility & Status Boundaries
 
-ADI targets the current repository implementation, not historical snapshots.
+ADI and coding agents target the **current repository implementation**, not historical snapshots.
 
-Known current boundaries, as documented in Phase 29 materials:
+Canonical status files: `CURRENT_STATE.md`, `TARGET_MATRIX.md`, `docs/TOOLCHAIN_CAPABILITIES.md`, and `docs/phase-29/`.
 
-- Interpreter, NJIT, and AOT are the primary native execution engines.
-- WASM support exists, with documented gaps for some async/channel/`try`/`catch` features.
-- Release certification is a separate process from debug development builds.
+- **Implemented & Verified:** Frontend (lexer/parser/HIR/CFG borrow/async), Interpreter, Native AOT + `adeshlink` on Linux x86-64 and Windows x86-64, WASM/WASI Preview 1 & Browser Env ABI, Adesh Native JIT & Cranelift NJIT parity subset, Phase 20/21 native networking (`std:http` HTTP/1.1 & HTTP/2, `std:crypto:tls`, `std:websocket`, `std:atp`).
+- **Partial / Experimental:** Phase 28/29 unified 4-engine handle lifecycle & interpreter structured cancellation, Runtime ABI v2 migration, `VIR` (`ADESH_USE_VIR=1`), `--codegen=wasm-standalone`, GPU/MLIR (`--gpu`, debug builds only), Tier 2 targets (macOS, AArch64 Linux, RISC-V 64 Linux, DSP56000).
+- **Planned / Refused:** Generic trait bounds (`<T: Ord>`), full HTTP/3 QUIC/QPACK, `riscv32imac-unknown-none-elf`, `i686-pc-windows-*` PE32, release certification from debug-only sessions.
 
-When a feature is experimental, say so. Cite `docs/phase-29/` and `src/` rather than inventing status.
+Always state clearly when a feature is experimental or unverified.

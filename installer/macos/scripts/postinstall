@@ -71,6 +71,9 @@ if [[ -f "$HOME_DIR/.agents/AGENTS.md" ]]; then
 else
     echo "AdeshLang: warning: ADI knowledge tree (.agents) is missing from this package."
 fi
+if [[ -f "$HOME_DIR/skills/SKILLS.md" ]]; then
+    echo "AdeshLang: Agent Skills bundled at $HOME_DIR/skills (run 'adesh skills')"
+fi
 
 # 4. Self-verify the bundled native toolchain ---------------------------------
 # Fast and offline: adesh checks its compiled-in components (codegen, ADOB,

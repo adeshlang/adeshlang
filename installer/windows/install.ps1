@@ -87,6 +87,9 @@ try {
     if (Test-Path (Join-Path $InstallDir ".agents\AGENTS.md")) {
         Write-Host " ADI knowledge bundled at $InstallDir\.agents" -ForegroundColor Green
     }
+    if (Test-Path (Join-Path $InstallDir "skills\SKILLS.md")) {
+        Write-Host " Agent Skills bundled at $InstallDir\skills (run 'adesh skills')" -ForegroundColor Green
+    }
     Write-Host "==========================================" -ForegroundColor Green
 }
 finally {

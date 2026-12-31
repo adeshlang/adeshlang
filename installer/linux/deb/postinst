@@ -35,6 +35,9 @@ PROFILE
     else
         echo "Warning: ADI knowledge tree (.agents) is missing from this package."
     fi
+    if [ -f "$prefix/skills/SKILLS.md" ]; then
+        echo "Agent Skills bundled at $prefix/skills (run 'adesh skills')"
+    fi
 
     # Self-verify the bundled native toolchain (fast; no downloads).
     if [ -x "$prefix/bin/adesh" ]; then

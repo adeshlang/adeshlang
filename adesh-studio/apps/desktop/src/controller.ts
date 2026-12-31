@@ -92,6 +92,42 @@ export class StudioController {
     await this.settings({ ...this.current.settings, auto_save: next });
   }
 
+  async newWindow() {
+    await this.rpc({ kind: 'new_window' });
+  }
+
+  async listSerialPorts() {
+    return expect(await this.rpc({ kind: 'list_serial_ports' }), 'serial_ports').ports;
+  }
+
+  async listFlashers() {
+    return expect(await this.rpc({ kind: 'list_flashers' }), 'flashers').flashers;
+  }
+
+  async flashFirmware(request: { tool: string; port: string | null; board_id: string; firmware_path: string; baud: number; dry_run: boolean }) {
+    return expect(await this.rpc({ kind: 'flash_firmware', request }), 'flash_output').result;
+  }
+
+  async adiAgents() {
+    return expect(await this.rpc({ kind: 'adi_agents' }), 'adi_agents').agents;
+  }
+
+  async adiRun(request: {
+    kind: string;
+    prompt: string;
+    file_path: string | null;
+    agent: string | null;
+    subcommand: string | null;
+    stage: string | null;
+    mode: string | null;
+    provider: string | null;
+    model: string | null;
+    base_url: string | null;
+    api_key_env: string | null;
+  }) {
+    return expect(await this.rpc({ kind: 'adi_run', request }), 'adi_output').result;
+  }
+
   async perform(work: () => Promise<void>) {
     const id = crypto.randomUUID();
     this.store.dispatch({ type: 'operationStarted', id });
@@ -258,6 +294,19 @@ export class StudioController {
     const pre = this.current.documents.byId[id];
     if (!options.automatic && pre && this.current.settings.format_on_save && this.current.workspace?.trusted && pre.server.relative_path.endsWith('.adesh')) {
       try { await this.format(id); } catch { /* keep save unblocked when formatter fails */ }
+    }
+    if (!options.automatic) {
+      const current = this.current.documents.byId[id];
+      if (current) {
+        let next = current.text;
+        if (this.current.settings.trim_trailing_whitespace_on_save) {
+          next = next.replace(/[ \t]+(?=\r?\n|$)/g, '');
+        }
+        if (this.current.settings.insert_final_newline_on_save && next.length > 0 && !next.endsWith('\n')) {
+          next += current.server.newline === 'crlf' ? '\r\n' : '\n';
+        }
+        if (next !== current.text) this.edit(id, next);
+      }
     }
     await this.flush(id);
     const document = this.current.documents.byId[id];

@@ -8,8 +8,8 @@
   import type { FontFamily } from '../ipc/generated/FontFamily';
   import { fontStack } from '../appearance';
 
-  interface Props { controller: StudioController; id: string; visible: boolean; fontSize: number; theme: Theme; fontFamily: FontFamily; fontLigatures?: boolean }
-  let { controller, id, visible, fontSize, theme, fontFamily, fontLigatures = true }: Props = $props();
+  interface Props { controller: StudioController; id: string; visible: boolean; fontSize: number; theme: Theme; fontFamily: FontFamily; fontLigatures?: boolean; cursorBlink?: boolean }
+  let { controller, id, visible, fontSize, theme, fontFamily, fontLigatures = true, cursorBlink = true }: Props = $props();
   let host: HTMLDivElement;
   let terminal = $state.raw<Terminal>();
   let fit: FitAddon | undefined;
@@ -34,7 +34,7 @@
   }
 
   onMount(() => {
-    const term = new Terminal({ fontFamily: fontStack(fontFamily), fontSize, cursorBlink: true,
+    const term = new Terminal({ fontFamily: fontStack(fontFamily), fontSize, cursorBlink,
       allowProposedApi: false, scrollback: 5000, theme: palette(), convertEol: false });
     fit = new FitAddon();
     term.loadAddon(fit);
@@ -76,6 +76,7 @@
     if (terminal) {
       terminal.options.fontSize = fontSize;
       terminal.options.fontFamily = fontStack(fontFamily);
+      terminal.options.cursorBlink = cursorBlink;
       terminal.options.theme = palette();
       resize();
     }

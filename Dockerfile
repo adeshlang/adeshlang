@@ -34,6 +34,8 @@ COPY mobile/ ./mobile/
 COPY benches/ ./benches/
 COPY lib/ ./lib/
 COPY installer/ ./installer/
+COPY .agents/ ./.agents/
+COPY skills/ ./skills/
 COPY LICENSE ./
 COPY THIRD_PARTY_LICENSES/ ./THIRD_PARTY_LICENSES/
 
@@ -48,7 +50,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
              /opt/adeshlang/include \
              /opt/adeshlang/config \
              /opt/adeshlang/licenses \
-             /opt/adeshlang/THIRD_PARTY_LICENSES && \
+             /opt/adeshlang/THIRD_PARTY_LICENSES \
+             /opt/adeshlang/.agents \
+             /opt/adeshlang/skills && \
     cp target/release/adesh /opt/adeshlang/bin/ && \
     cp target/release/adl /opt/adeshlang/bin/ && \
     cp target/release/als /opt/adeshlang/bin/ && \
@@ -61,6 +65,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cp target/release/libadesh_runtime.a "/opt/adeshlang/lib/$runtime_triple/" && \
     cp target/release/libadesh_runtime.a /opt/adeshlang/lib/ && \
     cp -r src/stdlib/* /opt/adeshlang/std/ && \
+    cp -r .agents/. /opt/adeshlang/.agents/ && \
+    cp -r skills/. /opt/adeshlang/skills/ && \
     ( [ -f installer/manifests/toolchain-manifest.json ] && cp installer/manifests/toolchain-manifest.json /opt/adeshlang/config/ || true ) && \
     cp LICENSE /opt/adeshlang/licenses/ && \
     cp LICENSE /opt/adeshlang/THIRD_PARTY_LICENSES/

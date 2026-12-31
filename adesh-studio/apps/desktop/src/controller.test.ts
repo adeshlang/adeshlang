@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { StudioController } from './controller';
+import { DEFAULT_SETTINGS } from './appearance';
 import type { Transport } from './ipc/client';
 import type { Action } from './ipc/generated/Action';
 import type { StudioEvent } from './ipc/generated/StudioEvent';
@@ -23,7 +24,7 @@ function fixture() {
     calls.push(action);
     switch (action.kind) {
       case 'ready': sink = events!; return { kind: 'ready', elapsed_ms: 20 };
-      case 'state': return { kind: 'state', workspace, documents: [{ ...server }], recents: [], settings: { theme: 'dark', font_size: 14, font_family: 'cascadia', font_ligatures: true, word_wrap: false, tab_size: 4, format_on_save: false, auto_save: 'off', auto_save_delay_ms: 1000 } };
+      case 'state': return { kind: 'state', workspace, documents: [{ ...server }], recents: [], settings: { ...DEFAULT_SETTINGS } };
       case 'list': return { kind: 'entries', page: { entries: [], next_offset: null } };
       case 'tools': return { kind: 'tools', tools: [] };
       case 'change': {
@@ -230,7 +231,7 @@ it('clamps inspectAdobHex bounds and activates hex view without trusting workspa
   const transport: Transport = async (action) => {
     calls.push(action);
     if (action.kind === 'state') {
-      return { kind: 'state', workspace: { workspace_id: 'w', name: 'Demo', root: '/demo', trusted: false, trust_decided: false }, documents: [], recents: [], settings: { theme: 'dark', font_size: 14, font_family: 'cascadia', font_ligatures: true, word_wrap: false, tab_size: 4, format_on_save: false, auto_save: 'off', auto_save_delay_ms: 1000 } };
+      return { kind: 'state', workspace: { workspace_id: 'w', name: 'Demo', root: '/demo', trusted: false, trust_decided: false }, documents: [], recents: [], settings: { ...DEFAULT_SETTINGS } };
     }
     if (action.kind === 'inspect_adob_hex') {
       return { kind: 'adob_hex', page: { path: 'out.adob', total_bytes: 16, offset: action.offset, length: 16, hex_lines: ['00000000  41 44 4f 42  |ADOB|'], truncated: false } };

@@ -1,5 +1,45 @@
 import type { FontFamily } from './ipc/generated/FontFamily';
+import type { Settings } from './ipc/generated/Settings';
 import type { Theme } from './ipc/generated/Theme';
+
+export const DEFAULT_SETTINGS: Settings = {
+  theme: 'dark',
+  font_size: 14,
+  font_family: 'cascadia',
+  font_ligatures: true,
+  line_height: 1.55,
+  word_wrap: false,
+  tab_size: 4,
+  insert_spaces: true,
+  line_numbers: true,
+  highlight_active_line: true,
+  bracket_matching: true,
+  auto_close_brackets: true,
+  fold_gutter: true,
+  show_whitespace: false,
+  format_on_save: false,
+  trim_trailing_whitespace_on_save: false,
+  insert_final_newline_on_save: false,
+  auto_save: 'off',
+  auto_save_delay_ms: 1000,
+  show_status_bar: true,
+  terminal_font_size: 13,
+  terminal_cursor_blink: true,
+  ai_provider: 'ollama',
+  ai_model: 'adesh-coder-0.5b-q4_0',
+  ai_base_url: 'http://localhost:11434',
+  ai_api_key_env: '',
+  ai_mode: 'local',
+  ai_default_agent: 'syntax',
+  ai_temperature: 0.2,
+  ai_max_tokens: 2048,
+  ai_include_active_file: true,
+  ai_include_diagnostics: true,
+  ai_stream_output: true,
+  ai_allow_cloud_fallback: false,
+  ai_custom_instructions: '',
+  ai_panel_width: 360,
+};
 
 export interface ThemeMeta {
   readonly id: Theme;

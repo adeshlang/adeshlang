@@ -211,6 +211,7 @@ jobs:
             als -> als/target
             editor -> editor/target
             ARO/desktop/src-tauri -> ARO/desktop/src-tauri/target
+            adesh-studio -> adesh-studio/target
 
           cache-all-crates: true
           cache-on-failure: true
@@ -238,6 +239,15 @@ jobs:
           if [ -d "ARO/desktop" ]; then
             cd ARO/desktop
             pnpm install --frozen-lockfile
+          fi
+
+      - name: Install Adesh Studio dependencies
+        if: matrix.platform != 'linux-x86_64-musl'
+        shell: bash
+        run: |
+          if [ -d "adesh-studio" ]; then
+            cd adesh-studio
+            npm ci
           fi
 
       # ========================================================================

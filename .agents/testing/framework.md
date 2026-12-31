@@ -1,7 +1,13 @@
-# Tests
+# Testing Framework (`adesh test`)
 
-Authoritative guide: `docs/testing-guide.md`.
+Authoritative sources: `src/testing/`, `docs/testing-guide.md`, `examples/testing/`.
 
-Tests use `test fn` or `@test`. Run them with `adesh test`. Prefer compiler-checked tests over unverified snippets.
-
-ADI testing-agent output is not a substitute for `adesh test`.
+- Syntax: `test fn my_test() { assert(cond, "msg"); assert_eq(a, b); assert_ne(a, b); }`
+- Grouped suites: `test math { test fn add() { ... } }`
+- Decorators & keywords: `@test`, `@ignore`, `@tag("...")`, `expect_fail`.
+- Commands:
+  - `adesh test tests/main.adesh`
+  - `adesh test --list` / `--exact` / `--skip` / `--format json`
+  - `adesh test --backend-check tests/main.adesh`
+  - `adesh test --runtimes=interpreter,njit,aot,wasm`
+- Workers use `64 MiB` stacks (`TEST_THREAD_STACK_SIZE`) for recursive interpreter execution.

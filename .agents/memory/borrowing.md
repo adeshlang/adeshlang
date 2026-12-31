@@ -1,5 +1,8 @@
-# Borrowing
+# AdeshLang Borrowing & NLL
 
-Adesh uses exclusive ownership and borrowing. The production compile-time gate is `check_memory_safety_compile_time_in` in `src/parsing/compile_time_memory_safety/`. CFG borrow checking lives in `src/parsing/cfg_borrow/`.
+Authoritative sources: `src/parsing/cfg_borrow/`, `examples/borrow/`, `examples/borrowing/`, `examples/memory_safety/borrowing/`.
 
-See `docs/MEMORY_SAFETY.md`. Backend coverage is uneven; treat compiler diagnostics as authoritative.
+- **No `&mut` keyword:** Borrowing uses `&x`. Multiple shared borrows OR one exclusive borrow are allowed; exclusivity is auto-inferred by the compiler from usage.
+- NLL (non-lexical lifetimes) releases borrows at last use via the CFG borrow checker (`src/parsing/cfg_borrow/`).
+- **Runtime caveat (`examples/memory_safety/borrowing/exclusive_borrow.adesh`):** Avoid indexing directly through a borrow on runtimes that disallow it; mutate the owned array directly.
+- Common codes: `E0499` (multiple mutable borrows), `E0502` (mutable + immutable borrow), `E0505` (move while borrowed), `E0597` (dropped while borrowed).

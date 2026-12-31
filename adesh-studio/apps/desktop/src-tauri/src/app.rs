@@ -68,10 +68,22 @@ impl Application {
     pub fn new(data: PathBuf, config: PathBuf, started: Instant) -> StudioResult<Self> {
         let config = Config::new(config);
         let settings = config.load()?;
+        let storage = Storage::open(data.join("studio.sqlite3"))?;
+        let skip_restore = std::env::args().any(|arg| arg == "--new-window");
+        let workspace = if skip_restore {
+            None
+        } else {
+            storage.recents().ok().and_then(|recents| {
+                recents.into_iter().find_map(|recent| {
+                    let path = PathBuf::from(&recent.root);
+                    path.is_dir().then(|| Workspace::open(&path, &storage).ok()).flatten()
+                })
+            })
+        };
         Ok(Self {
             backend: Arc::new(Mutex::new(Backend {
-                storage: Storage::open(data.join("studio.sqlite3"))?,
-                config, settings, workspace: None, tools: discovery::discover(),
+                storage,
+                config, settings, workspace, tools: discovery::discover(),
             })),
             services: Mutex::new(Services::default()),
             gate: tokio::sync::Mutex::new(()),
@@ -292,6 +304,17 @@ impl Application {
                 b.settings = settings;
                 Ok(Value::Done)
             }).await,
+            Action::NewWindow => {
+                let exe = std::env::current_exe().map_err(|_| StudioError::new("internal_error", "Could not locate Adesh Studio executable."))?;
+                std::process::Command::new(exe)
+                    .arg("--new-window")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .map_err(|e| StudioError::new("internal_error", format!("Could not open a new Studio window: {e}")))?;
+                Ok(Value::Done)
+            }
             Action::ChooseWorkspace | Action::OpenRecent { .. } | Action::NewWorkspace { .. } => {
                 if self.has_dirty().await { return Err(StudioError::new("unsaved_changes", "Save or explicitly discard open edits before changing workspaces.")); }
                 let new_name = if let Action::NewWorkspace { ref name } = request.payload { Workspace::validate_name(name)?; Some(name.clone()) } else { None };
@@ -408,6 +431,13 @@ impl Application {
                 }).await?;
                 let output = inspect_adob(&tool.executable, &root, &target, mode).await?;
                 Ok(Value::AdobReport { path: rel, mode, output })
+            }
+            Action::InspectAdobHex { entry_id, offset, length } => {
+                let page = self.blocking(move |b| {
+                    let workspace = b.workspace(&id)?;
+                    workspace.read_adob_hex(&entry_id, offset, length)
+                }).await?;
+                Ok(Value::AdobHex { page })
             }
             Action::Change { document_id, version, text } => {
                 let (document, root) = self.blocking(move |b| {
@@ -812,6 +842,41 @@ impl Application {
             Action::EmbeddedBoards => Ok(Value::EmbeddedBoards {
                 boards: studio_core::embedded::default_board_registry(),
             }),
+            Action::ListSerialPorts => {
+                let ports = tauri::async_runtime::spawn_blocking(studio_toolchain::embedded::detect_serial_ports)
+                    .await
+                    .map_err(|_| StudioError::new("internal_error", "Serial port scan was interrupted."))?;
+                Ok(Value::SerialPorts { ports })
+            }
+            Action::ListFlashers => {
+                let flashers = tauri::async_runtime::spawn_blocking(studio_toolchain::embedded::discover_flashers)
+                    .await
+                    .map_err(|_| StudioError::new("internal_error", "Flasher scan was interrupted."))?;
+                Ok(Value::Flashers { flashers })
+            }
+            Action::FlashFirmware { request } => {
+                let root = self.trusted_root(id).await?;
+                let result = tauri::async_runtime::spawn_blocking(move || studio_toolchain::embedded::execute_flash(&root, &request))
+                    .await
+                    .map_err(|_| StudioError::new("internal_error", "Flash operation was interrupted."))??;
+                Ok(Value::FlashOutput { result })
+            }
+            Action::AdiAgents => Ok(Value::AdiAgents {
+                agents: studio_toolchain::adi::builtin_agents(),
+            }),
+            Action::AdiRun { request } => {
+                let (tool, root) = self.blocking(move |b| {
+                    let workspace = b.workspace(&id)?;
+                    workspace.require_trust()?;
+                    let root = workspace.root().to_path_buf();
+                    Ok((b.tool("adesh")?, root))
+                }).await?;
+                let bin = PathBuf::from(tool.info.path);
+                let result = tauri::async_runtime::spawn_blocking(move || studio_toolchain::adi::run_adi(&bin, &root, &request))
+                    .await
+                    .map_err(|_| StudioError::new("internal_error", "ADI operation was interrupted."))??;
+                Ok(Value::AdiOutput { result })
+            }
             Action::ParseTestReport { raw_json } => {
                 let report = studio_core::test_report::TestRunReport::parse_json(raw_json.as_bytes())?;
                 Ok(Value::TestReport { report })

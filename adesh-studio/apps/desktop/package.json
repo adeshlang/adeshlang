@@ -8,6 +8,7 @@
     "desktop": "tauri dev",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
+    "build": "vite build",
     "bundle:debug": "vite build --mode development --minify false"
   },
   "dependencies": {

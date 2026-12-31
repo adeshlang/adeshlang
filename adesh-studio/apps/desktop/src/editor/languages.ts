@@ -16,7 +16,8 @@ import { powerShell } from '@codemirror/legacy-modes/mode/powershell';
 import { toml } from '@codemirror/legacy-modes/mode/toml';
 import { sql } from '@codemirror/legacy-modes/mode/sql';
 
-const keywords = new Set('let const var fn fun func function class struct enum trait impl import from export as pub private public if else match case switch for while loop in break continue return throw try catch finally defer async await new self this static mut type void print'.split(' '));
+const keywords = new Set('let const var fn fun func function class struct enum interface implements extend extern module use import from export as pub private public if else match case switch for while loop in break continue return throw try catch finally defer async await new self this static share strong weak unsafe region where yield spawn is and or not type void print'.split(' '));
+const types = new Set('int float string bool void char byte double any Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Float Float32 Float64 Double String Bool Char Byte Void Any Self Option Result Vec Map Set Promise Channel'.split(' '));
 const adesh = StreamLanguage.define({
   startState: () => ({ comment: false }),
   token(stream, state) {
@@ -28,13 +29,14 @@ const adesh = StreamLanguage.define({
     if (stream.eatSpace()) return null;
     if (stream.match('//')) { stream.skipToEnd(); return 'comment'; }
     if (stream.match('/*')) { state.comment = true; return 'comment'; }
-    if (stream.match(/"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?/)) return 'string';
+    if (stream.match(/"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|`(?:[^`\\]|\\.)*`?/)) return 'string';
     if (stream.match(/@[\w]+/)) return 'meta';
-    if (stream.match(/\b(?:0x[\da-fA-F]+|\d+(?:\.\d+)?)\b/)) return 'number';
+    if (stream.match(/\b(?:0[xX][\da-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)\b/)) return 'number';
+    if (stream.match('...')) return 'operator';
     if (stream.match(/[A-Za-z_]\w*/)) {
       const word = stream.current();
-      if (/^(true|false|null)$/.test(word)) return 'atom';
-      if (/^(int|float|string|bool|void)$/.test(word)) return 'typeName';
+      if (/^(true|false|null|none|Some|None|Ok|Err)$/.test(word)) return 'atom';
+      if (types.has(word)) return 'typeName';
       return keywords.has(word) ? 'keyword' : stream.match(/^\s*\(/, false) ? 'function(variableName)' : 'variableName';
     }
     if (stream.match(/[+\-*/%=!<>|&?:]+/)) return 'operator';

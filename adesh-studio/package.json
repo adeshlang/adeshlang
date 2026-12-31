@@ -9,6 +9,7 @@
     "desktop": "npm run desktop -w @adesh-studio/desktop",
     "check": "npm run check -w @adesh-studio/desktop",
     "test": "npm run test -w @adesh-studio/desktop",
+    "build": "npm run build -w @adesh-studio/desktop",
     "contracts": "cargo run -p studio-core --example export_contracts"
   }
 }

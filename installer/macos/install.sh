@@ -242,10 +242,16 @@ else
     echo "warning: the release archive contains no .agents/ (ADI knowledge);" >&2
 fi
 
+if [[ -d "$PAYLOAD_DIR/skills" ]]; then
+    run_root /usr/bin/ditto "$PAYLOAD_DIR/skills" "$INSTALL_DIR/skills"
+else
+    echo "warning: the release archive contains no skills/ (Agent Skills);" >&2
+fi
+
 # --- Link the CLI tools -------------------------------------------------------
 echo "==> Linking CLI tools into $BIN_LINK_DIR"
 run_root /bin/mkdir -p "$BIN_LINK_DIR"
-for tool in adesh adl als adeshlink adesh-editor aro aro_tui adesh-observatory-desktop; do
+for tool in adesh adl als adeshlink adesh-editor aro aro_tui adesh-observatory-desktop adesh-studio; do
     if [[ -x "$INSTALL_DIR/bin/$tool" ]]; then
         run_root /bin/ln -sfn "$INSTALL_DIR/bin/$tool" "$BIN_LINK_DIR/$tool"
         echo "    linked $BIN_LINK_DIR/$tool"
@@ -260,6 +266,13 @@ if [[ -x "$INSTALL_DIR/bin/adesh-observatory-desktop" ]]; then
     if [[ -d "$DESKTOP_DIR" ]]; then
         /bin/ln -sfn "$INSTALL_DIR/bin/adesh-observatory-desktop" "$DESKTOP_DIR/Adesh Observatory"
         echo "    placed clickable desktop shortcut at $DESKTOP_DIR/Adesh Observatory"
+    fi
+fi
+if [[ -x "$INSTALL_DIR/bin/adesh-studio" ]]; then
+    DESKTOP_DIR="$HOME/Desktop"
+    if [[ -d "$DESKTOP_DIR" ]]; then
+        /bin/ln -sfn "$INSTALL_DIR/bin/adesh-studio" "$DESKTOP_DIR/Adesh Studio"
+        echo "    placed clickable desktop shortcut at $DESKTOP_DIR/Adesh Studio"
     fi
 fi
 

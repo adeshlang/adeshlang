@@ -1,5 +1,7 @@
+pub mod adi;
 pub mod adl;
 pub mod discovery;
+pub mod embedded;
 pub mod git;
 pub mod github;
 pub mod language;

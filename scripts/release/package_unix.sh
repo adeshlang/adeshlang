@@ -97,6 +97,19 @@ if [[ -d "$root/ARO/desktop" ]]; then
     fi
   )
 fi
+# adesh-studio: standalone Tauri desktop IDE (skipped for static musl)
+if [[ -d "$root/adesh-studio" && "$target" != *"musl"* ]]; then
+  (
+    cd "$root/adesh-studio"
+    if command -v npm >/dev/null 2>&1; then
+      if [[ ! -d "node_modules" ]]; then
+        npm ci || npm install || true
+      fi
+      npm run build || true
+    fi
+    cargo build --release "${target_flags[@]}" -p adesh-studio --bin adesh-studio || true
+  )
+fi
 
 cp "$target_dir/adesh" "$stage/bin/"
 [[ -f "$target_dir/adl" ]] && cp "$target_dir/adl" "$stage/bin/"
@@ -111,8 +124,21 @@ elif [[ -f "$root/ARO/desktop/src-tauri/target/release/adesh-observatory-desktop
   cp "$root/ARO/desktop/src-tauri/target/release/adesh-observatory-desktop" "$stage/bin/"
 fi
 
+# Adesh Studio IDE binary
+studio_bin="$root/adesh-studio/target/release/adesh-studio"
+[[ -n "$target" && -f "$root/adesh-studio/target/$target/release/adesh-studio" ]] && studio_bin="$root/adesh-studio/target/$target/release/adesh-studio"
+[[ ! -f "$studio_bin" && -f "$target_dir/adesh-studio" ]] && studio_bin="$target_dir/adesh-studio"
+if [[ -f "$studio_bin" ]]; then
+  cp "$studio_bin" "$stage/bin/"
+fi
+
 # Stage icons
 mkdir -p "$stage/share/icons"
+if [[ -f "$root/adesh-studio/apps/desktop/src-tauri/icons/icon.png" ]]; then
+  cp "$root/adesh-studio/apps/desktop/src-tauri/icons/icon.png" "$stage/share/icons/adesh-studio.png"
+elif [[ -f "$root/Logo/app-icon-square.png" ]]; then
+  cp "$root/Logo/app-icon-square.png" "$stage/share/icons/adesh-studio.png"
+fi
 if [[ -f "$root/Logo/app-icon-square.png" ]]; then
   cp "$root/Logo/app-icon-square.png" "$stage/share/icons/adesh-observatory.png"
 elif [[ -f "$root/Logo/Logo.png" ]]; then
@@ -308,6 +334,18 @@ rm -rf "$stage/.agents"
 mkdir -p "$stage/.agents"
 cp -a "$root/.agents/." "$stage/.agents/"
 echo "Bundled ADI knowledge tree (.agents/)."
+
+# ---------------------------------------------------------------------------
+# Agent Skills: bundle the official `skills/` tree (including SKILLS.md).
+# ---------------------------------------------------------------------------
+if [[ ! -f "$root/skills/SKILLS.md" ]]; then
+  echo "error: skills/SKILLS.md is missing; Agent Skills cannot be bundled." >&2
+  exit 1
+fi
+rm -rf "$stage/skills"
+mkdir -p "$stage/skills"
+cp -a "$root/skills/." "$stage/skills/"
+echo "Bundled Agent Skills tree (skills/)."
 
 # Enforce standard directory, binary, and file permissions
 find "$stage" -type d -exec chmod 0755 {} +

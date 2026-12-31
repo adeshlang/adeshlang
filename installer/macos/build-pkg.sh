@@ -193,6 +193,16 @@ else
     exit 1
 fi
 
+# skills/ — official Agent Skills tree (including SKILLS.md).
+if [[ -d "$DIST_DIR/skills" ]]; then
+    /usr/bin/ditto "$DIST_DIR/skills" "$PAYLOAD/skills"
+elif [[ -f "$ROOT/skills/SKILLS.md" ]]; then
+    /usr/bin/ditto "$ROOT/skills" "$PAYLOAD/skills"
+else
+    echo "error: skills/ is missing; the pkg cannot bundle Agent Skills." >&2
+    exit 1
+fi
+
 # ---------------------------------------------------------------------------
 # 2. Stage package scripts (single core component; the native toolchain is
 #    bundled in the payload, so there is no separate toolchain package).

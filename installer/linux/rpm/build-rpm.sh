@@ -48,6 +48,10 @@ spec="$root/installer/linux/rpm/adeshlang.spec"
   printf 'Missing staged ADI knowledge tree: %s/.agents/AGENTS.md\nRun scripts/release/package_unix.sh first.\n' "$stage" >&2
   exit 1
 }
+[[ -f "$stage/skills/SKILLS.md" ]] || {
+  printf 'Missing staged Agent Skills tree: %s/skills/SKILLS.md\nRun scripts/release/package_unix.sh first.\n' "$stage" >&2
+  exit 1
+}
 command -v rpmbuild >/dev/null 2>&1 || {
   printf 'rpmbuild is required to build an RPM.\n' >&2
   exit 1

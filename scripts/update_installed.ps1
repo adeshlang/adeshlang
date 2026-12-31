@@ -185,6 +185,18 @@ if (Test-Path -LiteralPath (Join-Path $AgentsSrc "AGENTS.md")) {
     }
 }
 
+# Official Agent Skills (`skills\` + `SKILLS.md`).
+$SkillsSrc = Join-Path $WorkspaceRoot "skills"
+if (Test-Path -LiteralPath (Join-Path $SkillsSrc "SKILLS.md")) {
+    Get-ChildItem -LiteralPath $SkillsSrc -Recurse -File | ForEach-Object {
+        $relPath = $_.FullName.Substring($SkillsSrc.Length).TrimStart('\', '/')
+        $FileMappings += @{
+            Source = $_.FullName
+            Dest   = Join-Path "$TargetDir\skills" $relPath
+        }
+    }
+}
+
 # 4. Helper for File Hash Comparison
 function Get-FileSha256($path) {
     if (-not (Test-Path $path)) { return $null }

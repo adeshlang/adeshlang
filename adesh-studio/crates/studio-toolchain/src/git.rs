@@ -429,8 +429,11 @@ pub async fn log(root: &Path, limit: u32) -> StudioResult<Vec<GitCommit>> {
         true,
         &[
             "log".into(),
+            "--all".into(),
+            "--topo-order".into(),
+            "--decorate=short".into(),
             format!("-n{capped}").into(),
-            "--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1e".into(),
+            "--pretty=format:%H%x1f%h%x1f%an%x1f%ar%x1f%s%x1f%P%x1f%D%x1e".into(),
         ],
         15,
     )
@@ -452,14 +455,27 @@ pub fn parse_log(raw: &str) -> Vec<GitCommit> {
             if trimmed.is_empty() {
                 return None;
             }
-            let mut parts = trimmed.splitn(5, '\x1f');
-            Some(GitCommit {
-                hash: parts.next()?.to_string(),
-                short_hash: parts.next()?.to_string(),
-                author: parts.next()?.to_string(),
-                date: parts.next()?.to_string(),
-                subject: parts.next()?.to_string(),
-            })
+            let mut parts = trimmed.splitn(7, '\x1f');
+            let hash = parts.next()?.to_string();
+            let short_hash = parts.next()?.to_string();
+            let author = parts.next()?.to_string();
+            let date = parts.next()?.to_string();
+            let subject = parts.next()?.to_string();
+            let parents = parts
+                .next()
+                .map(|p| p.split_whitespace().map(str::to_string).collect())
+                .unwrap_or_default();
+            let refs = parts
+                .next()
+                .map(|r| {
+                    r.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(GitCommit { hash, short_hash, author, date, subject, parents, refs })
         })
         .collect()
 }
@@ -540,11 +556,14 @@ mod tests {
 
     #[test]
     fn parses_log_records() {
-        let sample = "abc123\x1fabc\x1fAlice\x1f2 hours ago\x1fAdd parser\x1e\ndef456\x1fdef\x1fBob\x1f1 day ago\x1fInitial commit\x1e";
+        let sample = "abc123\x1fabc\x1fAlice\x1f2 hours ago\x1fAdd parser\x1fdef456\x1fHEAD -> main, tag: v0.3.0\x1e\ndef456\x1fdef\x1fBob\x1f1 day ago\x1fInitial commit\x1f\x1f\x1e";
         let commits = parse_log(sample);
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].short_hash, "abc");
+        assert_eq!(commits[0].parents, vec!["def456"]);
+        assert_eq!(commits[0].refs, vec!["HEAD -> main", "tag: v0.3.0"]);
         assert_eq!(commits[1].subject, "Initial commit");
+        assert!(commits[1].parents.is_empty());
     }
 
     #[test]

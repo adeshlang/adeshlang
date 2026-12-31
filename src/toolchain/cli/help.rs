@@ -336,6 +336,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Reference,
     },
     CommandSpec {
+        name: "skills",
+        aliases: &[],
+        summary: "Agent skills index (skills/SKILLS.md)",
+        group: Group::Reference,
+    },
+    CommandSpec {
         name: "help",
         aliases: &[],
         summary: "Show help for a command or topic",
@@ -565,6 +571,7 @@ pub fn help_message() -> String {
         "\n{BOLD}LEARN MORE{RESET}\n\
          \x20   adesh <COMMAND> --help    Options and examples for one command\n\
          \x20   adesh help language       Type system, memory model, backends, FFI\n\
+         \x20   adesh help skills         Bundled AI agent skills (skills/SKILLS.md)\n\
          \x20   adesh --explain list      List every diagnostic code\n\
          \x20   {DIM}Docs: https://adeshlang.org/docs{RESET}\n\
          \x20   {DIM}https://github.com/adeshlang/adeshlang{RESET}\n"
@@ -619,6 +626,7 @@ pub fn help_for_command(command: &str, _subtopic: Option<&str>) -> Option<String
         "editor" => editor_help(),
         "ai" => ai_help(),
         "language" => language_help(),
+        "skills" => skills_help(),
         "help" => help_help(),
         "version" => version_message(),
         _ => return None,
@@ -1816,6 +1824,7 @@ EXAMPLES:
     adesh help test            Detailed help for `test`
     adesh help build           Detailed help for `build`
     adesh help language        Type system, memory model, backends, FFI
+    adesh help skills          Bundled AI agent skills (skills/SKILLS.md)
     adesh help monitor         Adesh Runtime Observatory details
 
 Every command also accepts `-h` / `--help`:
@@ -1879,4 +1888,66 @@ FFI:
     See `adesh compile-aot --help` for C/C++ interop, type mappings, header
     generation, and linking examples."#;
     page("language", "type system, memory model, and backends", body)
+}
+
+/// Locate the bundled `skills/SKILLS.md` index file, if present.
+fn bundled_skills_index() -> Option<std::path::PathBuf> {
+    for var in ["ADESH_HOME", "ADESHLANG_HOME"] {
+        if let Ok(value) = std::env::var(var)
+            && !value.is_empty()
+        {
+            let index = std::path::PathBuf::from(value)
+                .join("skills")
+                .join("SKILLS.md");
+            if index.is_file() {
+                return Some(index);
+            }
+        }
+    }
+
+    let exe = std::env::current_exe().ok()?;
+    let mut dir = exe.parent()?.to_path_buf();
+    for _ in 0..8 {
+        let index = dir.join("skills").join("SKILLS.md");
+        if index.is_file() {
+            return Some(index);
+        }
+        if !dir.pop() {
+            break;
+        }
+    }
+    None
+}
+
+fn skills_help() -> String {
+    let location = match bundled_skills_index() {
+        Some(path) => path.display().to_string(),
+        None => "<ADESH_HOME>/skills/SKILLS.md (not found in current environment)".to_string(),
+    };
+    let body = format!(
+        r#"INDEX:
+    {location}
+
+BUNDLED SKILLS:
+    adesh-language-syntax       Keywords, literals, operators, templates, traps
+    adesh-types-oop-generics    Types, structs, enums, classes, extend, generics
+    adesh-memory-safety         Ownership, borrows, ARC (share/weak), regions, defer
+    adesh-async-concurrency     async/await, Promises, std:async/sync/channel, Parallel
+    adesh-stdlib-networking     15 stdlib modules, JSON, std:* HTTP/TLS/WS/ATP
+    adesh-ffi-unsafe            extern "C", $cImport, unsafe alloc/free, Runtime ABI
+    adesh-testing-debugging     adesh test, --backend-check, diagnostics, ARO monitor
+    adesh-backends-targets      Interpreter, Adesh NJIT, Cranelift, AOT, WASM, targets
+    adesh-compiler-internals    src/ map, AST/HIR/MIR/VIR/LIR/Machine IR, invariants
+    adesh-adl-toolchain         adesh CLI, adl, adesh.adl block DSL, optional ADI
+
+KNOWLEDGE TREE:
+    Installers also bundle <ADESH_HOME>/.agents/AGENTS.md for ADI and coding
+    agents. `adesh init` and `adesh new` copy .agents/ into new projects.
+
+EXAMPLES:
+    adesh skills
+    adesh help skills
+    adesh skills --help"#
+    );
+    page("skills", "bundled AI agent skills index", &body)
 }

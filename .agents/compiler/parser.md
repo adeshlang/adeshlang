@@ -1,5 +1,7 @@
-# Parser
+# Parser (`src/parsing/parser/`)
 
-Source: `src/parsing/parser/` and `src/parsing/ast.rs`.
-
-Function, class, import, and async forms are defined there. After proposing syntax, ADI must re-parse with the compiler rather than trusting the model.
+- Entry: `Parser::new(tokens)` → `parse_program()` / `parse_program_recovering()` (`src/parsing/parser/core.rs`) → `Vec<Stmt>` (`src/parsing/ast.rs`).
+- Generic parameter lists in `src/parsing/parser/functions.rs` accept **bare identifiers only** (`<T, U>`); bounds like `<T: Ord>` are rejected.
+- Struct definitions prefer `;` delimiters (`struct Point { x: i32; y: i32; };`); struct literals use `,`.
+- Normal functions accept `: ReturnType`; `extern "C"` accepts `-> ReturnType`.
+- Template literal format specs are parsed and validated at parse time.

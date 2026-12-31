@@ -151,11 +151,11 @@ fn main() {
         return;
     }
 
-    // `adesh language` is a reference topic rather than a runnable command.
-    if parsed.command == "language" {
+    // `adesh language` and `adesh skills` are reference topics.
+    if parsed.command == "language" || parsed.command == "skills" {
         println!(
             "{}",
-            help_for_command("language", None).unwrap_or_else(help_message)
+            help_for_command(&parsed.command, None).unwrap_or_else(help_message)
         );
         return;
     }

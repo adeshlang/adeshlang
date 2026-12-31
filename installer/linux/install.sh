@@ -310,7 +310,7 @@ link_binary() {
 for binary in adesh adl als adeshlink; do
   link_binary "$binary"
 done
-for opt_bin in adesh-editor aro aro_tui adesh-observatory-desktop; do
+for opt_bin in adesh-editor aro aro_tui adesh-observatory-desktop adesh-studio; do
   if [[ -x "$install_dir/bin/$opt_bin" ]]; then
     link_binary "$opt_bin"
   fi
@@ -351,6 +351,43 @@ DESKTOPEOF
     chmod +x "$HOME/Desktop/adesh-observatory.desktop" 2>/dev/null || true
     gio set "$HOME/Desktop/adesh-observatory.desktop" metadata::trusted true 2>/dev/null || true
     printf 'Placed clickable desktop shortcut at %s/Desktop/adesh-observatory.desktop\n' "$HOME"
+  fi
+fi
+
+if [[ -x "$install_dir/bin/adesh-studio" ]]; then
+  desktop_file_dir="/usr/share/applications"
+  icon_dir="/usr/share/icons/hicolor/512x512/apps"
+  pixmap_dir="/usr/share/pixmaps"
+  if (( ! system_mode )); then
+    desktop_file_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/512x512/apps"
+    pixmap_dir="${XDG_DATA_HOME:-$HOME/.local/share}/pixmaps"
+  fi
+  mkdir -p "$desktop_file_dir" "$icon_dir" "$pixmap_dir" 2>/dev/null || true
+
+  if [[ -f "$install_dir/share/icons/adesh-studio.png" ]]; then
+    cp -f "$install_dir/share/icons/adesh-studio.png" "$icon_dir/adesh-studio.png" 2>/dev/null || true
+    cp -f "$install_dir/share/icons/adesh-studio.png" "$pixmap_dir/adesh-studio.png" 2>/dev/null || true
+  fi
+
+  cat > "$desktop_file_dir/adesh-studio.desktop" <<DESKTOPEOF
+[Desktop Entry]
+Name=Adesh Studio
+Comment=Adesh Systems IDE & Compiler Workbench
+Exec=$link_dir/adesh-studio
+Icon=adesh-studio
+Terminal=false
+Type=Application
+Categories=Development;IDE;
+StartupWMClass=adesh-studio
+DESKTOPEOF
+  chmod 0644 "$desktop_file_dir/adesh-studio.desktop" 2>/dev/null || true
+
+  if [[ -d "$HOME/Desktop" ]]; then
+    cp -f "$desktop_file_dir/adesh-studio.desktop" "$HOME/Desktop/adesh-studio.desktop"
+    chmod +x "$HOME/Desktop/adesh-studio.desktop" 2>/dev/null || true
+    gio set "$HOME/Desktop/adesh-studio.desktop" metadata::trusted true 2>/dev/null || true
+    printf 'Placed clickable desktop shortcut at %s/Desktop/adesh-studio.desktop\n' "$HOME"
   fi
 fi
 
@@ -448,6 +485,9 @@ if [[ -f "$install_dir/.agents/AGENTS.md" ]]; then
   printf ' • Configure a provider: adesh ai setup --provider ollama --model llama3\n'
 else
   printf ' • Warning: ADI knowledge tree (.agents) is missing from this install.\n'
+fi
+if [[ -f "$install_dir/skills/SKILLS.md" ]]; then
+  printf ' • Agent Skills bundled: %s/skills (run `adesh skills`)\n' "$install_dir"
 fi
 printf ' • Verify health & native toolchain: adesh doctor | adesh toolchain check\n'
 printf ' • Optional external LLVM bridge:  adesh gpu-check --external-linker\n'

@@ -1,5 +1,19 @@
-# Control flow
+# AdeshLang Control Flow & Pattern Matching
 
-Authoritative sources: `src/parsing/parser/`, `docs/language-reference.md`.
-
-Implemented forms used throughout the repository include `if`, `while`, `for`, and `return`. Re-run `adesh check` after editing control-flow statements. Do not invent loop or match syntax that the current parser rejects.
+- **Conditionals:** `if cond { ... } elif cond2 { ... } else { ... }` (parentheses optional).
+- **Loops:**
+  - `for (let i = 0; i < n; i = i + 1) { ... }`
+  - `for (x in arr) { ... }` / `for x in range(0, 10) { ... }`
+  - Ranges: `1..5` (exclusive), `1...5` (inclusive — NOT `..=`).
+  - `while (cond) { ... }`, `do { ... } while (cond);`
+  - `break`, `continue`, `jump <val>;` inside `for` loops.
+- **`match`:**
+  ```adesh
+  let label = match status {
+      Ready(code) => `ok:${code}`,
+      Failed(msg) => msg,
+      _ => "unknown"
+  };
+  ```
+  Unit enum variants omit `()` in `match` arms (`North => ...`).
+- **`defer`:** `defer { cleanup(); }` runs in **LIFO** order on scope exit, early return, `break`, `continue`, or unwind.

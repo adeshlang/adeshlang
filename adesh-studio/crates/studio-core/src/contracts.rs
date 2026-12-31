@@ -88,6 +88,11 @@ pub enum Action {
     CancelRun,
     BuildHistory { limit: u32 },
     EmbeddedBoards,
+    ListSerialPorts,
+    ListFlashers,
+    FlashFirmware { request: FlashRequest },
+    AdiAgents,
+    AdiRun { request: AdiActionRequest },
     ParseTestReport { raw_json: String },
     FindFiles { query: String },
     GitStatus,
@@ -116,6 +121,7 @@ pub enum Action {
     TerminalClose { terminal_id: String },
     State,
     Settings { settings: Settings },
+    NewWindow,
     Ready,
     ConfirmClose { close_id: String, can_close: bool },
 }
@@ -158,6 +164,11 @@ pub enum Value {
     Job { job_id: String },
     BuildHistory { runs: Vec<BuildRunRecord> },
     EmbeddedBoards { boards: Vec<crate::embedded::BoardProfile> },
+    SerialPorts { ports: Vec<SerialPortInfo> },
+    Flashers { flashers: Vec<FlasherInfo> },
+    FlashOutput { result: FlashResult },
+    AdiAgents { agents: Vec<AdiAgentInfo> },
+    AdiOutput { result: AdiActionResult },
     TestReport { report: crate::test_report::TestRunReport },
     Formatted { text: String },
     Files { entries: Vec<Entry> },
@@ -256,20 +267,84 @@ pub struct Settings {
     pub font_family: FontFamily,
     #[serde(default = "default_true")]
     pub font_ligatures: bool,
+    #[serde(default = "default_line_height")]
+    pub line_height: f32,
     pub word_wrap: bool,
     #[serde(default = "default_tab_size")]
     pub tab_size: u8,
+    #[serde(default = "default_true")]
+    pub insert_spaces: bool,
+    #[serde(default = "default_true")]
+    pub line_numbers: bool,
+    #[serde(default = "default_true")]
+    pub highlight_active_line: bool,
+    #[serde(default = "default_true")]
+    pub bracket_matching: bool,
+    #[serde(default = "default_true")]
+    pub auto_close_brackets: bool,
+    #[serde(default = "default_true")]
+    pub fold_gutter: bool,
+    #[serde(default)]
+    pub show_whitespace: bool,
     #[serde(default)]
     pub format_on_save: bool,
+    #[serde(default)]
+    pub trim_trailing_whitespace_on_save: bool,
+    #[serde(default)]
+    pub insert_final_newline_on_save: bool,
     #[serde(default)]
     pub auto_save: AutoSaveMode,
     #[serde(default = "default_auto_save_delay_ms")]
     pub auto_save_delay_ms: u32,
+    #[serde(default = "default_true")]
+    pub show_status_bar: bool,
+    #[serde(default = "default_terminal_font_size")]
+    pub terminal_font_size: u16,
+    #[serde(default = "default_true")]
+    pub terminal_cursor_blink: bool,
+    #[serde(default = "default_ai_provider")]
+    pub ai_provider: String,
+    #[serde(default = "default_ai_model")]
+    pub ai_model: String,
+    #[serde(default = "default_ai_base_url")]
+    pub ai_base_url: String,
+    #[serde(default)]
+    pub ai_api_key_env: String,
+    #[serde(default = "default_ai_mode")]
+    pub ai_mode: String,
+    #[serde(default = "default_ai_agent")]
+    pub ai_default_agent: String,
+    #[serde(default = "default_ai_temperature")]
+    pub ai_temperature: f32,
+    #[serde(default = "default_ai_max_tokens")]
+    pub ai_max_tokens: u32,
+    #[serde(default = "default_true")]
+    pub ai_include_active_file: bool,
+    #[serde(default = "default_true")]
+    pub ai_include_diagnostics: bool,
+    #[serde(default = "default_true")]
+    pub ai_stream_output: bool,
+    #[serde(default)]
+    pub ai_allow_cloud_fallback: bool,
+    #[serde(default)]
+    pub ai_custom_instructions: String,
+    #[serde(default = "default_ai_panel_width")]
+    pub ai_panel_width: u16,
 }
 
 fn default_tab_size() -> u8 { 4 }
 fn default_auto_save_delay_ms() -> u32 { 1000 }
 fn default_true() -> bool { true }
+fn default_line_height() -> f32 { 1.55 }
+fn default_terminal_font_size() -> u16 { 13 }
+fn default_ai_provider() -> String { "ollama".into() }
+fn default_ai_model() -> String { "adesh-coder-0.5b-q4_0".into() }
+fn default_ai_base_url() -> String { "http://localhost:11434".into() }
+fn default_ai_mode() -> String { "local".into() }
+fn default_ai_agent() -> String { "syntax".into() }
+fn default_ai_temperature() -> f32 { 0.2 }
+fn default_ai_max_tokens() -> u32 { 2048 }
+fn default_ai_panel_width() -> u16 { 360 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
@@ -299,11 +374,38 @@ impl Default for Settings {
             font_size: 14,
             font_family: FontFamily::Cascadia,
             font_ligatures: true,
+            line_height: 1.55,
             word_wrap: false,
             tab_size: 4,
+            insert_spaces: true,
+            line_numbers: true,
+            highlight_active_line: true,
+            bracket_matching: true,
+            auto_close_brackets: true,
+            fold_gutter: true,
+            show_whitespace: false,
             format_on_save: false,
+            trim_trailing_whitespace_on_save: false,
+            insert_final_newline_on_save: false,
             auto_save: AutoSaveMode::Off,
             auto_save_delay_ms: 1000,
+            show_status_bar: true,
+            terminal_font_size: 13,
+            terminal_cursor_blink: true,
+            ai_provider: "ollama".into(),
+            ai_model: "adesh-coder-0.5b-q4_0".into(),
+            ai_base_url: "http://localhost:11434".into(),
+            ai_api_key_env: String::new(),
+            ai_mode: "local".into(),
+            ai_default_agent: "syntax".into(),
+            ai_temperature: 0.2,
+            ai_max_tokens: 2048,
+            ai_include_active_file: true,
+            ai_include_diagnostics: true,
+            ai_stream_output: true,
+            ai_allow_cloud_fallback: false,
+            ai_custom_instructions: String::new(),
+            ai_panel_width: 360,
         }
     }
 }
@@ -313,11 +415,26 @@ impl Settings {
         if !(10..=28).contains(&self.font_size) {
             return Err(StudioError::new("invalid_request", "Editor font size must be between 10 and 28."));
         }
+        if !self.line_height.is_finite() || !(1.2..=2.2).contains(&self.line_height) {
+            return Err(StudioError::new("invalid_request", "Editor line height must be between 1.2 and 2.2."));
+        }
         if !(2..=8).contains(&self.tab_size) {
             return Err(StudioError::new("invalid_request", "Tab size must be between 2 and 8."));
         }
         if !(300..=60_000).contains(&self.auto_save_delay_ms) {
             return Err(StudioError::new("invalid_request", "Auto save delay must be between 300 and 60000 ms."));
+        }
+        if !(10..=24).contains(&self.terminal_font_size) {
+            return Err(StudioError::new("invalid_request", "Terminal font size must be between 10 and 24."));
+        }
+        if !self.ai_temperature.is_finite() || !(0.0..=2.0).contains(&self.ai_temperature) {
+            return Err(StudioError::new("invalid_request", "AI temperature must be between 0.0 and 2.0."));
+        }
+        if !(128..=32_768).contains(&self.ai_max_tokens) {
+            return Err(StudioError::new("invalid_request", "AI max tokens must be between 128 and 32768."));
+        }
+        if !(280..=640).contains(&self.ai_panel_width) {
+            return Err(StudioError::new("invalid_request", "AI panel width must be between 280 and 640 px."));
         }
         Ok(())
     }
@@ -345,6 +462,72 @@ pub struct BuildRunRecord {
     pub wall_duration_ms: f64,
     #[ts(type = "number")]
     pub started_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SerialPortInfo {
+    pub port: String,
+    pub description: String,
+    pub vid: Option<String>,
+    pub pid: Option<String>,
+    pub manufacturer: Option<String>,
+    pub transport: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct FlasherInfo {
+    pub name: String,
+    pub path: Option<String>,
+    pub available: bool,
+    pub purpose: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct FlashRequest {
+    pub tool: String,
+    pub port: Option<String>,
+    pub board_id: String,
+    pub firmware_path: String,
+    pub baud: u32,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct FlashResult {
+    pub command: String,
+    pub exit_code: Option<i32>,
+    pub output: String,
+    pub executed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AdiAgentInfo {
+    pub id: String,
+    pub name: String,
+    pub responsibility: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AdiActionRequest {
+    pub kind: String,
+    pub prompt: String,
+    pub file_path: Option<String>,
+    pub agent: Option<String>,
+    pub subcommand: Option<String>,
+    pub stage: Option<String>,
+    pub mode: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key_env: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AdiActionResult {
+    pub command: String,
+    pub exit_code: Option<i32>,
+    pub ok: bool,
+    pub output: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -419,6 +602,10 @@ pub struct GitCommit {
     pub author: String,
     pub date: String,
     pub subject: String,
+    #[serde(default)]
+    pub parents: Vec<String>,
+    #[serde(default)]
+    pub refs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

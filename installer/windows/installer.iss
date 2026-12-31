@@ -64,13 +64,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut for Adesh Observatory"; GroupDescription: "Additional Shortcuts:"
+Name: "studiodesktopicon"; Description: "Create a desktop shortcut for Adesh Studio"; GroupDescription: "Additional Shortcuts:"
 Name: "fileassoc"; Description: "Associate .adl and .adesh source files with AdeshLang"; Flags: unchecked
 Name: "python"; Description: "Install Python 3.12 (optional; only for AI model training: `adesh ai train` and MLIR source builds)"; Flags: unchecked; Check: ShouldShowPython
 
 [Files]
 ; Core application files — the full self-contained native toolchain is
 ; staged by scripts\release\build_windows_dist.ps1 into dist\windows-x86_64:
-;   bin\  adesh.exe, adl.exe, als.exe, adesh-editor.exe, adeshlink.exe, aro.exe, aro_tui.exe, adesh-observatory-desktop.exe
+;   bin\  adesh.exe, adl.exe, als.exe, adesh-editor.exe, adeshlink.exe, aro.exe, aro_tui.exe, adesh-observatory-desktop.exe, adesh-studio.exe
 ;   lib\  adesh_runtime.lib (the archive a native link consumes), the adeshlang
 ;         DLL and its import library, plus lib\<triple>\ per-target runtime
 ;         archives so a cross build from an install resolves without a checkout
@@ -83,11 +84,14 @@ Source: "..\..\dist\windows-x86_64\std\*"; DestDir: "{app}\std"; Flags: ignoreve
 Source: "..\..\dist\windows-x86_64\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\dist\windows-x86_64\ai\*"; DestDir: "{app}\ai"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\..\dist\windows-x86_64\.agents\*"; DestDir: "{app}\.agents"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\dist\windows-x86_64\skills\*"; DestDir: "{app}\skills"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 ; Pinned manifest for the OPT-IN external LLVM bridge
 ; (`adesh toolchain --external install`). Not used by the native pipeline.
 Source: "..\manifests\toolchain-manifest.json"; DestDir: "{app}\config"; Flags: ignoreversion
 
 [Icons]
+Name: "{autodesktop}\Adesh Studio"; Filename: "{app}\bin\adesh-studio.exe"; IconFilename: "{app}\bin\adesh-studio.exe"; Tasks: studiodesktopicon; Comment: "Launch Adesh Studio IDE"
+Name: "{group}\Adesh Studio"; Filename: "{app}\bin\adesh-studio.exe"; IconFilename: "{app}\bin\adesh-studio.exe"; Comment: "Launch Adesh Studio IDE"
 Name: "{autodesktop}\Adesh Observatory"; Filename: "{app}\bin\adesh-observatory-desktop.exe"; IconFilename: "{app}\bin\adesh-observatory-desktop.exe"; Tasks: desktopicon; Comment: "Launch Adesh Runtime Observatory Cockpit"
 Name: "{group}\Adesh Observatory Cockpit"; Filename: "{app}\bin\adesh-observatory-desktop.exe"; IconFilename: "{app}\bin\adesh-observatory-desktop.exe"; Comment: "Launch Adesh Runtime Observatory Cockpit"
 Name: "{group}\Adesh Observatory TUI"; Filename: "{app}\bin\aro_tui.exe"; Comment: "Launch Adesh Runtime Observatory Terminal UI"

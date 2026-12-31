@@ -91,6 +91,20 @@ if (Test-Path "$RootDir\ARO\desktop") {
     Invoke-ReleaseBuild @TargetFlag --bin adesh-observatory-desktop
     Pop-Location
 }
+# adesh-studio: standalone Tauri desktop IDE
+if (Test-Path "$RootDir\adesh-studio\Cargo.toml") {
+    Push-Location "$RootDir\adesh-studio"
+    if (Get-Command npm -ErrorAction SilentlyContinue) {
+        if (-not (Test-Path "node_modules")) {
+            npm ci
+            if ($LASTEXITCODE -ne 0) { throw "Adesh Studio dependency installation failed." }
+        }
+        npm run build
+        if ($LASTEXITCODE -ne 0) { throw "Adesh Studio frontend build failed." }
+    }
+    Invoke-ReleaseBuild @TargetFlag -p adesh-studio --bin adesh-studio
+    Pop-Location
+}
 
 # 2. Recreate Staging Directory Structure
 Write-Host "[2/6] Preparing Staging Directory Structure..." -ForegroundColor Yellow
@@ -195,6 +209,12 @@ if (Test-Path $AroDesktopBin) {
     Write-Host "      Copied ARO Desktop Cockpit (adesh-observatory-desktop.exe) to bin\" -ForegroundColor Green
 }
 
+$StudioBin = if ($Arch -eq "aarch64") { "$RootDir\adesh-studio\target\aarch64-pc-windows-msvc\release\adesh-studio.exe" } else { "$RootDir\adesh-studio\target\release\adesh-studio.exe" }
+if (Test-Path $StudioBin) {
+    Copy-Item $StudioBin "$DistDir\bin\adesh-studio.exe" -Force
+    Write-Host "      Copied Adesh Studio IDE (adesh-studio.exe) to bin\" -ForegroundColor Green
+}
+
 Copy-Item "$RootDir\LICENSE" "$DistDir\licenses\LICENSE.txt" -Force
 
 # Standard library: copy both .adesh files and full stdlib hierarchy recursively
@@ -270,6 +290,19 @@ if (Test-Path -LiteralPath $AgentsDest) {
 }
 Copy-Item -LiteralPath $AgentsSource -Destination $AgentsDest -Recurse -Force
 Write-Host "      Bundled ADI knowledge tree (.agents\)." -ForegroundColor Green
+
+# 3b3. Bundle the official Agent Skills tree (skills\ + SKILLS.md).
+$SkillsSource = Join-Path $RootDir "skills"
+$SkillsIndex = Join-Path $SkillsSource "SKILLS.md"
+if (-not (Test-Path -LiteralPath $SkillsIndex)) {
+    throw "skills\SKILLS.md is missing; Agent Skills cannot be bundled."
+}
+$SkillsDest = Join-Path $DistDir "skills"
+if (Test-Path -LiteralPath $SkillsDest) {
+    Remove-Item -LiteralPath $SkillsDest -Recurse -Force
+}
+Copy-Item -LiteralPath $SkillsSource -Destination $SkillsDest -Recurse -Force
+Write-Host "      Bundled Agent Skills tree (skills\)." -ForegroundColor Green
 
 # 3c. Verify the self-contained native toolchain payload before packaging.
 Write-Host "[3c/6] Verifying bundled native toolchain components..." -ForegroundColor Yellow
