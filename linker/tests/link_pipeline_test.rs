@@ -391,6 +391,50 @@ fn test_link_elf_dynamic_executable_with_interp() {
 }
 
 #[test]
+fn executable_drops_only_unreachable_import_thunks() {
+    let dir = tempdir().unwrap();
+    let target = Target::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    let path = dir.path().join("imports.o");
+    let mut obj = ObjectFile::new(path.clone(), target.clone(), 0);
+    for (function, import) in [("_start", "puts"), ("unused", "getenv")] {
+        let mut text = Section::new_code(
+            format!(".text.{function}"),
+            vec![0xe8, 0, 0, 0, 0, 0xc3],
+            16,
+        );
+        text.relocations
+            .push(Relocation::new(1, import, RelocationKind::PcRelative32, -4));
+        let index = obj.add_section(text);
+        obj.add_symbol(Symbol::new_defined(
+            function,
+            if function == "_start" {
+                SymbolBinding::Global
+            } else {
+                SymbolBinding::Local
+            },
+            SymbolType::Function,
+            index,
+            0,
+            6,
+            0,
+        ));
+        obj.add_symbol(Symbol::new_undefined(import, 0));
+    }
+    ObjectWriter::write_to_file(&obj, &path).unwrap();
+    let output = dir.path().join("program");
+    let mut config = LinkConfig::new(output.clone(), target);
+    config.dynamic = true;
+    config.static_link = false;
+    config.gc_sections = true;
+    // The debug symbol table may still name discarded input symbols.
+    config.strip = true;
+    Linker::link(&[path], config).unwrap();
+    let bytes = std::fs::read(output).unwrap();
+    assert!(bytes.windows(5).any(|w| w == b"puts\0"));
+    assert!(!bytes.windows(7).any(|w| w == b"getenv\0"));
+}
+
+#[test]
 fn test_elf_gnu_math_import_adds_libm_needed() {
     let dir = tempdir().unwrap();
     let target = Target::from_triple("x86_64-unknown-linux-gnu").unwrap();

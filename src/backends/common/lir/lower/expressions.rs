@@ -2702,6 +2702,10 @@ fn lower_expr_parts(
             }
             // Check for array and ARC handle builtin methods
             match method.as_str() {
+                "strong_count" | "weak_count" | "is_alive" | "upgrade"
+                    if matches!(method_kind(lir, method), Method::Declared)
+                        && !matches!(&**obj, HirExpr::LoadVar(name) if ctx.arc_kind(name).is_some()) =>
+                    {}
                 "metadata_size" => {
                     let result = func.alloc_value();
                     func.push_to_block(

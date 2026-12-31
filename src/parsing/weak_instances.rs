@@ -57,6 +57,7 @@ impl Visit for Found {
 struct Rewrite<'a> {
     found: &'a Found,
     arc_names: HashSet<String>,
+    observers: HashSet<String>,
 }
 
 impl Rewrite<'_> {
@@ -75,23 +76,32 @@ impl Visit for Rewrite<'_> {
         // A local in a sibling function says nothing about this receiver.
         // Captures and parameters of unknown origin use runtime dispatch.
         let outer = std::mem::take(&mut self.arc_names);
+        let observers = std::mem::take(&mut self.observers);
         for stmt in body {
             walk_stmt(stmt, self);
         }
         self.arc_names = outer;
+        self.observers = observers;
     }
 
     fn block(&mut self, body: &mut [HirStmt]) {
         // Blocks inherit their enclosing bindings, but their declarations
         // must not change dispatch in the enclosing scope.
         let outer = self.arc_names.clone();
+        let observers = self.observers.clone();
         for stmt in body {
             walk_stmt(stmt, self);
         }
         self.arc_names = outer;
+        self.observers = observers;
     }
 
     fn binding(&mut self, name: &str, init: Option<&HirExpr>) {
+        if matches!(init, Some(HirExpr::MethodCall(_, op, _)) if op == NEW || op == NEW_OR_ARC) {
+            self.observers.insert(name.to_owned());
+        } else {
+            self.observers.remove(name);
+        }
         let is_arc = match init {
             Some(HirExpr::Downgrade(_)) => true,
             Some(HirExpr::MethodCall(target, method, _)) if method == "upgrade" => {
@@ -155,7 +165,8 @@ impl Visit for Rewrite<'_> {
         let HirExpr::MethodCall(target, method, args) = expr else {
             return;
         };
-        if !args.is_empty() || self.found.methods.contains(method.as_str()) {
+        let observer = matches!(&**target, HirExpr::LoadVar(name) if self.observers.contains(name));
+        if !args.is_empty() || (!observer && self.found.methods.contains(method.as_str())) {
             return;
         }
         let Some(operation) = operation_for(method) else {
@@ -218,6 +229,7 @@ pub fn rewrite(module: &mut HirModule) {
         &mut Rewrite {
             found: &found,
             arc_names: HashSet::new(),
+            observers: HashSet::new(),
         },
     );
 }

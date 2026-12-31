@@ -9638,7 +9638,16 @@ impl<'a> FunctionLoweringContext<'a> {
                     _ => None,
                 }
             }
-            HirExpr::MethodCall(_, method, _) if method == "is_alive" => Some(HirType::Bool),
+            HirExpr::MethodCall(target, method, _)
+                if method == "is_alive"
+                    && (!self.scope.method_owners.contains_key(method)
+                        || matches!(
+                            self.infer_expr_type(target),
+                            Some(HirType::Weak(_) | HirType::Shared(_))
+                        )) =>
+            {
+                Some(HirType::Bool)
+            }
             HirExpr::MethodCall(_, method, _)
                 if adesh_runtime::number_methods::is_question(method)
                     && !self.scope.method_owners.contains_key(method) =>

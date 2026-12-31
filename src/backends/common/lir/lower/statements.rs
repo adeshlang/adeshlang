@@ -396,10 +396,35 @@ fn lower_stmt_parts(
                             } else {
                                 val
                             };
+                        let previous = if matches!(value, HirExpr::NewInstance(..))
+                            && matches!(ctx.drop_kinds.get(name), Some(DropLoweringKind::Owned))
+                            && !ctx.kept_locals.contains(name)
+                            && !lir.globals.contains_key(name)
+                        {
+                            let old = func.alloc_value();
+                            func.push_to_block(
+                                ctx.current_block,
+                                LirInst::LoadVar(old, name.clone()),
+                            );
+                            Some(old)
+                        } else {
+                            None
+                        };
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::StoreVar(name.clone(), stored_val),
                         );
+                        if let Some(old) = previous {
+                            let unused = func.alloc_value();
+                            func.push_to_block(
+                                ctx.current_block,
+                                LirInst::CallBuiltin(
+                                    unused,
+                                    "aot_release_instance".into(),
+                                    vec![old],
+                                ),
+                            );
+                        }
                         if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
                             func.set_var(name.clone(), stored_val);
                         }

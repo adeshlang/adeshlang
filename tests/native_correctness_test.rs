@@ -6469,6 +6469,38 @@ fn texts_are_passed_on_to_untyped_parameters() {
 /// What is thrown belongs to the `catch`, together with a variable that still
 /// holds it: its destructor runs once, after the last use.
 #[test]
+fn replacement_releases_previous_instance_after_construction() {
+    assert_prints(
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        fn g() { let x = new D(1); x = new D(2); print("after", x.n); }
+        g();"#,
+        "drop 1\nafter 2\ndrop 2",
+    );
+    assert_prints(
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        fn g() { let x = new D(1); let a = [x]; x = new D(2); print("kept", a[0].n, x.n); }
+        g();"#,
+        "kept 1 2\ndrop 1\ndrop 2",
+    );
+    assert_prints(
+        r#"class D { n; constructor(n) { if (n == 2) { throw "no"; } this.n = n; } fn drop() { print("drop", this.n); } }
+        fn g() { let x = new D(1); try { x = new D(2); } catch(e) { print("kept", x.n); } }
+        g();"#,
+        "kept 1\ndrop 1",
+    );
+}
+
+#[test]
+fn moved_exception_is_released_by_its_last_binding() {
+    assert_prints(
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        fn g() { try { throw new D(4); } catch (e) { let x = e; print(x.n); } print("end"); }
+        g();"#,
+        "4\ndrop 4\nend",
+    );
+}
+
+#[test]
 fn a_thrown_instance_is_destroyed_once() {
     let class =
         r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }"#;
@@ -6837,6 +6869,29 @@ fn compile_for_aarch64_and_riscv(source: &str) {
             );
         }
     }
+}
+
+#[test]
+fn weak_observer_and_class_method_can_share_a_name() {
+    assert_prints(
+        r#"
+        class N {
+            fn init() { this.n = 3; }
+            fn is_alive() { return 42; }
+        }
+        fn probe() {
+            let n = new N();
+            weak w = n;
+            share x = 3;
+            weak a = x;
+            print(n.is_alive());
+            print(w.is_alive());
+            print(a.is_alive());
+        }
+        probe();
+    "#,
+        "42\ntrue\ntrue",
+    );
 }
 
 #[test]

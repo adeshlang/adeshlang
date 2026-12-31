@@ -344,6 +344,20 @@ impl Interpreter {
         }
         for (env_idx, env) in self.envs.iter().enumerate() {
             for (name, value) in &env.values {
+                // Moving a catch variable into the nested handler leaves
+                // its old slot populated for diagnostics. It no longer owns
+                // the instance. Keep captured slots and borrowed receivers
+                // conservative, and still check every other live alias.
+                if matches!(value, Value::Instance(_))
+                    && !env.is_captured
+                    && !BORROWED_RECEIVERS.contains(&name.as_str())
+                    && env
+                        .ownership
+                        .get(name)
+                        .is_some_and(|owner| owner.is_moved())
+                {
+                    continue;
+                }
                 if let Some((skip_env, skip_name)) = skip_binding {
                     if env_idx == skip_env && name == skip_name {
                         continue;

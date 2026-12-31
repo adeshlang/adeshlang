@@ -4216,6 +4216,14 @@ pub(crate) fn quick_element(container: u64, index: i64) -> Option<QuickElement> 
             items.get(position(index, items.len())?)?
         }
         RuntimeValue::String(text) => {
+            if index < 0 {
+                let index = position(index, shard.text_length(container)?)?;
+                let found = shard.char_at(container, index)?;
+                return Some(match u8::try_from(found) {
+                    Ok(byte @ 1..=127) => QuickElement::Word(immediate::ascii_string(byte)),
+                    _ => QuickElement::Value(RuntimeValue::String(found.to_string())),
+                });
+            }
             let index = usize::try_from(index).ok()?;
             // Known from the last read, without looking for the text again.
             if shard.text.handle == container
@@ -8329,6 +8337,12 @@ mod audit_tests {
     #[test]
     fn quick_index_preserves_short_text_and_negative_bounds() {
         locked(|| {
+            let text = str_handle("a long text 日本語");
+            assert!(
+                matches!(quick_element(text,-2),Some(QuickElement::Value(RuntimeValue::String(s))) if s=="本")
+            );
+            assert!(quick_element(text, i64::MIN).is_none());
+            aot_free_handle(text);
             let arr = aot_store_value(RuntimeValue::Array(
                 vec![RuntimeValue::String("x".into()), RuntimeValue::Int(27)].into(),
             ));

@@ -2150,7 +2150,11 @@ impl<'a> FunctionLoweringContext<'a> {
             .local_vars
             .iter()
             .any(|(name, (s, _))| *s == slot && self.param_names.contains(name));
-        if counted && owned && !is_param && self.coro_frame_slot.is_none() {
+        let replace_instance = self.uses_jit_values()
+            && matches!(expr, HirExpr::NewInstance(..))
+            && matches!(ty, Some(HirType::Class(_) | HirType::Instance(_)))
+            && self.is_instance(expr);
+        if (counted || replace_instance) && owned && !is_param && self.coro_frame_slot.is_none() {
             let old = self.func.alloc_vreg();
             self.emit(MachineInstruction::Move {
                 dst: MachineOperand::Register(MachineRegister::Virtual(old)),
@@ -2161,7 +2165,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 dst: MachineOperand::StackSlot(slot),
                 src: MachineOperand::Register(MachineRegister::Virtual(value)),
             });
-            if let Some(&(release, _)) = self.mixed_slots.get(&slot) {
+            if replace_instance {
+                self.emit_call_with_args("aot_release_instance", &[old]);
+            } else if let Some(&(release, _)) = self.mixed_slots.get(&slot) {
                 self.emit_call_with_args(release, &[old]);
             } else if matches!(ty, Some(HirType::String)) {
                 self.unless_short_text(old, |ctx| {

@@ -5208,7 +5208,19 @@ impl Interpreter {
                     return true;
                 }
                 // Update the existing binding in place without allocating a key.
-                *self.envs[id].values.get_mut(name).expect("binding exists") = v;
+                let displaced = std::mem::replace(
+                    self.envs[id].values.get_mut(name).expect("binding exists"),
+                    v,
+                );
+                // Assignment has succeeded and the new owner is visible to
+                // reentrant code. Never destroy an alias held by a temporary.
+                if let Value::Instance(old) = displaced
+                    && Arc::strong_count(&old.lifetime) == 1
+                    && let Err(error) = self.discard_popped_instance(&old)
+                {
+                    LAST_ASSIGN_ERROR.with(|cell| *cell.borrow_mut() = Some(error));
+                    return false;
+                }
                 return true;
             }
             c = self.envs[id].enclosing;

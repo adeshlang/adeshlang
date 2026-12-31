@@ -7,6 +7,39 @@ use std::collections::VecDeque;
 
 pub struct GarbageCollector;
 
+/// Only remove imports with positive evidence of dead use and no live use.
+/// Explicit imports without relocations and loader-managed data stay intact.
+pub(crate) fn dead_imports(objects: &[ObjectFile], imports: &[String]) -> HashSet<String> {
+    let candidates: HashSet<_> = imports.iter().map(String::as_str).collect();
+    let mut dead = HashSet::default();
+    let mut live = HashSet::default();
+    for obj in objects {
+        for section in &obj.sections {
+            let seen = if section.is_live {
+                &mut live
+            } else {
+                &mut dead
+            };
+            for r in &section.relocations {
+                let indexed = r.symbol_index.and_then(|i| obj.symbols.get(i));
+                for name in
+                    std::iter::once(r.symbol_name.as_str()).chain(indexed.map(|s| s.name.as_str()))
+                {
+                    if candidates.contains(name) {
+                        seen.insert(name);
+                    }
+                    if let Some(import) = name.strip_prefix("__got_")
+                        && candidates.contains(import)
+                    {
+                        seen.insert(import);
+                    }
+                }
+            }
+        }
+    }
+    dead.difference(&live).map(|s| (*s).to_owned()).collect()
+}
+
 /// The sections to keep, by file and position in the file.
 struct LiveSections {
     files: Vec<Vec<bool>>,
@@ -544,6 +577,23 @@ mod tests {
         GarbageCollector::collect_dead_sections(&mut objects, &["main".to_string()], false);
         let live: Vec<bool> = objects[0].sections.iter().map(|s| s.is_live).collect();
         assert_eq!(live, [true, false, true, true, false, true]);
+    }
+
+    #[test]
+    fn imports_follow_live_relocations_and_preserve_explicit_roots() {
+        let mut obj = object_with_funcs("test.o", 0, &[("main", true), ("unused", false)]);
+        for (section, name) in [(0, "__got_puts"), (1, "puts"), (1, "getenv")] {
+            obj.sections[section].relocations.push(Relocation::new(
+                0,
+                name,
+                RelocationKind::PcRelative32,
+                -4,
+            ));
+        }
+        obj.sections[1].is_live = false;
+        let removed = super::dead_imports(&[obj], &["puts".into(), "getenv".into(), "exit".into()]);
+        assert_eq!(removed.len(), 1);
+        assert!(removed.contains("getenv"));
     }
 
     #[test]
