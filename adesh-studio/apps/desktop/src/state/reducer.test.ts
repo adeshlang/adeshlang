@@ -166,4 +166,31 @@ describe('git, github, and run mode transitions', () => {
     expect(selectUiState(state).adob).toBeNull();
     expect(selectUiState(state).adl).toBeNull();
   });
+
+  it('tracks build history per workspace and ignores stale replies', () => {
+    const run = { id: 'r1', document_path: 'main.adesh', mode: 'interpreter', exit_code: 0, cancelled: false, timed_out: false, wall_duration_ms: 42, started_at_ms: 1000 };
+    let state = reduceStudio(loaded(), { type: 'buildHistoryLoaded', workspaceId: 'stale', runs: [run] });
+    expect(selectUiState(state).buildHistory).toEqual([]);
+    state = reduceStudio(state, { type: 'buildHistoryLoaded', workspaceId: workspace.workspace_id, runs: [run] });
+    expect(selectUiState(state).buildHistory).toEqual([run]);
+    state = reduceStudio(state, { type: 'workspaceClosed' });
+    expect(selectUiState(state).buildHistory).toEqual([]);
+  });
+
+  it('stores embedded board registry and parsed test reports', () => {
+    const board = {
+      id: 'b1', name: 'Cortex-M4F', mcu: 'M4F', arch: 'thumbv7em-none-eabihf', isa: 'Thumb-2',
+      abi: 'eabihf', cpu_features: [], memory_map: [], required_toolchain: 'adesh',
+      flashing_method: null, debug_probe: null, support_state: 'experimental' as const,
+      verification_evidence: null, limitations: ['return-only'],
+    };
+    const report = {
+      schema_version: null, total: 1, passed: 1, failed: 0, skipped: 0,
+      tests: [{ name: 'ok_test', status: 'passed' as const, duration_ms: 1.0, message: null, stack_trace: null, file: null, line: null }],
+    };
+    let state = reduceStudio(loaded(), { type: 'boardsLoaded', boards: [board] });
+    expect(selectUiState(state).boards).toEqual([board]);
+    state = reduceStudio(state, { type: 'testReportLoaded', report });
+    expect(selectUiState(state).testReport?.passed).toBe(1);
+  });
 });

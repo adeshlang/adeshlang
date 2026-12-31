@@ -9,6 +9,11 @@
   import GitPanel from './panels/GitPanel.svelte';
   import GitHubPanel from './panels/GitHubPanel.svelte';
   import AdlPanel from './panels/AdlPanel.svelte';
+  import BuildHistoryPanel from './panels/BuildHistoryPanel.svelte';
+  import BoardsPanel from './panels/BoardsPanel.svelte';
+  import TestExplorerPanel from './panels/TestExplorerPanel.svelte';
+  import RenamePreviewPanel from './panels/RenamePreviewPanel.svelte';
+  import { summarizeWorkspaceEdit, type WorkspaceEditPreview } from './editor/workspaceEditPreview';
   import TerminalView from './terminal/TerminalView.svelte';
   import AnsiOutput from './terminal/AnsiOutput.svelte';
   import { StudioController, type LocalDocument } from './controller';
@@ -25,13 +30,15 @@
 
   type EditorCommand = EditorCommandName;
   type View = 'files' | 'search' | 'git' | 'github' | 'packages' | 'outline' | 'tools';
-  type PanelTab = 'terminal' | 'output' | 'problems' | 'references';
+  type PanelTab = 'terminal' | 'output' | 'problems' | 'references' | 'history' | 'tests' | 'boards';
   interface Command { id: string; label: string; group: string; key?: string; enabled?: boolean; run: () => void }
 
   const controller = new StudioController(nativeTransport);
   const model = controller.state;
 
   let view = $state<View>('files');
+  let renamePreview = $state<WorkspaceEditPreview | null>(null);
+  let renamePreviewSymbol = $state('');
   let sidebarVisible = $state(true);
   let sidebarWidth = $state(268);
   let panelVisible = $state(true);
@@ -363,8 +370,29 @@
       { id: 'go.next', group: 'Go', label: 'Next Editor', key: 'Ctrl+Tab', enabled: $model.documents.length > 1, run: () => cycleTab(1) },
       { id: 'go.prev', group: 'Go', label: 'Previous Editor', key: 'Ctrl+Shift+Tab', enabled: $model.documents.length > 1, run: () => cycleTab(-1) },
       { id: 'go.problems', group: 'Go', label: 'Problems', key: 'Ctrl+Shift+M', run: () => showPanel('problems') },
+      { id: 'go.tests', group: 'Go', label: 'Test Explorer', run: () => showPanel('tests') },
+      { id: 'go.boards', group: 'Go', label: 'Embedded Board Registry', run: () => { showPanel('boards'); if (!$model.boards.length) void controller.loadBoards().catch(() => {}); } },
+      { id: 'go.renamePreview', group: 'Go', label: 'Rename Symbol Preview (ALS)', enabled: doc && trusted && !!$model.language && languageId(active?.relative_path ?? '') === 'adesh', run: () => {
+        const name = window.prompt('Preview rename to symbol name:');
+        if (!name?.trim() || !$model.activeId) return;
+        const id = $model.activeId;
+        work(async () => {
+          const edit = await controller.renameSymbol(id, Math.max(0, cursor.line - 1), Math.max(0, cursor.column - 1), name.trim());
+          renamePreviewSymbol = name.trim();
+          renamePreview = summarizeWorkspaceEdit(edit);
+          panelVisible = true;
+        });
+      } },
       { id: 'go.fold', group: 'Go', label: 'Fold Region', key: 'Ctrl+Shift+[', enabled: doc, run: () => editorDo('fold') },
       { id: 'go.unfold', group: 'Go', label: 'Unfold Region', key: 'Ctrl+Shift+]', enabled: doc, run: () => editorDo('unfold') },
+      { id: 'go.foldAll', group: 'Go', label: 'Fold All Regions', enabled: doc, run: () => editorDo('foldAll') },
+      { id: 'go.unfoldAll', group: 'Go', label: 'Unfold All Regions', enabled: doc, run: () => editorDo('unfoldAll') },
+      { id: 'edit.sortAsc', group: 'Edit', label: 'Sort Lines Ascending', enabled: doc && active?.recovery_text === null, run: () => editorDo('sortLinesAsc') },
+      { id: 'edit.sortDesc', group: 'Edit', label: 'Sort Lines Descending', enabled: doc && active?.recovery_text === null, run: () => editorDo('sortLinesDesc') },
+      { id: 'edit.trimWhitespace', group: 'Edit', label: 'Trim Trailing Whitespace', enabled: doc && active?.recovery_text === null, run: () => editorDo('trimTrailingWhitespace') },
+      { id: 'edit.dedupeLines', group: 'Edit', label: 'Remove Duplicate Lines', enabled: doc && active?.recovery_text === null, run: () => editorDo('deduplicateLines') },
+      { id: 'edit.joinLines', group: 'Edit', label: 'Join Lines', enabled: doc && active?.recovery_text === null, run: () => editorDo('joinLines') },
+      { id: 'file.copyRelPath', group: 'File', label: 'Copy Relative File Path', enabled: doc && !!active, run: () => { if (active) { void navigator.clipboard?.writeText(active.relative_path); controller.setStatus(`Copied ${active.relative_path}`); } } },
       { id: 'run.run', group: 'Run', label: `Run Saved File (${$model.runMode})`, key: 'F5', enabled: doc && trusted && !$model.running && canRunMode($model.runMode, active?.relative_path), run: () => run($model.runMode) },
       { id: 'run.check', group: 'Run', label: 'Check File (adesh check)', key: 'Ctrl+Shift+B', enabled: doc && trusted && !$model.running && canRunMode('check', active?.relative_path), run: () => run('check') },
       { id: 'run.buildDev', group: 'Run', label: 'Build Dev Executable (O0)', enabled: doc && trusted && !$model.running && !!active?.relative_path.endsWith('.adesh'), run: () => run('build_dev') },
@@ -697,6 +725,7 @@
         <div class="editor-area">
           <AdobView adob={$model.adob} fontSize={$model.settings.font_size} busy={$model.busy}
             onmode={mode => { const eid = $model.adob!.entryId; work(() => controller.inspectAdob(eid, mode)); }}
+            onhex={(offset, length) => { const eid = $model.adob!.entryId; work(async () => { await controller.inspectAdobHex(eid, offset, length); }); }}
             onclose={() => controller.closeAdob()} />
         </div>
       {:else if $model.gitDiff}
@@ -776,6 +805,9 @@
               <button role="tab" aria-selected={panelTab === 'output'} class={{ selected: panelTab === 'output' }} onclick={() => { panelTab = 'output'; }}>Output{#if $model.running}<span class="status-dot connected"></span>{/if}</button>
               <button role="tab" aria-selected={panelTab === 'problems'} class={{ selected: panelTab === 'problems' }} onclick={() => { panelTab = 'problems'; }}>Problems <span class={["count", { danger: errorCount > 0 }]}>{problemCount}</span></button>
               <button role="tab" aria-selected={panelTab === 'references'} class={{ selected: panelTab === 'references' }} onclick={() => { panelTab = 'references'; }}>References{#if $model.references}<span class="count">{$model.references.items.length}</span>{/if}</button>
+              <button role="tab" aria-selected={panelTab === 'history'} class={{ selected: panelTab === 'history' }} onclick={() => { panelTab = 'history'; void controller.loadBuildHistory().catch(() => {}); }}>History{#if $model.buildHistory.length}<span class="count">{$model.buildHistory.length}</span>{/if}</button>
+              <button role="tab" aria-selected={panelTab === 'tests'} class={{ selected: panelTab === 'tests' }} onclick={() => { panelTab = 'tests'; }}>Tests{#if $model.testReport}<span class={["count", { danger: $model.testReport.failed > 0 }]}>{$model.testReport.total}</span>{/if}</button>
+              <button role="tab" aria-selected={panelTab === 'boards'} class={{ selected: panelTab === 'boards' }} onclick={() => { panelTab = 'boards'; if (!$model.boards.length) void controller.loadBoards().catch(() => {}); }}>Boards{#if $model.boards.length}<span class="count">{$model.boards.length}</span>{/if}</button>
             </div>
             {#if panelTab === 'terminal'}
               <div class="terminal-sessions">
@@ -790,6 +822,14 @@
               <button class="panel-clear" onclick={() => controller.clearOutput()} disabled={$model.running || !$model.output}>Clear</button>
             {:else if panelTab === 'references'}
               <span class="panel-caption">{$model.references ? $model.references.label : 'Press Shift+F12 on a symbol'}</span>
+            {:else if panelTab === 'history'}
+              <span class="panel-caption">Recorded runs (up to 200 per workspace)</span>
+              <button class="panel-clear" onclick={() => work(async () => { await controller.loadBuildHistory(); })} disabled={$model.busy || !$model.workspace}>Refresh</button>
+            {:else if panelTab === 'tests'}
+              <span class="panel-caption">Structured adesh test reports</span>
+            {:else if panelTab === 'boards'}
+              <span class="panel-caption">Audited embedded target capability registry</span>
+              <button class="panel-clear" onclick={() => work(async () => { await controller.loadBoards(); })} disabled={$model.busy}>Refresh</button>
             {:else}
               <span class="panel-caption">{$model.language ? 'From installed ALS' : 'ALS not connected'}</span>
             {/if}
@@ -821,6 +861,23 @@
                 {/each}
                 {#if !$model.references?.items.length}<p class="no-problems">{$model.references ? 'No references found.' : 'Connect ALS and press Shift+F12 on a symbol to find references.'}</p>{/if}
               </div>
+            {:else if panelTab === 'history'}
+              <div class="problems-panel">
+                <BuildHistoryPanel runs={$model.buildHistory} busy={$model.busy} hasWorkspace={!!$model.workspace}
+                  onopen={path => work(async () => { await controller.openPath(path); })}
+                  onrefresh={() => work(async () => { await controller.loadBuildHistory(); })} />
+              </div>
+            {:else if panelTab === 'tests'}
+              <div class="problems-panel">
+                <TestExplorerPanel report={$model.testReport} running={$model.running} {trusted} hasActiveDoc={!!$model.activeId}
+                  onrun={() => run('test')}
+                  onparseoutput={() => work(async () => { await controller.parseTestReport($model.output); })} />
+              </div>
+            {:else if panelTab === 'boards'}
+              <div class="problems-panel">
+                <BoardsPanel boards={$model.boards} busy={$model.busy}
+                  onrefresh={() => work(async () => { await controller.loadBoards(); })} />
+              </div>
             {:else if panelTab === 'problems'}
               <div class="problems-panel">
                 {#each $model.documents as document}{#each $model.diagnostics[document.document_id] ?? [] as diagnostic}
@@ -828,6 +885,9 @@
                 {/each}{/each}
                 {#if !problemCount}<p class="no-problems">{$model.language ? 'No diagnostics reported for open documents.' : 'Start ALS in a trusted workspace to receive diagnostics.'}</p>{/if}
               </div>
+            {/if}
+            {#if renamePreview}
+              <RenamePreviewPanel preview={renamePreview} symbolName={renamePreviewSymbol} onclose={() => { renamePreview = null; }} />
             {/if}
           </div>
         </section>

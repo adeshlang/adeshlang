@@ -224,3 +224,40 @@ it('toggleAutoSave switches between off and after_delay', async () => {
   await controller.toggleAutoSave();
   expect(get(controller.state).settings.auto_save).toBe('off');
 });
+
+it('clamps inspectAdobHex bounds and activates hex view without trusting workspace', async () => {
+  const calls: Action[] = [];
+  const transport: Transport = async (action) => {
+    calls.push(action);
+    if (action.kind === 'state') {
+      return { kind: 'state', workspace: { workspace_id: 'w', name: 'Demo', root: '/demo', trusted: false, trust_decided: false }, documents: [], recents: [], settings: { theme: 'dark', font_size: 14, font_family: 'cascadia', font_ligatures: true, word_wrap: false, tab_size: 4, format_on_save: false, auto_save: 'off', auto_save_delay_ms: 1000 } };
+    }
+    if (action.kind === 'inspect_adob_hex') {
+      return { kind: 'adob_hex', page: { path: 'out.adob', total_bytes: 16, offset: action.offset, length: 16, hex_lines: ['00000000  41 44 4f 42  |ADOB|'], truncated: false } };
+    }
+    if (action.kind === 'list') return { kind: 'entries', page: { entries: [], next_offset: null } };
+    if (action.kind === 'tools') return { kind: 'tools', tools: [] };
+    if (action.kind === 'ready') return { kind: 'ready', elapsed_ms: 1 };
+    return { kind: 'done' };
+  };
+  const controller = new StudioController(transport);
+  controllers.push(controller);
+  await controller.initialize();
+  await controller.inspectAdobHex('e1', -50, 99999);
+  const req = calls.find(c => c.kind === 'inspect_adob_hex');
+  expect(req).toEqual({ kind: 'inspect_adob_hex', entry_id: 'e1', offset: 0, length: 4096 });
+  expect(get(controller.state).adob?.hexActive).toBe(true);
+  expect(get(controller.state).adob?.hexPage?.path).toBe('out.adob');
+});
+
+it('returns null from extended ALS methods when server is disconnected', async () => {
+  const { controller } = fixture();
+  await controller.initialize();
+  expect(await controller.documentHighlight('doc', 0, 0)).toBeNull();
+  expect(await controller.foldingRanges('doc')).toBeNull();
+  expect(await controller.semanticTokens('doc')).toBeNull();
+  expect(await controller.inlayHints('doc', 0, 10)).toBeNull();
+  expect(await controller.prepareRename('doc', 0, 0)).toBeNull();
+  expect(await controller.renameSymbol('doc', 0, 0, 'renamed')).toBeNull();
+  expect(await controller.codeActions('doc', 0, 0, 0, 1)).toBeNull();
+});

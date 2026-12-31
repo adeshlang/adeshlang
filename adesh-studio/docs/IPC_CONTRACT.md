@@ -44,8 +44,8 @@ Unknown `Action` tags and unknown fields are rejected via `#[serde(deny_unknown_
 | Workspace | `choose_workspace`, `new_workspace`, `close_workspace`, `open_recent`, `trust`, `restrict` |
 | Explorer / Search | `list`, `create_entry`, `rename_entry`, `delete_entry`, `find_files`, `search_text` |
 | Documents | `open`, `open_path`, `reload_document`, `change`, `save`, `close_document`, `recovery` |
-| Language (ALS) | `connect_als`, `stop_als`, `hover`, `complete`, `signature_help`, `definition`, `references`, `symbols`, `workspace_symbols` |
-| Run & Toolchain | `run`, `run_task` (`interpreter`, `native_jit`, `adesh_jit`, `build_dev` `-O0`, `check`, `test` + bounded `args`), `format` (`adesh format --indent 4`), `cancel_run`, `doctor`, `inspect_adob` (`inspect`, `validate`, `symbols`, `sections`, `relocations`) |
+| Language (ALS) | `connect_als`, `stop_als`, `hover`, `complete`, `signature_help`, `definition`, `references`, `document_highlight`, `folding_range`, `semantic_tokens`, `inlay_hints`, `prepare_rename`, `rename`, `code_actions`, `symbols`, `workspace_symbols` (optional providers gated on negotiated `initialize.capabilities`) |
+| Run & Toolchain | `run`, `run_task` (`interpreter`, `native_jit`, `adesh_jit`, `build_dev` `-O0`, `check`, `test` + bounded `args`), `build_history` (persisted per-workspace runs, max 200), `format` (`adesh format --indent <tab_size>`), `cancel_run`, `doctor`, `inspect_adob` (`inspect`, `validate`, `symbols`, `sections`, `relocations`), `inspect_adob_hex` (bounds-checked read-only hex page, max 4 KiB) |
 | Terminal | `terminal_start`, `terminal_write`, `terminal_read`, `terminal_resize`, `terminal_close` |
 | Git | `git_status`, `git_init`, `git_diff`, `git_stage`, `git_stage_all`, `git_unstage`, `git_discard`, `git_commit`, `git_log`, `git_checkout`, `git_create_branch`, `git_pull`, `git_push` |
 | GitHub (`gh`) | `git_hub_info`, `git_hub_create_pr` |

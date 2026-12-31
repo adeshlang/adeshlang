@@ -5,7 +5,7 @@
     highlightSpecialChars, drawSelection, dropCursor, hoverTooltip } from '@codemirror/view';
   import { defaultKeymap, history, historyKeymap, indentWithTab,
     undo, redo, selectAll, toggleComment, moveLineUp, moveLineDown, copyLineDown, copyLineUp } from '@codemirror/commands';
-  import { bracketMatching, foldGutter, foldKeymap, foldCode, unfoldCode, indentOnInput, indentUnit } from '@codemirror/language';
+  import { bracketMatching, foldGutter, foldKeymap, foldCode, unfoldCode, foldAll, unfoldAll, indentOnInput, indentUnit } from '@codemirror/language';
   import { searchKeymap, highlightSelectionMatches, openSearchPanel, selectNextOccurrence } from '@codemirror/search';
   import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap,
     type CompletionContext, type Completion, type CompletionResult } from '@codemirror/autocomplete';
@@ -17,11 +17,13 @@
   import { offsetAt, plainHover } from './positions';
   import { renderHoverDom } from './hoverMarkdown';
   import { isLightTheme } from '../appearance';
+  import { deduplicateLines, joinLines, sortLines, trimTrailingWhitespace } from './textTransforms';
 
   export type EditorCommandName =
     | 'find' | 'replace' | 'undo' | 'redo' | 'selectAll'
-    | 'fold' | 'unfold' | 'comment' | 'selectNext'
-    | 'moveLineUp' | 'moveLineDown' | 'copyLineDown' | 'copyLineUp';
+    | 'fold' | 'unfold' | 'foldAll' | 'unfoldAll' | 'comment' | 'selectNext'
+    | 'moveLineUp' | 'moveLineDown' | 'copyLineDown' | 'copyLineUp'
+    | 'sortLinesAsc' | 'sortLinesDesc' | 'trimTrailingWhitespace' | 'deduplicateLines' | 'joinLines';
 
   interface Props {
     document: LocalDocument;
@@ -198,15 +200,35 @@
       case 'selectAll': selectAll(view); break;
       case 'fold': foldCode(view); break;
       case 'unfold': unfoldCode(view); break;
+      case 'foldAll': foldAll(view); break;
+      case 'unfoldAll': unfoldAll(view); break;
       case 'comment': toggleComment(view); break;
       case 'selectNext': selectNextOccurrence(view); break;
       case 'moveLineUp': moveLineUp(view); break;
       case 'moveLineDown': moveLineDown(view); break;
       case 'copyLineDown': copyLineDown(view); break;
       case 'copyLineUp': copyLineUp(view); break;
+      case 'sortLinesAsc': applyTransform(view, t => sortLines(t, 'asc')); break;
+      case 'sortLinesDesc': applyTransform(view, t => sortLines(t, 'desc')); break;
+      case 'trimTrailingWhitespace': applyTransform(view, trimTrailingWhitespace, true); break;
+      case 'deduplicateLines': applyTransform(view, deduplicateLines); break;
+      case 'joinLines': applyTransform(view, joinLines); break;
     }
     view.focus();
   });
+
+  function applyTransform(editor: EditorView, fn: (input: string) => string, wholeDocIfEmpty = false) {
+    if (readOnly) return;
+    const sel = editor.state.selection.main;
+    const useDoc = sel.empty && wholeDocIfEmpty;
+    const from = useDoc ? 0 : editor.state.doc.lineAt(sel.from).from;
+    const to = useDoc ? editor.state.doc.length : editor.state.doc.lineAt(sel.to).to;
+    const before = editor.state.doc.sliceString(from, to);
+    const after = fn(before);
+    if (after !== before) {
+      editor.dispatch({ changes: { from, to, insert: after } });
+    }
+  }
 </script>
 
 <div class="editor-host" bind:this={container} style:font-size="{settings.font_size}px"></div>

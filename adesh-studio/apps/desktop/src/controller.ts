@@ -336,12 +336,115 @@ export class StudioController {
     return report;
   }
 
+  async loadBuildHistory(limit = 50) {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) return [];
+    const clamped = Math.min(200, Math.max(1, Math.floor(limit)));
+    const runs = expect(await this.rpc({ kind: 'build_history', limit: clamped }, workspaceId), 'build_history').runs;
+    this.store.dispatch({ type: 'buildHistoryLoaded', workspaceId, runs });
+    return runs;
+  }
+
+  async loadBoards() {
+    const boards = expect(await this.rpc({ kind: 'embedded_boards' }), 'embedded_boards').boards;
+    this.store.dispatch({ type: 'boardsLoaded', boards });
+    return boards;
+  }
+
+  async parseTestReport(rawJson: string) {
+    const report = expect(await this.rpc({ kind: 'parse_test_report', raw_json: rawJson }), 'test_report').report;
+    this.store.dispatch({ type: 'testReportLoaded', report });
+    return report;
+  }
+
   async inspectAdob(entryId: string, mode: AdobMode = 'inspect') {
     const workspaceId = this.current.workspace?.workspace_id;
     if (!workspaceId) throw new Error('Open a workspace folder first.');
     if (!this.current.workspace?.trusted) throw new Error('Trust this workspace before inspecting ADOB binaries.');
+    const prevHex = this.current.adob?.entryId === entryId ? this.current.adob.hexPage ?? null : null;
     const report = expect(await this.rpc({ kind: 'inspect_adob', entry_id: entryId, mode }, workspaceId), 'adob_report');
-    this.store.dispatch({ type: 'adobOpened', workspaceId, adob: { entryId, path: report.path, mode: report.mode, output: report.output } });
+    this.store.dispatch({ type: 'adobOpened', workspaceId, adob: { entryId, path: report.path, mode: report.mode, output: report.output, hexPage: prevHex, hexActive: false } });
+  }
+
+  async inspectAdobHex(entryId: string, offset = 0, length = 1024) {
+    const workspaceId = this.current.workspace?.workspace_id;
+    if (!workspaceId) throw new Error('Open a workspace folder first.');
+    const clampedOffset = Math.max(0, Math.floor(offset));
+    const clampedLength = Math.min(4096, Math.max(1, Math.floor(length)));
+    const page = expect(await this.rpc({ kind: 'inspect_adob_hex', entry_id: entryId, offset: clampedOffset, length: clampedLength }, workspaceId), 'adob_hex').page;
+    const prev = this.current.adob?.entryId === entryId ? this.current.adob : null;
+    this.store.dispatch({
+      type: 'adobOpened',
+      workspaceId,
+      adob: { entryId, path: page.path, mode: prev?.mode ?? 'inspect', output: prev?.output ?? '', hexPage: page, hexActive: true },
+    });
+    return page;
+  }
+
+  async documentHighlight(id: string, line: number, character: number) {
+    if (this.current.language.phase !== 'connected' || !this.current.workspace?.trusted) return null;
+    await this.flush(id);
+    const doc = this.current.documents.byId[id];
+    if (!doc) return null;
+    return expect(await this.rpc({ kind: 'document_highlight', document_id: id, version: doc.server.version, line, character }), 'language_result').data;
+  }
+
+  async foldingRanges(id: string) {
+    if (this.current.language.phase !== 'connected' || !this.current.workspace?.trusted) return null;
+    await this.flush(id);
+    const doc = this.current.documents.byId[id];
+    if (!doc) return null;
+    return expect(await this.rpc({ kind: 'folding_range', document_id: id, version: doc.server.version }), 'language_result').data;
+  }
+
+  async semanticTokens(id: string) {
+    if (this.current.language.phase !== 'connected' || !this.current.workspace?.trusted) return null;
+    await this.flush(id);
+    const doc = this.current.documents.byId[id];
+    if (!doc) return null;
+    return expect(await this.rpc({ kind: 'semantic_tokens', document_id: id, version: doc.server.version }), 'language_result').data;
+  }
+
+  async inlayHints(id: string, startLine: number, endLine: number) {
+    if (this.current.language.phase !== 'connected' || !this.current.workspace?.trusted) return null;
+    await this.flush(id);
+    const doc = this.current.documents.byId[id];
+    if (!doc) return null;
+    return expect(await this.rpc({ kind: 'inlay_hints', document_id: id, version: doc.server.version, start_line: startLine, end_line: endLine }), 'language_result').data;
+  }
+
+  async prepareRename(id: string, line: number, character: number) {
+    if (this.current.language.phase !== 'connected' || !this.current.workspace?.trusted) return null;
+    await this.flush(id);
+    const doc = this.current.documents.byId[id];
+    if (!doc) return null;
+    return expect(await this.rpc({ kind: 'prepare_rename', document_id: id, version: doc.server.version, line, character }), 'language_result').data;
+  }
+
+  async renameSymbol(id: string, line: number, character: number, newName: string) {
+    if (this.current.language.phase !== 'connected' || !this.current.workspace?.trusted) return null;
+    const trimmed = newName.trim();
+    if (!trimmed) throw new Error('Enter a non-empty symbol name.');
+    await this.flush(id);
+    const doc = this.current.documents.byId[id];
+    if (!doc) return null;
+    return expect(await this.rpc({ kind: 'rename', document_id: id, version: doc.server.version, line, character, new_name: trimmed }), 'language_result').data;
+  }
+
+  async codeActions(id: string, startLine: number, startCharacter: number, endLine: number, endCharacter: number) {
+    if (this.current.language.phase !== 'connected' || !this.current.workspace?.trusted) return null;
+    await this.flush(id);
+    const doc = this.current.documents.byId[id];
+    if (!doc) return null;
+    return expect(await this.rpc({
+      kind: 'code_actions',
+      document_id: id,
+      version: doc.server.version,
+      start_line: startLine,
+      start_character: startCharacter,
+      end_line: endLine,
+      end_character: endCharacter,
+    }), 'language_result').data;
   }
 
   closeAdob() { this.store.dispatch({ type: 'adobClosed' }); }
@@ -623,7 +726,11 @@ export class StudioController {
     if (this.disposed) return;
     switch (event.kind) {
       case 'close_requested': void this.prepareClose(event.close_id); break;
-      case 'output': case 'job_finished': this.store.dispatch({ type: 'jobEvent', event }); break;
+      case 'output': this.store.dispatch({ type: 'jobEvent', event }); break;
+      case 'job_finished':
+        this.store.dispatch({ type: 'jobEvent', event });
+        void this.loadBuildHistory().catch(() => {});
+        break;
       case 'language_stopped':
         if (this.current.language.phase === 'connecting' && this.earlyStops.size < 16) this.earlyStops.add(event.session_id);
         this.store.dispatch({ type: 'languageExited', sessionId: event.session_id, message: event.message });

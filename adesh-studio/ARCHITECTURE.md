@@ -1,7 +1,9 @@
 # Adesh Studio architecture
 
-Status: proposed design, Phase 0. No desktop application is implemented yet.
-Audit date: 2026-12-30. Toolchain source baseline:
+Status: design baseline updated alongside implemented v1 desktop app (`studio-core`,
+`studio-toolchain`, `apps/desktop`). See [README.md](README.md) and
+[docs/IPC_CONTRACT.md](docs/IPC_CONTRACT.md) for the exact implemented surface.
+Initial audit date: 2026-12-30. Toolchain source baseline:
 `7c79f5b00d3fe00a38c71c0cdbbd161e68318cc3`.
 
 Read [AUDIT.md](AUDIT.md) and [FEATURE_MATRIX.md](FEATURE_MATRIX.md) before treating

@@ -1,7 +1,6 @@
 # Persistence and recovery
 
-Status: initial implementation in progress. The earlier Phase 0 handwritten SQL
-proposal is superseded by **SeaORM entities and Rust-defined migrations**.
+Status: implemented via **SeaORM entities and Rust-defined migrations**.
 There is no application SQL file, raw SQL query path, or rusqlite dependency.
 
 ## Ownership and locations
@@ -31,19 +30,22 @@ Downgrades are explicitly refused because they could destroy recovery data.
 
 | Entity | Key and contents |
 |---|---|
-| `workspaces` | Opaque ID; unique canonical root; display name; last-opened time |
+| `workspaces` | Opaque ID; unique canonical root; display name; last-opened time; nullable `trust_decision` |
 | `documents` | Opaque ID; workspace/path unique key; UTF-8 encoding/newlines; saved version/fingerprint |
 | `recovery_snapshots` | Document/version composite key; saved-base fingerprint; UTF-8 bytes and length; timestamp |
+| `build_runs` | Opaque ID; workspace FK; document path; run mode; exit code/cancelled/timed_out; wall duration; timestamp (retained up to 200 rows per workspace) |
 | `seaql_migrations` | Framework-managed applied migration names and timestamps |
 
-Entity definitions are in `crates/studio-core/src/entities.rs`. The initial
-migration is in `crates/studio-core/src/migration.rs`. It includes cascading
-foreign keys and encoding, newline, nonnegative version/size constraints.
+Entity definitions are in `crates/studio-core/src/entities.rs`. Migrations are in
+`crates/studio-core/src/migration.rs` (`m20260801_000001_initial`,
+`m20261231_000002_workspace_trust`, `m20261231_000003_build_runs`). They include cascading foreign keys and
+encoding, newline, nonnegative version/size constraints.
 Source buffers are bounded to 2 MiB and checked before ORM insertion. Text IDs
 are host-generated. Path strings are data, never filesystem authority.
 
-Workspace trust is intentionally session-only in this milestone. It is not
-recovered from database paths or project settings.
+Workspace trust is persisted per workspace via `trust_decision` in `workspaces`
+(added by migration `m20261231_000002_workspace_trust`), never read from project
+TOML files or untrusted workspace metadata.
 
 Future consumers will add layout, recent-file and run-history entities through
 new Rust migrations. Those tables are not created speculatively. Layout restore,

@@ -1,4 +1,4 @@
-use crate::entities::{document, recovery, workspace};
+use crate::entities::{build_run, document, recovery, workspace};
 use sea_orm::{DbBackend, Schema, sea_query::Expr};
 use sea_orm_migration::prelude::*;
 
@@ -7,7 +7,32 @@ pub struct Migrator;
 #[async_trait::async_trait]
 impl MigratorTrait for Migrator {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(Initial), Box::new(WorkspaceTrust)]
+        vec![Box::new(Initial), Box::new(WorkspaceTrust), Box::new(BuildRuns)]
+    }
+}
+
+struct BuildRuns;
+
+impl MigrationName for BuildRuns {
+    fn name(&self) -> &str { "m20261231_000003_build_runs" }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for BuildRuns {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        if manager.has_table("build_runs").await? { return Ok(()); }
+        let schema = Schema::new(DbBackend::Sqlite);
+        let mut table = schema.create_table_from_entity(build_run::Entity);
+        table.check(Expr::col(build_run::Column::WallDurationMs).gte(0.0));
+        manager.create_table(table).await?;
+        for index in schema.create_index_from_entity(build_run::Entity) {
+            manager.create_index(index).await?;
+        }
+        Ok(())
+    }
+
+    async fn down(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Custom("Downgrades are not supported; recovery data must not be deleted.".into()))
     }
 }
 

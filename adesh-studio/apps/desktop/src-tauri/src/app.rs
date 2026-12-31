@@ -143,14 +143,43 @@ impl Application {
         if self.services.lock().expect("service lock").run.as_ref().is_some_and(|r| !r.is_finished()) {
             return Err(StudioError::new("job_running", "Stop the current run before starting another."));
         }
-        let (tool, root, source) = self.blocking(move |b| {
+        let (tool, root, source, ws_id, rel_path) = self.blocking(move |b| {
             let workspace = b.workspace(&id)?;
             workspace.require_trust()?;
+            let ws_id = workspace.info().workspace_id;
+            let doc = workspace.document(&document_id, version)?;
+            let rel_path = doc.relative_path.clone();
             let source = workspace.task_input(&document_id, version, mode)?;
             let root = workspace.root().to_path_buf();
-            Ok((b.tool("adesh")?, root, source))
+            Ok((b.tool("adesh")?, root, source, ws_id, rel_path))
         }).await?;
-        let run = start_task(&tool.executable, &root, &source, mode, &args, self.sink()).await?;
+        let base_sink = self.sink();
+        let backend_ref = self.backend.clone();
+        let mode_label = match mode {
+            RunMode::Interpreter => "interpreter",
+            RunMode::NativeJit => "native_jit",
+            RunMode::AdeshJit => "adesh_jit",
+            RunMode::BuildDev => "build_dev",
+            RunMode::Check => "check",
+            RunMode::Test => "test",
+        }.to_string();
+        let sink: EventSink = Arc::new(move |event| {
+            if let StudioEvent::JobFinished { exit_code, cancelled, timed_out, wall_duration_ms, .. } = &event {
+                if let Ok(b) = backend_ref.lock() {
+                    let _ = b.storage.record_build_run(
+                        ws_id.clone(),
+                        rel_path.clone(),
+                        mode_label.clone(),
+                        *exit_code,
+                        *cancelled,
+                        *timed_out,
+                        *wall_duration_ms,
+                    );
+                }
+            }
+            base_sink(event);
+        });
+        let run = start_task(&tool.executable, &root, &source, mode, &args, sink).await?;
         let job_id = run.job_id.clone();
         if self.stopped.load(Ordering::Acquire) { return Err(StudioError::new("closing", "Studio is closing.")); }
         self.services.lock().expect("service lock").run = Some(run);
@@ -496,6 +525,108 @@ impl Application {
                 let data = language.references_request(&path, line, character).await?;
                 Ok(Value::Locations { locations: parse_locations(&root, &data) })
             }
+            Action::DocumentHighlight { document_id, version, line, character } => {
+                let path = self.blocking(move |b| {
+                    let workspace = b.workspace(&id)?;
+                    workspace.require_trust()?;
+                    let doc = workspace.document(&document_id, version)?;
+                    validate_position(&doc.text, line, character)?;
+                    Ok(workspace.root().join(doc.relative_path))
+                }).await?;
+                let language = self.language().ok_or_else(|| StudioError::new("language_server_stopped", "Start ALS to highlight references."))?;
+                if !language.supports_capability("documentHighlightProvider") {
+                    return Err(StudioError::new("unsupported_capability", "Connected ALS does not advertise documentHighlightProvider."));
+                }
+                Ok(Value::LanguageResult { data: language.position_request("textDocument/documentHighlight", &path, Some((line, character))).await? })
+            }
+            Action::FoldingRange { document_id, version } => {
+                let path = self.blocking(move |b| {
+                    let workspace = b.workspace(&id)?;
+                    workspace.require_trust()?;
+                    let doc = workspace.document(&document_id, version)?;
+                    Ok(workspace.root().join(doc.relative_path))
+                }).await?;
+                let language = self.language().ok_or_else(|| StudioError::new("language_server_stopped", "Start ALS to load folding ranges."))?;
+                if !language.supports_capability("foldingRangeProvider") {
+                    return Err(StudioError::new("unsupported_capability", "Connected ALS does not advertise foldingRangeProvider."));
+                }
+                Ok(Value::LanguageResult { data: language.position_request("textDocument/foldingRange", &path, None).await? })
+            }
+            Action::SemanticTokens { document_id, version } => {
+                let path = self.blocking(move |b| {
+                    let workspace = b.workspace(&id)?;
+                    workspace.require_trust()?;
+                    let doc = workspace.document(&document_id, version)?;
+                    Ok(workspace.root().join(doc.relative_path))
+                }).await?;
+                let language = self.language().ok_or_else(|| StudioError::new("language_server_stopped", "Start ALS to load semantic tokens."))?;
+                if !language.supports_capability("semanticTokensProvider") {
+                    return Err(StudioError::new("unsupported_capability", "Connected ALS does not advertise semanticTokensProvider."));
+                }
+                Ok(Value::LanguageResult { data: language.position_request("textDocument/semanticTokens/full", &path, None).await? })
+            }
+            Action::InlayHints { document_id, version, start_line, end_line } => {
+                let path = self.blocking(move |b| {
+                    let workspace = b.workspace(&id)?;
+                    workspace.require_trust()?;
+                    let doc = workspace.document(&document_id, version)?;
+                    if end_line < start_line {
+                        return Err(StudioError::new("invalid_request", "Inlay hint end line must be >= start line."));
+                    }
+                    Ok(workspace.root().join(doc.relative_path))
+                }).await?;
+                let language = self.language().ok_or_else(|| StudioError::new("language_server_stopped", "Start ALS to load inlay hints."))?;
+                if !language.supports_capability("inlayHintProvider") {
+                    return Err(StudioError::new("unsupported_capability", "Connected ALS does not advertise inlayHintProvider."));
+                }
+                Ok(Value::LanguageResult { data: language.inlay_hints(&path, start_line, end_line).await? })
+            }
+            Action::PrepareRename { document_id, version, line, character } => {
+                let path = self.blocking(move |b| {
+                    let workspace = b.workspace(&id)?;
+                    workspace.require_trust()?;
+                    let doc = workspace.document(&document_id, version)?;
+                    validate_position(&doc.text, line, character)?;
+                    Ok(workspace.root().join(doc.relative_path))
+                }).await?;
+                let language = self.language().ok_or_else(|| StudioError::new("language_server_stopped", "Start ALS to rename symbols."))?;
+                if !language.supports_capability("renameProvider") {
+                    return Err(StudioError::new("unsupported_capability", "Connected ALS does not advertise renameProvider."));
+                }
+                Ok(Value::LanguageResult { data: language.position_request("textDocument/prepareRename", &path, Some((line, character))).await? })
+            }
+            Action::Rename { document_id, version, line, character, new_name } => {
+                if new_name.is_empty() || new_name.len() > 128 || new_name.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    return Err(StudioError::new("invalid_request", "New symbol name must be a single non-empty identifier without whitespace or control characters."));
+                }
+                let path = self.blocking(move |b| {
+                    let workspace = b.workspace(&id)?;
+                    workspace.require_trust()?;
+                    let doc = workspace.document(&document_id, version)?;
+                    validate_position(&doc.text, line, character)?;
+                    Ok(workspace.root().join(doc.relative_path))
+                }).await?;
+                let language = self.language().ok_or_else(|| StudioError::new("language_server_stopped", "Start ALS to rename symbols."))?;
+                if !language.supports_capability("renameProvider") {
+                    return Err(StudioError::new("unsupported_capability", "Connected ALS does not advertise renameProvider."));
+                }
+                Ok(Value::LanguageResult { data: language.rename(&path, line, character, &new_name).await? })
+            }
+            Action::CodeActions { document_id, version, start_line, start_character, end_line, end_character } => {
+                let path = self.blocking(move |b| {
+                    let workspace = b.workspace(&id)?;
+                    workspace.require_trust()?;
+                    let doc = workspace.document(&document_id, version)?;
+                    validate_position(&doc.text, start_line, start_character)?;
+                    validate_position(&doc.text, end_line, end_character)?;
+                    Ok(workspace.root().join(doc.relative_path))
+                }).await?;
+                let language = self.language().ok_or_else(|| StudioError::new("language_server_stopped", "Start ALS to load code actions."))?;
+                if !language.supports_capability("codeActionProvider") {
+                    return Err(StudioError::new("unsupported_capability", "Connected ALS does not advertise codeActionProvider."));
+                }
+                Ok(Value::LanguageResult { data: language.code_actions(&path, start_line, start_character, end_line, end_character).await? })
+            }
             Action::WorkspaceSymbols { query } => {
                 if query.len() > 256 {
                     return Err(StudioError::new("invalid_request", "Symbol query is too long."));
@@ -559,7 +690,7 @@ impl Application {
                 self.launch_task(id, document_id, version, mode, args).await
             }
             Action::Format { document_id, version } => {
-                let (tool, root, text) = self.blocking(move |b| {
+                let (tool, root, text, tab_size) = self.blocking(move |b| {
                     let workspace = b.workspace(&id)?;
                     workspace.require_trust()?;
                     let doc = workspace.document(&document_id, version)?;
@@ -567,9 +698,10 @@ impl Application {
                         return Err(StudioError::new("unsupported_capability", "Format is available for .adesh source files only."));
                     }
                     let root = workspace.root().to_path_buf();
-                    Ok((b.tool("adesh")?, root, doc.text))
+                    let tab_size = b.settings.tab_size;
+                    Ok((b.tool("adesh")?, root, doc.text, tab_size))
                 }).await?;
-                let formatted = format_source(&tool.executable, &root, &text).await?;
+                let formatted = format_source(&tool.executable, &root, &text, tab_size).await?;
                 Ok(Value::Formatted { text: formatted })
             }
             Action::GitStatus => {
@@ -673,6 +805,17 @@ impl Application {
                 Ok(Value::FolderAnalysis { report })
             }
             Action::CancelRun => unreachable!("handled before the request gate"),
+            Action::BuildHistory { limit } => self.blocking(move |b| {
+                let ws_id = b.workspace(&id)?.info().workspace_id;
+                Ok(Value::BuildHistory { runs: b.storage.build_history(ws_id, limit)? })
+            }).await,
+            Action::EmbeddedBoards => Ok(Value::EmbeddedBoards {
+                boards: studio_core::embedded::default_board_registry(),
+            }),
+            Action::ParseTestReport { raw_json } => {
+                let report = studio_core::test_report::TestRunReport::parse_json(raw_json.as_bytes())?;
+                Ok(Value::TestReport { report })
+            }
         }
     }
 }

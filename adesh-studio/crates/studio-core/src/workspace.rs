@@ -345,6 +345,41 @@ impl Workspace {
         Ok((self.root.join(&relative), relative.to_string_lossy().replace('\\', "/")))
     }
 
+    pub fn read_adob_hex(&self, entry_id: &str, offset: u64, length: usize) -> StudioResult<crate::contracts::AdobHexPage> {
+        use std::io::{Seek, SeekFrom};
+        const MAX_HEX_PAGE_BYTES: usize = 4096;
+        let relative = self.entries.get(entry_id).ok_or_else(|| StudioError::new("not_found", "File entry is no longer available. Refresh Explorer."))?.clone();
+        if relative.extension().is_none_or(|ext| ext != "adob") {
+            return Err(StudioError::new("unsupported_capability", "ADOB hex inspection is available for .adob files only."));
+        }
+        let parent = self.safe_directory(relative.parent().unwrap_or(Path::new("")))?;
+        let name = relative.file_name().ok_or_else(|| StudioError::new("invalid_request", "Select a file."))?;
+        let meta = parent.symlink_metadata(name)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(StudioError::new("path_outside_root", "Linked or non-regular files cannot be inspected."));
+        }
+        let total_bytes = meta.len();
+        let req_len = length.clamp(1, MAX_HEX_PAGE_BYTES);
+        let start = offset.min(total_bytes);
+        let to_read = (total_bytes.saturating_sub(start)).min(req_len as u64) as usize;
+        let mut file = parent.open(name)?;
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = vec![0u8; to_read];
+        if to_read > 0 {
+            file.read_exact(&mut bytes)?;
+        }
+        let hex_lines = format_hex_lines(start, &bytes);
+        let truncated = start.saturating_add(to_read as u64) < total_bytes;
+        Ok(crate::contracts::AdobHexPage {
+            path: relative.to_string_lossy().replace('\\', "/"),
+            total_bytes,
+            offset: start,
+            length: to_read,
+            hex_lines,
+            truncated,
+        })
+    }
+
     pub fn reload_document(&mut self, id: &str, discard: bool, storage: &Storage) -> StudioResult<DocumentSnapshot> {
         let (relative_text, dirty, has_recovery) = {
             let doc = self.documents.get(id).ok_or_else(|| StudioError::new("not_found", "Document is no longer open."))?;
@@ -551,9 +586,33 @@ fn fuzzy_score(text: &str, needle: &[char]) -> Option<usize> {
     Some(score * 1000 + text.len())
 }
 
+fn format_hex_lines(base_offset: u64, bytes: &[u8]) -> Vec<String> {
+    bytes
+        .chunks(16)
+        .enumerate()
+        .map(|(row, chunk)| {
+            let addr = base_offset.saturating_add((row * 16) as u64);
+            let mut hex = String::with_capacity(16 * 3);
+            let mut ascii = String::with_capacity(16);
+            for i in 0..16 {
+                if let Some(&b) = chunk.get(i) {
+                    hex.push_str(&format!("{b:02x} "));
+                    ascii.push(if (0x20..=0x7e).contains(&b) { b as char } else { '.' });
+                } else {
+                    hex.push_str("   ");
+                }
+                if i == 7 {
+                    hex.push(' ');
+                }
+            }
+            format!("{addr:08x}  {hex} |{ascii}|")
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod search_tests {
-    use super::fuzzy_score;
+    use super::{format_hex_lines, fuzzy_score};
 
     #[test]
     fn fuzzy_prefers_contiguous_file_name_matches() {
@@ -562,5 +621,15 @@ mod search_tests {
         let scattered = fuzzy_score("my/assets/image/n.txt", &q).unwrap();
         assert!(direct < scattered);
         assert!(fuzzy_score("readme.md", &"xyz".chars().collect::<Vec<_>>()).is_none());
+    }
+
+    #[test]
+    fn formats_bounded_hex_lines_with_offsets_and_ascii() {
+        let lines = format_hex_lines(0x10, b"ADOB\x00\x01\x02\x03\x7fhello!__X");
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("00000010  41 44 4f 42 00 01 02 03  7f 68 65 6c 6c 6f 21 5f "));
+        assert!(lines[0].ends_with("|ADOB.....hello!_|"));
+        assert!(lines[1].starts_with("00000020  5f 58 "));
+        assert!(lines[1].ends_with("|_X|"));
     }
 }

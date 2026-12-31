@@ -1,7 +1,7 @@
 use crate::{
     StudioError, StudioResult,
-    contracts::{MAX_DOCUMENT_BYTES, RecentWorkspace},
-    entities::{document, recovery, workspace},
+    contracts::{BuildRunRecord, MAX_DOCUMENT_BYTES, RecentWorkspace},
+    entities::{build_run, document, recovery, workspace},
     migration::Migrator,
 };
 use sea_orm::{
@@ -271,6 +271,71 @@ impl Storage {
             recovery::Entity::delete_many().filter(recovery::Column::DocumentId.eq(id))
                 .exec(&state.database).await.map_err(db_error)?;
             Ok(())
+        }))
+    }
+
+    pub fn record_build_run(
+        &self,
+        workspace_id: String,
+        document_path: String,
+        mode: String,
+        exit_code: Option<i32>,
+        cancelled: bool,
+        timed_out: bool,
+        wall_duration_ms: f64,
+    ) -> StudioResult<String> {
+        const MAX_BUILD_HISTORY_PER_WORKSPACE: u64 = 200;
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let inserted_id = run_id.clone();
+        self.call(move |state| state.runtime.block_on(async {
+            let transaction = state.database.begin().await.map_err(db_error)?;
+            build_run::ActiveModel {
+                id: Set(inserted_id),
+                workspace_id: Set(workspace_id.clone()),
+                document_path: Set(document_path.chars().take(512).collect()),
+                mode: Set(mode.chars().take(64).collect()),
+                exit_code: Set(exit_code),
+                cancelled: Set(cancelled),
+                timed_out: Set(timed_out),
+                wall_duration_ms: Set(wall_duration_ms.max(0.0)),
+                started_at_ms: Set(now()),
+            }.insert(&transaction).await.map_err(db_error)?;
+            let extra = build_run::Entity::find()
+                .filter(build_run::Column::WorkspaceId.eq(&workspace_id))
+                .order_by_desc(build_run::Column::StartedAtMs)
+                .offset(MAX_BUILD_HISTORY_PER_WORKSPACE)
+                .limit(10_000)
+                .all(&transaction)
+                .await
+                .map_err(db_error)?;
+            for old in extra {
+                build_run::Entity::delete_by_id(old.id).exec(&transaction).await.map_err(db_error)?;
+            }
+            transaction.commit().await.map_err(db_error)
+        }))?;
+        Ok(run_id)
+    }
+
+    pub fn build_history(&self, workspace_id: String, limit: u32) -> StudioResult<Vec<BuildRunRecord>> {
+        let clamped = u64::from(limit.clamp(1, 200));
+        self.call(move |state| state.runtime.block_on(async {
+            let rows = build_run::Entity::find()
+                .filter(build_run::Column::WorkspaceId.eq(workspace_id))
+                .order_by_desc(build_run::Column::StartedAtMs)
+                .limit(clamped)
+                .all(&state.database)
+                .await
+                .map_err(db_error)?;
+            Ok(rows.into_iter().map(|r| BuildRunRecord {
+                id: r.id,
+                document_path: r.document_path,
+                mode: r.mode,
+                exit_code: r.exit_code,
+                cancelled: r.cancelled,
+                timed_out: r.timed_out,
+                wall_duration_ms: r.wall_duration_ms,
+                started_at_ms: r.started_at_ms,
+            }).collect())
         }))
     }
 }

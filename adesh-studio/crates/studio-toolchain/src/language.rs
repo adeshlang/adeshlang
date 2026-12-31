@@ -268,8 +268,53 @@ impl LanguageSession {
         })).await
     }
 
+    pub fn supports_capability(&self, key: &str) -> bool {
+        let cap = &self.info.capabilities[key];
+        match cap {
+            Value::Bool(b) => *b,
+            Value::Object(_) => true,
+            _ => false,
+        }
+    }
+
     pub async fn workspace_symbols(&self, query: &str) -> StudioResult<Value> {
         self.request("workspace/symbol", json!({ "query": query })).await
+    }
+
+    pub async fn inlay_hints(&self, path: &Path, start_line: u32, end_line: u32) -> StudioResult<Value> {
+        self.request("textDocument/inlayHint", json!({
+            "textDocument": { "uri": file_uri(path)? },
+            "range": {
+                "start": { "line": start_line, "character": 0 },
+                "end": { "line": end_line, "character": 0 }
+            }
+        })).await
+    }
+
+    pub async fn rename(&self, path: &Path, line: u32, character: u32, new_name: &str) -> StudioResult<Value> {
+        self.request("textDocument/rename", json!({
+            "textDocument": { "uri": file_uri(path)? },
+            "position": { "line": line, "character": character },
+            "newName": new_name
+        })).await
+    }
+
+    pub async fn code_actions(
+        &self,
+        path: &Path,
+        start_line: u32,
+        start_character: u32,
+        end_line: u32,
+        end_character: u32,
+    ) -> StudioResult<Value> {
+        self.request("textDocument/codeAction", json!({
+            "textDocument": { "uri": file_uri(path)? },
+            "range": {
+                "start": { "line": start_line, "character": start_character },
+                "end": { "line": end_line, "character": end_character }
+            },
+            "context": { "diagnostics": [] }
+        })).await
     }
 
     pub async fn shutdown(&self) {

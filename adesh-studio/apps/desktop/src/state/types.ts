@@ -12,8 +12,12 @@ import type { GitCommit } from '../ipc/generated/GitCommit';
 import type { GitHubInfo } from '../ipc/generated/GitHubInfo';
 import type { AdlStatus } from '../ipc/generated/AdlStatus';
 import type { AdobMode } from '../ipc/generated/AdobMode';
+import type { AdobHexPage } from '../ipc/generated/AdobHexPage';
 import type { SymbolLocation } from '../ipc/generated/SymbolLocation';
 import type { FolderAnalysis } from '../ipc/generated/FolderAnalysis';
+import type { BuildRunRecord } from '../ipc/generated/BuildRunRecord';
+import type { BoardProfile } from '../ipc/generated/BoardProfile';
+import type { TestRunReport } from '../ipc/generated/TestRunReport';
 
 export interface DiffState {
   readonly path: string;
@@ -26,6 +30,8 @@ export interface AdobState {
   readonly path: string;
   readonly mode: AdobMode;
   readonly output: string;
+  readonly hexPage?: AdobHexPage | null;
+  readonly hexActive?: boolean;
 }
 
 export interface DoctorState {
@@ -65,6 +71,9 @@ export interface StudioState {
   readonly references: ReferencesState | null;
   readonly jobs: { readonly byId: Readonly<Record<string, JobState>>; readonly activeId: string | null; readonly starting: boolean };
   readonly runMode: RunMode;
+  readonly buildHistory: BuildRunRecord[];
+  readonly boards: BoardProfile[];
+  readonly testReport: TestRunReport | null;
   readonly git: GitStatus | null;
   readonly gitLog: GitCommit[];
   readonly gitDiff: DiffState | null;
@@ -106,6 +115,9 @@ export interface UiState {
   running: boolean;
   jobId: string | null;
   runMode: RunMode;
+  buildHistory: BuildRunRecord[];
+  boards: BoardProfile[];
+  testReport: TestRunReport | null;
   git: GitStatus | null;
   gitLog: GitCommit[];
   gitDiff: DiffState | null;

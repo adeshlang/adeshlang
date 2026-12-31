@@ -12,6 +12,9 @@ import type { GitStatus } from '../ipc/generated/GitStatus';
 import type { GitCommit } from '../ipc/generated/GitCommit';
 import type { GitHubInfo } from '../ipc/generated/GitHubInfo';
 import type { AdlStatus } from '../ipc/generated/AdlStatus';
+import type { BuildRunRecord } from '../ipc/generated/BuildRunRecord';
+import type { BoardProfile } from '../ipc/generated/BoardProfile';
+import type { TestRunReport } from '../ipc/generated/TestRunReport';
 import { canonicalUri, workspaceFileUri } from './uris';
 
 export type StudioAction =
@@ -22,6 +25,9 @@ export type StudioAction =
   | { type: 'recentsLoaded'; recents: RecentWorkspace[] }
   | { type: 'toolsLoaded'; tools: ToolInfo[] }
   | { type: 'doctorLoaded'; report: DoctorState }
+  | { type: 'buildHistoryLoaded'; workspaceId: string; runs: BuildRunRecord[] }
+  | { type: 'boardsLoaded'; boards: BoardProfile[] }
+  | { type: 'testReportLoaded'; report: TestRunReport | null }
   | { type: 'settingsSaved'; settings: Settings }
   | { type: 'directoryLoaded'; directory: string; workspaceId: string; page: EntryPage; offset: number }
   | { type: 'directoryToggled'; directory: string }
@@ -75,7 +81,7 @@ export function initialState(): StudioState {
     workspace: null, documents: { byId: {}, order: [], activeId: null }, explorer: { pages: {}, expanded: [] },
     language: { phase: 'stopped', generation: 0 }, diagnostics: {}, references: null,
     jobs: { byId: {}, activeId: null, starting: false },
-    runMode: 'interpreter', git: null, gitLog: [], gitDiff: null, github: null,
+    runMode: 'interpreter', buildHistory: [], boards: [], testReport: null, git: null, gitLog: [], gitDiff: null, github: null,
     adl: null, adlOutput: '', adlGraphOpen: false, codeGraph: null, adob: null, doctor: null,
     recents: [], tools: [], settings: { theme: 'dark', font_size: 14, font_family: 'cascadia', font_ligatures: true, word_wrap: false, tab_size: 4, format_on_save: false, auto_save: 'off', auto_save_delay_ms: 1000 },
     operations: {}, error: null, status: 'Ready', readyMs: null, closing: false,
@@ -93,6 +99,9 @@ export function reduceStudio(state: StudioState, action: StudioAction): StudioSt
     case 'closeFinished': return { ...state, closing: false };
     case 'runModeChanged': return { ...state, runMode: action.mode };
     case 'doctorLoaded': return { ...state, doctor: action.report };
+    case 'buildHistoryLoaded': return state.workspace?.workspace_id === action.workspaceId ? { ...state, buildHistory: action.runs } : state;
+    case 'boardsLoaded': return { ...state, boards: action.boards };
+    case 'testReportLoaded': return { ...state, testReport: action.report };
     case 'referencesLoaded': return { ...state, references: action.references };
     case 'gitLoaded': return state.workspace?.workspace_id === action.workspaceId ? { ...state, git: action.status } : state;
     case 'gitLogLoaded': return state.workspace?.workspace_id === action.workspaceId ? { ...state, gitLog: action.commits } : state;
@@ -137,7 +146,7 @@ export function reduceStudio(state: StudioState, action: StudioAction): StudioSt
     case 'workspaceClosed': {
       const clean = initialState();
       return { ...state, workspace: null, documents: clean.documents, explorer: clean.explorer, diagnostics: {}, references: null, jobs: clean.jobs,
-        git: null, gitLog: [], gitDiff: null, github: null, adl: null, adlOutput: '', adlGraphOpen: false, adob: null,
+        buildHistory: [], git: null, gitLog: [], gitDiff: null, github: null, adl: null, adlOutput: '', adlGraphOpen: false, adob: null,
         terminals: clean.terminals, language: { phase: 'stopped', generation: state.language.generation + 1 }, status: 'Folder closed' };
     }
     case 'entriesChanged': {

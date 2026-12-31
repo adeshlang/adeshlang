@@ -29,7 +29,8 @@ fn fresh_migration_is_idempotent_and_recents_keep_stable_ids() {
         assert!(manager.has_table("workspaces").await.unwrap());
         assert!(manager.has_table("documents").await.unwrap());
         assert!(manager.has_table("recovery_snapshots").await.unwrap());
-        assert_eq!(Migrator::get_applied_migrations(&state.database).await.unwrap().len(), 2);
+        assert!(manager.has_table("build_runs").await.unwrap());
+        assert_eq!(Migrator::get_applied_migrations(&state.database).await.unwrap().len(), 3);
         Ok(())
     })).unwrap();
 }
@@ -126,4 +127,20 @@ fn future_migration_is_refused_without_deleting_recovery() {
         assert_eq!(recovery::Entity::find().one(&database).await.unwrap().unwrap().content, b"keep me");
         database.close().await.unwrap();
     });
+}
+
+#[test]
+fn records_and_queries_build_history_with_clamped_limit() {
+    let (_temp, storage, workspace, _) = setup(1024);
+    storage.record_build_run(workspace.clone(), "a.adesh".into(), "interpreter".into(), Some(0), false, false, 12.5).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    storage.record_build_run(workspace.clone(), "b.adesh".into(), "build_dev".into(), Some(1), false, false, 45.0).unwrap();
+    let all = storage.build_history(workspace.clone(), 50).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].document_path, "b.adesh");
+    assert_eq!(all[0].exit_code, Some(1));
+    assert_eq!(all[1].document_path, "a.adesh");
+    assert_eq!(all[1].exit_code, Some(0));
+    let one = storage.build_history(workspace, 0).unwrap();
+    assert_eq!(one.len(), 1);
 }

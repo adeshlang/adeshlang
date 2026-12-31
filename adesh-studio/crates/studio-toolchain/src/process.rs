@@ -236,15 +236,19 @@ pub async fn start_task(
     Ok(supervise(child, Duration::from_secs(60), sink))
 }
 
-pub async fn format_source(executable: &Path, root: &Path, source_text: &str) -> StudioResult<String> {
+pub async fn format_source(executable: &Path, root: &Path, source_text: &str, tab_size: u8) -> StudioResult<String> {
+    if !(2..=8).contains(&tab_size) {
+        return Err(StudioError::new("invalid_request", "Tab size must be between 2 and 8."));
+    }
     let temp_name = format!("adesh-studio-fmt-{}.adesh", uuid::Uuid::new_v4());
     let temp_path = std::env::temp_dir().join(temp_name);
     std::fs::write(&temp_path, source_text.as_bytes())?;
+    let indent = tab_size.to_string();
     let args: Vec<OsString> = vec![
         "format".into(),
         temp_path.as_os_str().to_owned(),
         "--indent".into(),
-        "4".into(),
+        indent.into(),
     ];
     let result = run_bounded(executable, root, &args, &[], Duration::from_secs(15), 2 * 1024 * 1024).await;
     let _ = std::fs::remove_file(&temp_path);

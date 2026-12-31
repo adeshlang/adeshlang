@@ -89,3 +89,40 @@ pub mod recovery {
 
     impl ActiveModelBehavior for ActiveModel {}
 }
+
+pub mod build_run {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "build_runs")]
+    pub struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub id: String,
+        #[sea_orm(indexed)]
+        pub workspace_id: String,
+        pub document_path: String,
+        pub mode: String,
+        pub exit_code: Option<i32>,
+        pub cancelled: bool,
+        pub timed_out: bool,
+        pub wall_duration_ms: f64,
+        pub started_at_ms: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::workspace::Entity",
+            from = "Column::WorkspaceId",
+            to = "super::workspace::Column::Id",
+            on_delete = "Cascade"
+        )]
+        Workspace,
+    }
+
+    impl Related<super::workspace::Entity> for Entity {
+        fn to() -> RelationDef { Relation::Workspace.def() }
+    }
+
+    impl ActiveModelBehavior for ActiveModel {}
+}

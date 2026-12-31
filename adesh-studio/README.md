@@ -30,7 +30,7 @@ Standalone desktop IDE for AdeshLang built with Tauri 2, Svelte 5, TypeScript, C
 - [Roadmap](ROADMAP.md)
 - [Contributing and validation](CONTRIBUTING.md)
 
-The parent `.gitignore` excludes `/adesh-studio/`.
+`adesh-studio/` uses its own Cargo and npm workspaces independent of the parent compiler workspace.
 
 ## Local Validation (Debug Builds)
 

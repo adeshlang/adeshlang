@@ -65,6 +65,7 @@ pub enum Action {
     Tools,
     Doctor,
     InspectAdob { entry_id: String, mode: AdobMode },
+    InspectAdobHex { entry_id: String, #[ts(type = "number")] offset: u64, length: usize },
     ConnectAls,
     StopAls,
     Hover { document_id: String, version: u32, line: u32, character: u32 },
@@ -72,12 +73,22 @@ pub enum Action {
     SignatureHelp { document_id: String, version: u32, line: u32, character: u32 },
     Definition { document_id: String, version: u32, line: u32, character: u32 },
     References { document_id: String, version: u32, line: u32, character: u32 },
+    DocumentHighlight { document_id: String, version: u32, line: u32, character: u32 },
+    FoldingRange { document_id: String, version: u32 },
+    SemanticTokens { document_id: String, version: u32 },
+    InlayHints { document_id: String, version: u32, start_line: u32, end_line: u32 },
+    PrepareRename { document_id: String, version: u32, line: u32, character: u32 },
+    Rename { document_id: String, version: u32, line: u32, character: u32, new_name: String },
+    CodeActions { document_id: String, version: u32, start_line: u32, start_character: u32, end_line: u32, end_character: u32 },
     Symbols { document_id: String, version: u32 },
     WorkspaceSymbols { query: String },
     Run { document_id: String, version: u32 },
     RunTask { document_id: String, version: u32, mode: RunMode, args: Vec<String> },
     Format { document_id: String, version: u32 },
     CancelRun,
+    BuildHistory { limit: u32 },
+    EmbeddedBoards,
+    ParseTestReport { raw_json: String },
     FindFiles { query: String },
     GitStatus,
     GitInit,
@@ -139,11 +150,15 @@ pub enum Value {
     Tools { tools: Vec<ToolInfo> },
     DoctorReport { text: String, env_json: String },
     AdobReport { path: String, mode: AdobMode, output: String },
+    AdobHex { page: AdobHexPage },
     Language { info: LanguageInfo },
     LanguageResult { #[ts(type = "unknown")] data: serde_json::Value },
     Locations { locations: Vec<SymbolLocation> },
     WorkspaceSymbols { symbols: Vec<WorkspaceSymbolItem> },
     Job { job_id: String },
+    BuildHistory { runs: Vec<BuildRunRecord> },
+    EmbeddedBoards { boards: Vec<crate::embedded::BoardProfile> },
+    TestReport { report: crate::test_report::TestRunReport },
     Formatted { text: String },
     Files { entries: Vec<Entry> },
     GitState { status: GitStatus },
@@ -319,6 +334,19 @@ pub enum RunMode {
     Test,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct BuildRunRecord {
+    pub id: String,
+    pub document_path: String,
+    pub mode: String,
+    pub exit_code: Option<i32>,
+    pub cancelled: bool,
+    pub timed_out: bool,
+    pub wall_duration_ms: f64,
+    #[ts(type = "number")]
+    pub started_at_ms: i64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AdobMode {
@@ -327,6 +355,18 @@ pub enum AdobMode {
     Symbols,
     Sections,
     Relocations,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AdobHexPage {
+    pub path: String,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    #[ts(type = "number")]
+    pub offset: u64,
+    pub length: usize,
+    pub hex_lines: Vec<String>,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -641,5 +681,30 @@ mod tests {
         assert_eq!(themed.theme, Theme::Midnight);
         assert_eq!(themed.font_family, FontFamily::Jetbrains);
         assert!(!themed.font_ligatures);
+    }
+
+    #[test]
+    fn deserializes_extended_als_and_adob_hex_actions() {
+        assert!(matches!(
+            serde_json::from_value::<Action>(serde_json::json!({"kind":"inspect_adob_hex","entry_id":"e1","offset":0,"length":256})).unwrap(),
+            Action::InspectAdobHex { offset: 0, length: 256, .. }
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Action>(serde_json::json!({"kind":"semantic_tokens","document_id":"d","version":1})).unwrap(),
+            Action::SemanticTokens { .. }
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Action>(serde_json::json!({"kind":"inlay_hints","document_id":"d","version":1,"start_line":0,"end_line":50})).unwrap(),
+            Action::InlayHints { start_line: 0, end_line: 50, .. }
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Action>(serde_json::json!({"kind":"rename","document_id":"d","version":1,"line":1,"character":4,"new_name":"count"})).unwrap(),
+            Action::Rename { .. }
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Action>(serde_json::json!({"kind":"code_actions","document_id":"d","version":1,"start_line":0,"start_character":0,"end_line":0,"end_character":5})).unwrap(),
+            Action::CodeActions { .. }
+        ));
+        assert!(serde_json::from_value::<Action>(serde_json::json!({"kind":"rename","document_id":"d","version":1,"line":1,"character":4,"new_name":"x","extra":true})).is_err());
     }
 }

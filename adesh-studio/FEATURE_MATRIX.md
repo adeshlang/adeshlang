@@ -1,6 +1,8 @@
 # Compatibility and delivery matrix
 
-Phase 0, 2026-12-30. **No Studio implementation features are complete.**
+Initial Phase 0 baseline: 2026-12-30; updated with implemented v1 status (`studio-core`,
+`studio-toolchain`, `apps/desktop`). See [README.md](README.md) and
+[docs/IPC_CONTRACT.md](docs/IPC_CONTRACT.md) for implemented IPC actions.
 Source paths below are relative to the parent repository. Full evidence and
 probe limitations: [AUDIT.md](AUDIT.md).
 
