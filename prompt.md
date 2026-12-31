@@ -86,15 +86,17 @@ A2. **Destructors that do not run.** No engine runs one early or twice for a thr
 instance any more (`a_thrown_instance_is_destroyed_once`). What is left are values
 that an engine never gives up, so their destructor does not run:
 - the interpreter: an untyped `let x = e` in a `catch`, a container that is a parameter, a
-  loop variable or a result that nobody takes (`a.pop();`), and an instance that an
+  loop variable or a discarded nested result, and an instance that an
   assignment replaces (`x = new D(2)`, `a[0] = new D(2)`; the JITs destroy it late or
   never, executables at once);
 - `--njit` and `--adesh-njit`: what an array of `map` and `filter` holds;
-- `--njit` and `--adesh-njit`: an instance that a function made and that is thrown at
-  once (`throw make()`), and one that a closure captured or an object literal holds;
-- `--njit`: an instance that leaves its `catch`, variables of the module, a container in a
-  loop, and an element that a variable or another container also got;
+- `--njit` and `--adesh-njit`: an instance thrown from a factory with unknown ownership,
+  and one that a closure captured or an object literal holds;
+- `--njit`: an instance that leaves its `catch` and variables of the module;
 - `--adesh-njit`: the untyped result of a function that returned what it caught.
+The array index, unrolled loop, discarded array pop and direct fresh factory
+cases are covered by `a_container_destroys_its_instances` and
+`a_thrown_instance_is_destroyed_once`.
 The rules are in `src/parsing/kept_values.rs`. When in doubt it keeps a value: never
 trade that for a use after release.
 

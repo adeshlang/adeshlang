@@ -2215,12 +2215,7 @@ impl Interpreter {
     ) -> Result<(), String> {
         use crate::parsing::ast::Value::*;
         match obj {
-            Share(sr) => {
-                let mut payload = sr.snapshot();
-                self.set_prop(&mut payload, key, val, env)?;
-                sr.replace(payload);
-                Ok(())
-            }
+            Share(sr) => sr.edit_property(|payload| self.set_prop(payload, key, val.clone(), env)),
             Object(marc) => {
                 if let Some(Value::Str(struct_name)) = marc.get("__struct") {
                     let mut struct_def: Option<crate::parsing::ast::UserStruct> = None;
@@ -6373,7 +6368,20 @@ impl Interpreter {
                 ..
             }) => self.exec_match_stmt(value, arms, env, loader, module_id),
             StmtKind::ExprStmt(e) => {
-                self.eval_expr(e, env, loader)?;
+                let value = self.eval_expr(e, env, loader)?;
+                if let Value::Instance(instance) = value
+                    && let ExprKind::Call(callee, ..) = &e.kind
+                    && let ExprKind::Get(receiver, method) = &callee.kind
+                    && method == "pop"
+                    && let ExprKind::Variable(name) = &receiver.kind
+                    && matches!(
+                        self.get(env, name),
+                        Some(Value::Array(_) | Value::DynArray(_))
+                    )
+                    && std::sync::Arc::strong_count(&instance.lifetime) == 1
+                {
+                    self.discard_popped_instance(&instance)?;
+                }
                 Ok(Flow::Next)
             }
             StmtKind::Block { .. } => self.exec_block_stmt(s, env, loader, module_id),

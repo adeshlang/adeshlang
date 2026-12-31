@@ -315,6 +315,33 @@ impl StrongRef {
         payload.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Validate object writes against the exact snapshot being published.
+    /// Only the plain object path can retry. Instances and nested shares
+    /// mutate through their own synchronized storage, and a user setter must
+    /// never be repeated or run with the payload locked.
+    pub(crate) fn edit_property(
+        &self,
+        mut edit: impl FnMut(&mut Value) -> Result<(), String>,
+    ) -> Result<(), String> {
+        loop {
+            let mut candidate = self.snapshot();
+            let Value::Object(fields) = &candidate else {
+                return edit(&mut candidate);
+            };
+            // Keep the allocation alive across validation to prevent ABA.
+            let original = fields.clone();
+            edit(&mut candidate)?;
+            // SAFETY: this owning reference keeps the control block alive.
+            let payload = unsafe { &*std::ptr::addr_of!((*self.ptr).value) };
+            let mut current = payload.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(&*current, Value::Object(now) if Arc::ptr_eq(now, &original)) {
+                std::mem::swap(&mut *current, &mut candidate);
+                drop(current);
+                return Ok(());
+            }
+        }
+    }
+
     /// Replace the payload atomically. Drop the previous value outside the lock.
     pub fn replace(&self, value: Value) {
         let payload = unsafe { &*std::ptr::addr_of!((*self.ptr).value) };
@@ -620,6 +647,46 @@ mod tests {
         assert_eq!(tomb.load(Ordering::Acquire), 0);
         drop(weak);
         assert_eq!(tomb.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn concurrent_field_writes_preserve_both_updates() {
+        let owner = allocate_share(Value::Object(Default::default()));
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for field in ["left", "right"] {
+                let object = owner.clone();
+                let start = &barrier;
+                scope.spawn(move || {
+                    let mut first = true;
+                    object
+                        .edit_property(|payload| {
+                            if first {
+                                first = false;
+                                start.wait();
+                            }
+                            let Value::Object(fields) = payload else {
+                                panic!("missing object")
+                            };
+                            Arc::make_mut(fields).insert(field.into(), Value::Bool(true));
+                            Ok(())
+                        })
+                        .unwrap();
+                });
+            }
+        });
+        let Value::Object(fields) = owner.snapshot() else {
+            panic!("missing object")
+        };
+        for key in ["left", "right"] {
+            assert!(matches!(fields.get(key), Some(Value::Bool(true))));
+        }
+        let err = owner.edit_property(|payload| {
+            *payload = Value::Null;
+            Err("rejected".into())
+        });
+        assert!(err.is_err());
+        assert!(matches!(owner.snapshot(), Value::Object(_)));
     }
 
     #[test]

@@ -2215,7 +2215,7 @@ impl NativeJitCompiler {
                         }
                     }
                     "jit_arc_cell_drop" | "aot_arc_cell_new" | "aot_arc_cell_store"
-                    | "aot_arc_cell_load" => {
+                    | "aot_arc_cell_copy" | "aot_arc_cell_load" => {
                         let arg = |index: usize| {
                             args.get(index)
                                 .and_then(|id| value_map.get(id))

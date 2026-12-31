@@ -1,0 +1,12 @@
+fn main() {
+    share x = 1;
+    share y = 2;
+    weak w = x;
+    let change = fn() { x = y; };
+    let keep = fn() { x = x; };
+    let callbacks = [keep, change];
+    let f = callbacks[w.is_alive() ? 1 : 0];
+    f();
+    print(w.is_alive());
+}
+main();

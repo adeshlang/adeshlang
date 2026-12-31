@@ -6473,6 +6473,15 @@ fn a_thrown_instance_is_destroyed_once() {
     let class =
         r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }"#;
     let cases = [
+        (
+            r#"fn make(): D { return new D(1); }
+            fn g() { try { throw make(); } catch(e) { print("in",e.n); } print("end"); } g();"#,
+            "in 1\ndrop 1\nend",
+        ),
+        (
+            r#"fn g() { let a = [new D(2)]; try { throw a[0]; } catch(e) { print("in",e.n); } print("end",a[0].n); } g();"#,
+            "in 2\nend 2\ndrop 2",
+        ),
         // A variable of a function that ends.
         (
             r#"fn f() { let a = new D(1); let d = new D(2); throw d; }
@@ -6773,21 +6782,26 @@ fn a_container_destroys_its_instances() {
         fn f() { let kept = pick(); print("kept", kept.n); } f();"#,
         "drop 2\nkept 1\ndrop 1\nend",
     );
-    // `--njit` keeps what a loop puts in a container: see A2 in `prompt.md`.
-    let source = program(
+    run(
         r#"fn f() {
             let a = [new D(1)];
             for (i in 0..2) { let b = [a[0], new D(i + 5)]; print("in", b[0].n); }
             print("after", a[0].n);
         } f();"#,
+        "in 1\ndrop 5\nin 1\ndrop 6\nafter 1\ndrop 1\nend",
     );
-    for (engine, output) in on_every_engine(&source) {
-        let expected = match engine.as_str() {
-            "--njit" => "in 1\nin 1\nafter 1\nend",
-            _ => "in 1\ndrop 5\nin 1\ndrop 6\nafter 1\ndrop 1\nend",
-        };
-        assert_eq!(text(&output.stdout), expected, "{engine}");
-    }
+    run(
+        r#"fn f() { let a = [new D(1)]; let x = a[0]; print(x.n); } f();"#,
+        "1\ndrop 1\nend",
+    );
+    run(
+        r#"fn f() { let a = [new D(1), new D(2)]; a.pop(); print("after"); let x = a.pop(); print(x.n); } f();"#,
+        "drop 2\nafter\n1\ndrop 1\nend",
+    );
+    run(
+        r#"fn f() { let a = [new D(1)]; let x = a[0]; a.pop(); print("held", x.n); } f();"#,
+        "held 1\ndrop 1\nend",
+    );
 }
 
 /// Float operations have an encoding on AArch64 and RISC-V.
@@ -7618,6 +7632,49 @@ main();"#,
 }
 
 #[test]
+fn mutable_arc_escaped() {
+    assert_prints(include_str!("fixtures/arc_escaped.adesh"), "false");
+}
+
+#[test]
+fn mutable_arc_table() {
+    assert_prints(include_str!("fixtures/arc_table.adesh"), "false");
+}
+
+#[test]
+fn mutable_arc_unwind() {
+    assert_prints(
+        include_str!("fixtures/arc_unwind.adesh"),
+        "caught true\nfalse",
+    );
+}
+
+#[test]
+fn mutable_arc_reselect() {
+    assert_prints(include_str!("fixtures/arc_reselect.adesh"), "false");
+}
+
+#[test]
+fn mutable_arc_mixed() {
+    assert_prints(include_str!("fixtures/arc_mixed.adesh"), "7\n2\nfalse");
+}
+
+#[test]
+fn mutable_arc_parameter() {
+    assert_prints(include_str!("fixtures/arc_parameter.adesh"), "true\nfalse");
+}
+
+#[test]
+fn mutable_arc_repeat() {
+    assert_prints(include_str!("fixtures/arc_repeat.adesh"), "false");
+}
+
+#[test]
+fn mutable_arc_dispatch() {
+    assert_prints(include_str!("fixtures/arc_dispatch.adesh"), "false\n2");
+}
+
+#[test]
 fn mutable_arc_conditional_binding() {
     assert_prints(
         include_str!("fixtures/arc_conditional.adesh"),
@@ -7734,5 +7791,57 @@ fn stored_string_patterns_preserve_unicode_and_aliases() {
         }
         main();"#,
         "true 3 5\ntrue true 2\n[\"abc\", \"xyz\"]\ntrue 2",
+    );
+}
+
+#[test]
+fn mutable_arc_release_with_class_code() {
+    assert_prints(
+        r#"class Item { fn show() { print("item"); } }
+fn make() {
+    share x = 1;
+    share y = 2;
+    weak w = y;
+    return fn() { x = y; return w; };
+}
+fn use_it() {
+    let f = make();
+    return f();
+}
+fn main() {
+    let obj = new Item();
+    obj.show();
+    let w = use_it();
+    print(w.is_alive());
+}
+main();
+ "#,
+        "item\nfalse",
+    );
+}
+
+#[test]
+fn mutable_arc_factory_release_between_class_calls() {
+    assert_prints(
+        r#"class Item { fn show() { print("item"); } }
+fn make() {
+    share x = 1;
+    share y = 2;
+    weak w = y;
+    return fn() { x = y; return w; };
+}
+fn use_it() {
+    let f = make();
+    return f();
+}
+fn main() {
+    let obj = new Item();
+    obj.show();
+    let w = use_it();
+    print(w.is_alive()); obj.show();
+}
+main();
+ "#,
+        "item\nfalse\nitem",
     );
 }

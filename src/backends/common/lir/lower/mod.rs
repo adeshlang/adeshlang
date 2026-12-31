@@ -22,6 +22,21 @@ mod types;
 // Re-export the main public API
 pub use core::hir_to_lir;
 
+/// Consult the same capture analysis as code generation before allowing a
+/// backend without a dynamic ARC cell ABI to compile an unlowered graph.
+pub(crate) fn requires_arc_cells(module: &crate::parsing::hir::HirModule) -> bool {
+    use crate::parsing::hir::{HirExpr, HirStmt, HirType};
+    let needs_cells = |body: &[HirStmt]| {
+        let boxed = functions::compute_boxed_vars(body);
+        body.iter().any(|stmt| {
+            matches!(stmt, HirStmt::Let { name, ty, init, .. }
+            if boxed.contains(name) && (matches!(ty, Some(HirType::Shared(_) | HirType::Weak(_)))
+                || matches!(init, Some(HirExpr::Share(_) | HirExpr::Downgrade(_)))))
+        })
+    };
+    needs_cells(&module.statements) || module.functions.iter().any(|f| needs_cells(&f.body))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{LirInst, LirModule};

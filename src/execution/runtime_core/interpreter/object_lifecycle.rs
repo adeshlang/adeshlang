@@ -438,6 +438,16 @@ impl Interpreter {
         }
     }
 
+    pub(crate) fn discard_popped_instance(
+        &mut self,
+        instance: &UserInstance,
+    ) -> Result<(), String> {
+        if !self.instance_referenced_elsewhere(instance.lifetime.id, None, &HashSet::new()) {
+            self.destroy_instance(instance)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn destroy_scope_instances(&mut self, idx: usize) {
         if idx >= self.envs.len() {
             return;

@@ -5014,6 +5014,16 @@ fn runtime_value_nested_arc_handles(value: &RuntimeValue, out: &mut Vec<u64>) {
                 runtime_value_nested_arc_handles(&entry.item, out);
             }
         }
+        RuntimeValue::Enum(variant) => {
+            if let Some(payload) = variant.payload() {
+                runtime_value_nested_arc_handles(payload, out);
+            }
+        }
+        RuntimeValue::ArcCell(cell) => {
+            if let Some(edge) = cell.strong_edge() {
+                out.push(edge);
+            }
+        }
         RuntimeValue::Ref(inner) => runtime_value_nested_arc_handles(inner, out),
         RuntimeValue::Int(n) if *n > 0 && is_arc_handle(*n as u64) => out.push(*n as u64),
         RuntimeValue::U64(n) if is_arc_handle(*n) => out.push(*n),
@@ -5075,6 +5085,9 @@ pub extern "C" fn adesh_rt_arc_detect_cycle(handle: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
     ffi_guard(|| {
+        // An ARC cell can be the last owner. Its destructor re-enters the
+        // registry, so queue it before taking either lock (also on unwind).
+        let mut retired = Vec::new();
         let map = get_arc_map();
         let Some(block) = map.get(&handle) else {
             return 0;
@@ -5089,6 +5102,7 @@ pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
         let mut broken = 0i64;
         fn edge_handle(v: &RuntimeValue) -> Option<u64> {
             match v {
+                RuntimeValue::ArcCell(cell) => cell.strong_edge(),
                 RuntimeValue::Int(n) if *n > 0 && is_arc_handle(*n as u64) => Some(*n as u64),
                 RuntimeValue::U64(n) if is_arc_handle(*n) => Some(*n),
                 RuntimeValue::I64(n) if *n > 0 && is_arc_handle(*n as u64) => Some(*n as u64),
@@ -5099,10 +5113,15 @@ pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
             value: &mut RuntimeValue,
             cyclic_edges: &std::collections::BTreeSet<u64>,
             broken: &mut i64,
+            retired: &mut Vec<RuntimeValue>,
         ) {
             if let Some(handle) = edge_handle(value) {
                 if cyclic_edges.contains(&handle) {
-                    *value = RuntimeValue::Null;
+                    if matches!(value, RuntimeValue::ArcCell(_)) {
+                        retired.push(std::mem::replace(value, RuntimeValue::Null));
+                    } else {
+                        *value = RuntimeValue::Null;
+                    }
                     *broken += 1;
                 }
                 return;
@@ -5110,19 +5129,19 @@ pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
             match value {
                 RuntimeValue::Object(map) | RuntimeValue::BTreeMap(map) => {
                     for v in map.values_mut() {
-                        scrub(v, cyclic_edges, broken);
+                        scrub(v, cyclic_edges, broken, retired);
                     }
                 }
                 RuntimeValue::Array(items)
                 | RuntimeValue::Tuple(items)
                 | RuntimeValue::Set(items) => {
                     for v in items.iter_mut() {
-                        scrub(v, cyclic_edges, broken);
+                        scrub(v, cyclic_edges, broken, retired);
                     }
                 }
                 RuntimeValue::VecDeque(items) => {
                     for v in items.iter_mut() {
-                        scrub(v, cyclic_edges, broken);
+                        scrub(v, cyclic_edges, broken, retired);
                     }
                 }
                 RuntimeValue::RingBuffer {
@@ -5132,31 +5151,38 @@ pub extern "C" fn adesh_rt_arc_break_cycle(handle: u64) -> i64 {
                     ..
                 } => {
                     for i in live_ring_slots(buffer.len(), *head, *count) {
-                        scrub(&mut buffer[i], cyclic_edges, broken);
+                        scrub(&mut buffer[i], cyclic_edges, broken, retired);
                     }
                 }
                 RuntimeValue::BinaryHeap(heap) => {
                     // Nulling an edge can change ordering. Rebuild in linear time.
                     let mut entries = std::mem::take(heap).into_vec();
                     for entry in &mut entries {
-                        scrub(&mut entry.0, cyclic_edges, broken);
+                        scrub(&mut entry.0, cyclic_edges, broken, retired);
                     }
                     *heap = entries.into();
                 }
                 RuntimeValue::PriorityQueue(queue) => {
                     let mut entries = std::mem::take(queue).into_vec();
                     for entry in &mut entries {
-                        scrub(&mut entry.item, cyclic_edges, broken);
+                        scrub(&mut entry.item, cyclic_edges, broken, retired);
                     }
                     *queue = entries.into();
                 }
-                RuntimeValue::Ref(inner) => scrub(inner, cyclic_edges, broken),
+                RuntimeValue::Enum(variant) => {
+                    if let Some(payload) = enum_value::EnumValue::payload_mut(variant) {
+                        scrub(payload, cyclic_edges, broken, retired);
+                    }
+                }
+                RuntimeValue::Ref(inner) => scrub(inner, cyclic_edges, broken, retired),
                 _ => {}
             }
         }
         if let Some(payload) = block.value.lock().as_mut() {
-            scrub(payload, &cyclic_edges, &mut broken);
+            scrub(payload, &cyclic_edges, &mut broken, &mut retired);
         }
+        drop(map);
+        drop(retired);
         broken
     })
 }
@@ -7956,6 +7982,43 @@ mod audit_tests {
         assert_eq!(buffer[0], RuntimeValue::Null);
         assert_eq!(count, 0);
         assert!(dropped.is_empty());
+    }
+
+    #[test]
+    fn cycle_break_releases_strong_cells_outside_registry_lock() {
+        locked(|| {
+            let owner = adesh_rt_arc_new(0);
+            let strong = arc_cell::aot_arc_cell_new(adesh_rt_arc_clone(owner), 0);
+            let weak = arc_cell::aot_arc_cell_new(adesh_rt_weak_new(owner), 1);
+            let observer = adesh_rt_weak_new(owner);
+            // SAFETY: Both names point to static, nul-terminated literals.
+            let (name, variant) = unsafe {
+                (
+                    enum_value::Name::new(c"Edge".as_ptr() as u64),
+                    enum_value::Name::new(c"Link".as_ptr() as u64),
+                )
+            };
+            let payload =
+                aot_store_value(RuntimeValue::Enum(Arc::new(enum_value::EnumValue::new(
+                    name,
+                    variant,
+                    Some(RuntimeValue::Array(
+                        vec![aot_get_value(strong).unwrap(), aot_get_value(weak).unwrap()].into(),
+                    )),
+                ))));
+            adesh_rt_arc_set(owner, payload);
+            for h in [payload, strong, weak] {
+                aot_free_handle(h);
+            }
+            assert_eq!(adesh_rt_arc_detect_cycle(owner), 1);
+            assert_eq!(adesh_rt_arc_break_cycle(owner), 1);
+            assert_eq!(adesh_rt_arc_strong_count(owner), 1);
+            assert_eq!(adesh_rt_arc_weak_count(owner), 2);
+            assert_eq!(adesh_rt_arc_detect_cycle(owner), 0);
+            adesh_rt_arc_drop(owner);
+            assert_eq!(adesh_rt_weak_upgrade(observer), 0);
+            adesh_rt_weak_drop(observer);
+        });
     }
 
     #[test]

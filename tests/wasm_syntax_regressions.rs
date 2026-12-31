@@ -134,6 +134,58 @@ fn explicit_main_releases_local_arc_captures_once() {
 }
 
 #[test]
+fn mutable_arc_escaped() {
+    assert_eq!(run(include_str!("fixtures/arc_escaped.adesh")), "false\n");
+}
+
+#[test]
+fn mutable_arc_table() {
+    assert_eq!(run(include_str!("fixtures/arc_table.adesh")), "false\n");
+}
+
+#[test]
+fn mutable_arc_unwind() {
+    assert_eq!(
+        run(include_str!("fixtures/arc_unwind.adesh")),
+        "caught true\nfalse\n"
+    );
+}
+
+#[test]
+fn mutable_arc_reselect() {
+    assert_eq!(run(include_str!("fixtures/arc_reselect.adesh")), "false\n");
+}
+
+#[test]
+fn mutable_arc_mixed() {
+    assert_eq!(
+        run(include_str!("fixtures/arc_mixed.adesh")),
+        "7\n2\nfalse\n"
+    );
+}
+
+#[test]
+fn mutable_arc_parameter() {
+    assert_eq!(
+        run(include_str!("fixtures/arc_parameter.adesh")),
+        "true\nfalse\n"
+    );
+}
+
+#[test]
+fn mutable_arc_repeat() {
+    assert_eq!(run(include_str!("fixtures/arc_repeat.adesh")), "false\n");
+}
+
+#[test]
+fn mutable_arc_dispatch() {
+    assert_eq!(
+        run(include_str!("fixtures/arc_dispatch.adesh")),
+        "false\n2\n"
+    );
+}
+
+#[test]
 fn mutable_arc_conditional_binding() {
     assert_eq!(
         run(include_str!("fixtures/arc_conditional.adesh")),
@@ -160,4 +212,12 @@ fn mutable_arc_callback() {
         run(include_str!("fixtures/arc_callback.adesh")),
         "true\nfalse\n"
     );
+}
+
+#[test]
+fn mutable_arc_unresolved_index_is_diagnosed() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = include_str!("fixtures/arc_table.adesh").replace("w.is_alive() ? 1 : 0", "99");
+    let error = compile_to_file(&source, &dir.path().join("invalid.wasm")).unwrap_err();
+    assert!(error.to_string().contains("mutable ARC capture"), "{error}");
 }

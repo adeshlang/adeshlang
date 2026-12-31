@@ -6259,9 +6259,9 @@ pub(super) extern "C" fn jit_arc_cell_new(word: u64, weak: u64) -> u64 {
     use crate::execution::arc_bridge::*;
     use adesh_runtime::arc_cell::ArcCell;
     let cell = if weak == 0 {
-        ArcCell::new(word, adesh_rt_arc_clone, adesh_rt_arc_drop)
+        ArcCell::new(word, false, adesh_rt_arc_clone, adesh_rt_arc_drop)
     } else {
-        ArcCell::new(word, adesh_rt_weak_clone, adesh_rt_weak_drop)
+        ArcCell::new(word, true, adesh_rt_weak_clone, adesh_rt_weak_drop)
     };
     let handle = adesh_runtime::aot_store_value(adesh_runtime::RuntimeValue::ArcCell(
         std::sync::Arc::new(cell),
@@ -6646,6 +6646,10 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         (
             "aot_arc_cell_load",
             adesh_runtime::arc_cell::aot_arc_cell_load as *const u8,
+        ),
+        (
+            "aot_arc_cell_copy",
+            adesh_runtime::arc_cell::aot_arc_cell_copy as *const u8,
         ),
         (
             "aot_arc_cell_store",

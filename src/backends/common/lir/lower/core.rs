@@ -1002,10 +1002,19 @@ impl LowerCtx {
                 "incompatible assignment to mutable ARC capture '{name}'"
             ));
         }
+        let (op, operand) = if let HirExpr::LoadVar(src) = source
+            && self.boxed_vars.contains(src)
+        {
+            let id = func.alloc_value();
+            func.push_to_block(self.current_block, LirInst::LoadVar(id, src.clone()));
+            ("aot_arc_cell_copy", id)
+        } else {
+            ("aot_arc_cell_store", value)
+        };
         let result = func.alloc_value();
         func.push_to_block(
             self.current_block,
-            LirInst::CallBuiltin(result, "aot_arc_cell_store".into(), vec![cell, value]),
+            LirInst::CallBuiltin(result, op.into(), vec![cell, operand]),
         );
         Ok(true)
     }

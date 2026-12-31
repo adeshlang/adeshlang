@@ -4671,6 +4671,12 @@ impl<'a> FunctionLoweringContext<'a> {
             ));
             return self.emit_imm_vreg(0);
         }
+        if let HirExpr::LoadVar(src) = value
+            && self.is_arc_cell(src)
+        {
+            let src = self.emit_load_boxed_cell(src);
+            return self.call_for_word("aot_arc_cell_copy", &[cell, src]);
+        }
         let word = self.lower_expression(value);
         self.call_for_word("aot_arc_cell_store", &[cell, word])
     }
@@ -12322,13 +12328,16 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.owned_slots.insert(off);
                         self.mixed_slots.insert(off, mixed);
                     }
-                    Some(HirExpr::MethodCall(_, method, _))
-                        if method == adesh_runtime::weak_instance::UPGRADE
+                    Some(call @ HirExpr::MethodCall(_, method, _))
+                        if (method == adesh_runtime::weak_instance::UPGRADE
+                            || (method == "pop"
+                                && self.method_in_jit(call, method)
+                                    == instance_readers::Method::BuiltIn))
                             && self.uses_jit_values()
                             && !self.reassigned_names.contains(name)
                             && self.may_be_handle(inferred_ty.as_ref()) =>
                     {
-                        // The upgrade made this variable an owner.
+                        // The upgrade or removal made this variable an owner.
                         self.owned_slots.insert(off);
                     }
                     Some(expr) => self.own_untyped_slot(expr, inferred_ty.as_ref(), off),
@@ -12985,7 +12994,13 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.guard_temporary(expr, handle, &mut guards);
                 self.guard_boxed(expr, handle, &mut guards);
                 // In the JIT the exception takes an owner over.
-                if self.uses_jit_values() && !instance_readers::gives_owner(expr) {
+                if self.uses_jit_values()
+                    && !instance_readers::gives_owner(expr)
+                    && !matches!(expr, HirExpr::Index(base, _) if !self.is_raw_memory(base))
+                    && !self.scope.kept_values.returns_fresh(expr, |name| {
+                        self.is_value_name(name) || self.global_for(name).is_some()
+                    })
+                {
                     self.emit_call_with_args("aot_retain_instance", &[handle]);
                 }
                 self.emit_throw(handle, self.in_catch_depth > 0);

@@ -1,0 +1,18 @@
+fn choose(flag, a, b) {
+    if flag { return a; }
+    return b;
+}
+fn main() {
+    share x = 1;
+    share y = 2;
+    weak w = x;
+    let change = fn() { x = y; };
+    let keep = fn() { x = x; };
+    let first = choose(w.is_alive(), change, keep);
+    first();
+    print(w.is_alive());
+    let second = w.is_alive() ? keep : change;
+    second();
+    print(y.strong_count());
+}
+main();

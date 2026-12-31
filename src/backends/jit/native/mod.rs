@@ -538,6 +538,15 @@ fn native_jit_run_ast_with_stats_with_opt_level_timed(
     if has_imports {
         let linked_ast = crate::cli::static_imports::link_ast(ast, root_dir)?;
         hir = ast_to_hir(&linked_ast, true)?;
+    } else if prebound_globals.is_empty()
+        && (crate::backends::common::arc_bindings::lower_closed(&mut ast, false)?
+            | crate::backends::common::arc_bindings::localize_factories(&mut ast))
+    {
+        // Closed ARC graphs need no heap closure records in either JIT.
+        hir = ast_to_hir(&ast, true)?;
+        crate::parsing::compile_time_memory_safety::check_memory_safety_compile_time_in(
+            &hir, None,
+        )?;
     }
 
     // Choose compilation path.

@@ -148,6 +148,19 @@ fn lower_stmt_parts(
                     lower_expr(lir, func, ctx, init_expr)?
                 };
 
+                // get_index transfers an instance owner. Raw pointer loads
+                // produce integers, which must never be released as handles.
+                if matches!(init_expr, HirExpr::Index(..))
+                    && matches!(ctx.value_types.get(&val), Some(LirType::Ptr))
+                    && matches!(ty, None | Some(HirType::Any))
+                    && !ctx.kept_locals.contains(name)
+                    && !ctx.boxed_vars.contains(name)
+                {
+                    ctx.drop_kinds.insert(
+                        name.clone(),
+                        DropLoweringKind::Mixed("aot_release_instance"),
+                    );
+                }
                 let val = if matches!(ty, Some(HirType::F64 | HirType::Float))
                     && (super::checked_int::is_int(ctx, val) || ctx.big_values.contains(&val))
                 {
@@ -715,7 +728,9 @@ fn lower_stmt_parts(
                                 LirInst::StoreVar(var.clone(), val_inst),
                             );
                             func.set_var(var.clone(), val_inst);
-                            let unroll_loc = format!("{loc}.unroll_{idx}");
+                            // The drop planner visits the original body once.
+                            // Each copy executes that same lexical cleanup.
+                            let unroll_loc = format!("{loc}.loop");
                             lower_stmt(lir, func, ctx, body, &unroll_loc, drop_plan)?;
                             if is_block_terminated(func, ctx.current_block) {
                                 break;
@@ -1564,7 +1579,12 @@ fn lower_stmt_parts(
         HirStmt::Throw(expr) => {
             let exc_val = lower_expr(lir, func, ctx, expr)?;
             // The exception takes an owner over.
-            if !instance_readers::gives_owner(expr) {
+            let indexed = matches!(expr, HirExpr::Index(..))
+                && matches!(ctx.value_types.get(&exc_val), Some(LirType::Ptr));
+            let fresh = lir.kept_values.returns_fresh(expr, |name| {
+                func.get_var(name).is_some() || lir.globals.contains_key(name)
+            });
+            if !indexed && !fresh && !instance_readers::gives_owner(expr) {
                 let unused = func.alloc_value();
                 func.push_to_block(
                     ctx.current_block,

@@ -1026,12 +1026,28 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
     // Link the exact gated AST. Namespace calls become direct, module-unique
     // symbols and scalar constants become expressions before backend lowering.
     let root_dir = config.input.parent().unwrap_or_else(|| Path::new("."));
-    let linked_ast = crate::cli::static_imports::link_ast(validated_ast, root_dir)
+    let mut linked_ast = crate::cli::static_imports::link_ast(validated_ast, root_dir)
         .map_err(|e| format!("aot import error: {e}"))?;
     if config.codegen_backend == "wasm-standalone" {
         crate::backends::wasm::standalone::validate_ast(&linked_ast)?;
     }
     let validated_hir = crate::parsing::hir_lower::ast_to_hir(&linked_ast, true)?;
+    // Selecting among lexical callbacks must not create an extra ARC owner
+    // for every candidate. Keep library symbols and ordinary closures intact.
+    let validated_hir = if config.codegen_backend == "adesh"
+        && config.emit == EmitType::Executable
+        && !config.library_mode
+        && crate::backends::common::arc_bindings::lower_closed(&mut linked_ast, true)?
+    {
+        let lowered = crate::parsing::hir_lower::ast_to_hir(&linked_ast, true)?;
+        crate::parsing::compile_time_memory_safety::check_memory_safety_compile_time_in(
+            &lowered,
+            Some(&input_path_str),
+        )?;
+        lowered
+    } else {
+        validated_hir
+    };
 
     let output = config.get_output_path();
     if let Some(parent) = output.parent() {

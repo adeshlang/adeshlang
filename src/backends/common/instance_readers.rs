@@ -109,7 +109,9 @@ pub fn parts_of_statement(
         HirStmt::Assign { target, value, .. } => (target, value),
         // Nothing uses the copy that the method returns.
         HirStmt::Expr(call @ HirExpr::MethodCall(_, method, _))
-            if (returns_copy(method) || adesh_runtime::weak_instance::is_upgrade(method))
+            if (method == "pop"
+                || returns_copy(method)
+                || adesh_runtime::weak_instance::is_upgrade(method))
                 && method_of(call, method) == Method::BuiltIn =>
         {
             return vec![call];

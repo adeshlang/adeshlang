@@ -8,14 +8,16 @@ type Operation = extern "C" fn(u64) -> u64;
 #[derive(Debug)]
 pub struct ArcCell {
     word: AtomicU64,
+    weak: bool,
     retain: Operation,
     release: Operation,
 }
 
 impl ArcCell {
-    pub fn new(word: u64, retain: Operation, release: Operation) -> Self {
+    pub fn new(word: u64, weak: bool, retain: Operation, release: Operation) -> Self {
         Self {
             word: AtomicU64::new(word),
+            weak,
             retain,
             release,
         }
@@ -23,6 +25,10 @@ impl ArcCell {
 
     pub fn load(&self) -> u64 {
         self.word.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn strong_edge(&self) -> Option<u64> {
+        (!self.weak).then(|| self.load()).filter(|id| *id != 0)
     }
 
     pub fn store(&self, value: u64) -> u64 {
@@ -50,9 +56,19 @@ impl Drop for ArcCell {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_arc_cell_new(word: u64, weak: u64) -> u64 {
     let cell = if weak == 0 {
-        ArcCell::new(word, crate::adesh_rt_arc_clone, crate::adesh_rt_arc_drop)
+        ArcCell::new(
+            word,
+            false,
+            crate::adesh_rt_arc_clone,
+            crate::adesh_rt_arc_drop,
+        )
     } else {
-        ArcCell::new(word, crate::adesh_rt_weak_clone, crate::adesh_rt_weak_drop)
+        ArcCell::new(
+            word,
+            true,
+            crate::adesh_rt_weak_clone,
+            crate::adesh_rt_weak_drop,
+        )
     };
     crate::aot_store_value(crate::RuntimeValue::ArcCell(std::sync::Arc::new(cell)))
 }
@@ -69,18 +85,79 @@ pub extern "C" fn aot_arc_cell_load(handle: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_arc_cell_store(handle: u64, value: u64) -> u64 {
     // Releasing the replaced word can run destructors. Leave the table lock first.
-    let cell = crate::with_value(handle, |v| match v {
+    lookup(handle).map_or(0, |cell| cell.store(value))
+}
+
+fn lookup(handle: u64) -> Option<std::sync::Arc<ArcCell>> {
+    crate::with_value(handle, |v| match v {
         crate::RuntimeValue::ArcCell(cell) => Some(cell.clone()),
         _ => None,
     })
-    .flatten();
-    cell.map_or(0, |cell| cell.store(value))
+    .flatten()
+}
+
+/// Copy a binding without holding two table locks or running a destructor
+/// under a lock. Both ARC registries use non-recycled IDs. A successful retain
+/// pins the sampled word even if another thread has just replaced the source.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_arc_cell_copy(dest: u64, source: u64) -> u64 {
+    let (Some(dst), Some(src)) = (lookup(dest), lookup(source)) else {
+        return 0;
+    };
+    if std::sync::Arc::ptr_eq(&dst, &src) {
+        return src.load();
+    }
+    if dst.weak != src.weak {
+        return 0;
+    }
+    loop {
+        let word = src.load();
+        let result = dst.store(word);
+        // A competing store can retire the last owner before we retain it.
+        // A stable failure (e.g. count overflow) must propagate.
+        if result != 0 || word == 0 || src.load() == word {
+            return result;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::*;
+
+    #[test]
+    fn copy_while_last_owner_is_replaced() {
+        let source = aot_arc_cell_new(adesh_rt_arc_new(1), 0);
+        let dest = aot_arc_cell_new(adesh_rt_arc_new(2), 0);
+        let weak = aot_arc_cell_new(adesh_rt_weak_new(aot_arc_cell_load(source)), 1);
+        assert_eq!(aot_arc_cell_copy(dest, weak), 0);
+        assert_eq!(aot_arc_cell_copy(source, source), aot_arc_cell_load(source));
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                for i in 0..2048 {
+                    let word = adesh_rt_arc_new(i);
+                    assert_eq!(aot_arc_cell_store(source, word), word);
+                    adesh_rt_arc_drop(word);
+                }
+            });
+            start.wait();
+            for _ in 0..2048 {
+                let owned = aot_arc_cell_copy(dest, source);
+                assert_ne!(owned, 0);
+                assert!(adesh_rt_arc_strong_count(owned) >= 1);
+            }
+        });
+        let last = aot_arc_cell_copy(dest, source);
+        assert_eq!(adesh_rt_arc_strong_count(last), 2);
+        release_value(source);
+        assert_eq!(adesh_rt_arc_strong_count(last), 1);
+        release_value(dest);
+        assert_eq!(adesh_rt_arc_strong_count(last), 0);
+        release_value(weak);
+    }
 
     #[test]
     fn replacement_self_assignment_and_final_release() {

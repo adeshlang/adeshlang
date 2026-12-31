@@ -215,6 +215,62 @@ fn wasi_mutable_arc_bindings() {
 }
 
 #[test]
+fn mutable_arc_escaped() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_escaped.adesh"));
+    assert_eq!(run(&module), b"false\n");
+}
+
+#[test]
+fn mutable_arc_table() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_table.adesh"));
+    assert_eq!(run(&module), b"false\n");
+}
+
+#[test]
+fn mutable_arc_unwind() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_unwind.adesh"));
+    assert_eq!(run(&module), b"caught true\nfalse\n");
+}
+
+#[test]
+fn mutable_arc_reselect() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_reselect.adesh"));
+    assert_eq!(run(&module), b"false\n");
+}
+
+#[test]
+fn mutable_arc_mixed() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_mixed.adesh"));
+    assert_eq!(run(&module), b"7\n2\nfalse\n");
+}
+
+#[test]
+fn mutable_arc_parameter() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_parameter.adesh"));
+    assert_eq!(run(&module), b"true\nfalse\n");
+}
+
+#[test]
+fn mutable_arc_repeat() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_repeat.adesh"));
+    assert_eq!(run(&module), b"false\n");
+}
+
+#[test]
+fn mutable_arc_dispatch() {
+    let dir = tempdir().unwrap();
+    let module = build(dir.path(), include_str!("fixtures/arc_dispatch.adesh"));
+    assert_eq!(run(&module), b"false\n2\n");
+}
+
+#[test]
 fn mutable_arc_conditional_binding() {
     let dir = tempdir().unwrap();
     let module = build(dir.path(), include_str!("fixtures/arc_conditional.adesh"));

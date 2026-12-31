@@ -131,6 +131,14 @@ impl EnumValue {
             }
     }
 
+    pub(crate) fn payload(&self) -> Option<&RuntimeValue> {
+        self.payload.as_ref()
+    }
+
+    pub(crate) fn payload_mut(this: &mut Arc<Self>) -> Option<&mut RuntimeValue> {
+        Arc::make_mut(this).payload.as_mut()
+    }
+
     pub(crate) fn set_payload(this: &mut Arc<Self>, value: RuntimeValue) -> Option<RuntimeValue> {
         Arc::make_mut(this).payload.replace(value)
     }

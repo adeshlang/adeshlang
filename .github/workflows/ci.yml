@@ -358,12 +358,20 @@ jobs:
       - name: Build the host runtime
         run: cargo build -p adesh-runtime
 
+      - name: Concurrent shared field updates
+        run: cargo test --lib concurrent_field_writes_preserve_both_updates
+
       - name: Mutable ARC captures across interpreter, both JITs and native AOT
         run: >-
           cargo test --test native_correctness_test --
           mutable_arc_ mutable_capture_ mutable_weak_capture_
           escaping_arc_rebinding_ sibling_closures_share_ arc_capture_count_
+          a_container_destroys_ a_thrown_instance_
           --test-threads=1
+
+      - name: Cancellation cleanup on Apple Silicon
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo test --test phase29_class_async_safety -- cancelled_scope_destroys_ --test-threads=1
 
       - name: Phase 29 ownership debug execution and stress (macOS x86-64)
         if: matrix.target == 'x86_64-apple-darwin'
@@ -474,11 +482,15 @@ jobs:
       - name: Build the host runtime
         run: cargo build -p adesh-runtime
 
+      - name: Concurrent shared field updates
+        run: cargo test --lib concurrent_field_writes_preserve_both_updates
+
       - name: Mutable ARC captures across interpreter, both JITs and native AOT
         run: >-
           cargo test --test native_correctness_test --
           mutable_arc_ mutable_capture_ mutable_weak_capture_
           escaping_arc_rebinding_ sibling_closures_share_ arc_capture_count_
+          a_container_destroys_ a_thrown_instance_
           --test-threads=1
 
       - name: Phase 29 ownership debug execution and stress (Windows)

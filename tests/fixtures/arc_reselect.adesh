@@ -1,0 +1,12 @@
+fn main() {
+    share x = 1;
+    share y = 2;
+    weak w = x;
+    let keep = fn() { x = x; };
+    let change = fn() { x = y; };
+    let action = keep;
+    if w.is_alive() { action = change; }
+    action();
+    print(w.is_alive());
+}
+main();
