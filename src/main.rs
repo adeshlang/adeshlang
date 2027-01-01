@@ -44,7 +44,7 @@ use adeshlang::execution::runtime::Interpreter;
  * Execution backends (selected via flags or @compile directive):
  *  - --interpreter / --interp: Interpreter (default)
  *  - --jit: JIT execution (LIR-based interpreter)
- *  - --jit-native / --native-jit / --njit: Native JIT (10-232x faster!) ⭐ NEW!
+ *  - --jit-native / --native-jit / --njit: Native JIT (Cranelift)
  *  - --adaptive-jit: Adaptive JIT shell
  *  - --tiered-jit: Tiered JIT shell
  *  - --aot: Ahead-of-time native execution

@@ -1,6 +1,6 @@
 # AdeshLang Async & Concurrency
 
-Authoritative sources: `src/runtime/scheduler/`, `src/parsing/async_analysis.rs`, `docs/async-concurrency-guide.md`, `docs/phase20/`, `examples/async/`, `examples/parallel/`.
+Authoritative sources: `src/runtime/scheduler/`, `src/parsing/async_analysis.rs`, `docs/language/async-concurrency-guide.md`, `doc_status/phase20/`, `examples/async/`, `examples/parallel/`.
 
 - `async fn f(): i64 { return await compute(); }`
 - `await` outside an `async` function fails at compile time (`AD0003`).

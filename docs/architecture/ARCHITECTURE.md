@@ -17,7 +17,9 @@ HIR (High-Level Intermediate Representation)
     ↓
 Ownership / Borrow / Lifetime Analysis
     ↓
-Typed IR / VIR (Value SSA Representation)
+CFG and MIR (moves, borrows and drops)
+    ↓
+VIR (Value SSA Representation)
     ↓
 Optimization & Canonicalization Passes
     ↓

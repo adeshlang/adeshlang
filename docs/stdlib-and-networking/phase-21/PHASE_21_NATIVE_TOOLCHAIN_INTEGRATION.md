@@ -1,5 +1,7 @@
 # Phase 21 Native Toolchain & Linker Integration
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 **Date:** 2026-11-30  
 **Branch:** `cursor/phase-21-production-networking-366f`  
 **Target Verified On-Host:** `x86_64-unknown-linux-gnu` (ELF64 dynamic executable via `adeshlink`)

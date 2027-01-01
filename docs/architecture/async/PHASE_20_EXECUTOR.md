@@ -1,5 +1,7 @@
 # Phase 20 — Native Async Executor, Waker & Scheduler
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## 1. Execution Modes (`ExecutorMode`)
 
 `crates/adesh-runtime/src/async_rt/executor.rs` provides a unified `AsyncRuntime` supporting three execution modes without duplicating scheduler logic:

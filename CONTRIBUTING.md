@@ -175,7 +175,7 @@ during test runs.
 ## Making Changes
 
 1. **Check for open work:** Review the open issues and the roadmap in
-   [`docs/status-and-roadmap.md`](docs/status-and-roadmap.md). For large features, open an
+   [`docs/status.md`](docs/status.md). For large features, open an
    issue first to discuss the design.
 2. **Keep diffs reviewable:** Prefer small, focused pull requests over one giant change.
 3. **Update version-sensitive files when necessary:** If you change behavior that is
@@ -206,7 +206,7 @@ during test runs.
 
 The documentation hub is [`docs/README.md`](docs/README.md). When you change behavior:
 
-- Update the relevant guide (e.g. [`docs/language-reference.md`](docs/language-reference.md),
+- Update the relevant guide (e.g. [`docs/language/language-reference.md`](docs/language/language-reference.md),
   [`docs/language/type-system-guide.md`](docs/language/type-system-guide.md),
   [`docs/language/memory-safety-guide.md`](docs/language/memory-safety-guide.md)).
 - Add or update a runnable example in [`examples/`](examples/) if your change introduces a

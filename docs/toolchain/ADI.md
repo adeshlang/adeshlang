@@ -2,7 +2,7 @@
 
 ADI is the optional, Rust-native AI subsystem of the Adesh toolchain. Every user-facing AI operation lives under `adesh ai`.
 
-CLI reference: [Adesh Intelligence in the CLI guide](cli-guide.md#adesh-intelligence-adesh-ai) and `adesh help ai`.
+CLI reference: `adesh help ai`.
 
 ## Independence
 

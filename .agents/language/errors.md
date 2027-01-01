@@ -17,4 +17,4 @@ AdeshLang supports both algebraic error values and exceptions:
    ```
    Built-in error types: `Error`, `UserError`, `RuntimeError`, `TypeError`, `ParseError`, `LexicalError`, `IoError`.
 
-> **WASM caveat:** `try`/`catch` is not supported on some WASM targets; check `docs/phase-21x/` and `TARGET_MATRIX.md`.
+> **WASM caveat:** `try`/`catch` is not supported on some WASM targets; check `doc_status/phase-21x/` and `TARGET_MATRIX.md`.

@@ -12,66 +12,149 @@
 
 # Table of Contents
 
-1. [Executive Summary](#1-executive-summary)
-2. [Why ATP Exists](#2-why-atp-exists)
-3. [Design Goals](#3-design-goals)
-4. [Non-Goals](#4-non-goals)
-5. [Fundamental Design Principles](#5-fundamental-design-principles)
-6. [ATP Architecture](#6-atp-architecture)
-7. [Protocol Layering](#7-protocol-layering)
-8. [Connection / Session / Stream / Message Model](#8-connection--session--stream--message-model)
-9. [ATP Packet Model](#9-atp-packet-model)
-10. [ATP Frame Model](#10-atp-frame-model)
-11. [Packet Header Design](#11-packet-header-design)
-12. [Header Context Compression](#12-header-context-compression)
-13. [Message Model](#13-message-model)
-14. [Fragmentation and Reassembly](#14-fragmentation-and-reassembly)
-15. [Reliability Model](#15-reliability-model)
-16. [Acknowledgement Model](#16-acknowledgement-model)
-17. [Loss Detection](#17-loss-detection)
-18. [Retransmission](#18-retransmission)
-19. [Ordering](#19-ordering)
-20. [Multiplexing](#20-multiplexing)
-21. [Flow Control](#21-flow-control)
-22. [Backpressure](#22-backpressure)
-23. [Memory Architecture](#23-memory-architecture)
-24. [Zero-Copy Architecture](#24-zero-copy-architecture)
-25. [Congestion Control](#25-congestion-control)
-26. [Path MTU and Packet Sizing](#26-path-mtu-and-packet-sizing)
-27. [Connection Establishment](#27-connection-establishment)
-28. [Connection Migration](#28-connection-migration)
-29. [Security Architecture](#29-security-architecture)
-30. [Cryptographic Design](#30-cryptographic-design)
-31. [Replay Protection](#31-replay-protection)
-32. [DoS Protection](#32-dos-protection)
-33. [Key Rotation](#33-key-rotation)
-34. [Connection Lifecycle](#34-connection-lifecycle)
-35. [Packet Processing Pipeline](#35-packet-processing-pipeline)
-36. [Transmit Pipeline](#36-transmit-pipeline)
-37. [Receive Pipeline](#37-receive-pipeline)
-38. [Timer Architecture](#38-timer-architecture)
-39. [AdeshLang Integration](#39-adeshlang-integration)
-40. [Adesh Ownership Integration](#40-adesh-ownership-integration)
-41. [Adesh Async Runtime Integration](#41-adesh-async-runtime-integration)
-42. [Adesh API](#42-adesh-api)
-43. [Error Model](#43-error-model)
-44. [Protocol Invariants](#44-protocol-invariants)
-45. [Wire-Level Examples](#45-wire-level-examples)
-46. [Complete Data Flow](#46-complete-data-flow)
-47. [Security Threat Model](#47-security-threat-model)
-48. [Performance Strategy](#48-performance-strategy)
-49. [How ATP Differs From TCP](#49-how-atp-differs-from-tcp)
-50. [How ATP Differs From UDP](#50-how-atp-differs-from-udp)
-51. [How ATP Differs From QUIC](#51-how-atp-differs-from-quic)
-52. [What ATP Does Not Magically Solve](#52-what-atp-does-not-magically-solve)
-53. [Implementation Architecture](#53-implementation-architecture)
-54. [Implementation Phases](#54-implementation-phases)
-55. [Testing Strategy](#55-testing-strategy)
-56. [Benchmarking Strategy](#56-benchmarking-strategy)
-57. [Fuzzing Strategy](#57-fuzzing-strategy)
-58. [Formalization Roadmap](#58-formalization-roadmap)
-59. [Future Extensions](#59-future-extensions)
-60. [Final Protocol Vision](#60-final-protocol-vision)
+- [1. Executive Summary](#1-executive-summary)
+- [2. Why ATP Exists](#2-why-atp-exists)
+- [3. Design Goals](#3-design-goals)
+- [4. Non-Goals](#4-non-goals)
+- [5. Fundamental Design Principles](#5-fundamental-design-principles)
+- [6. ATP Architecture](#6-atp-architecture)
+- [7. Protocol Layering](#7-protocol-layering)
+- [8. Connection / Session / Stream / Message Model](#8-connection--session--stream--message-model)
+- [9. ATP Packet Model](#9-atp-packet-model)
+- [10. ATP Frame Model](#10-atp-frame-model)
+- [11. Packet Header Design](#11-packet-header-design)
+- [12. Header Context Compression](#12-header-context-compression)
+- [13. Message Model](#13-message-model)
+- [14. Fragmentation and Reassembly](#14-fragmentation-and-reassembly)
+- [15. Sparse Reassembly](#15-sparse-reassembly)
+- [16. Reliability Model](#16-reliability-model)
+- [17. A Practical Reliability Matrix](#17-a-practical-reliability-matrix)
+- [18. Acknowledgement Model](#18-acknowledgement-model)
+- [19. ACK Aggregation](#19-ack-aggregation)
+- [20. Loss Detection](#20-loss-detection)
+- [21. Retransmission](#21-retransmission)
+- [22. Message-Level Retransmission](#22-message-level-retransmission)
+- [23. Ordering](#23-ordering)
+- [24. Multiplexing](#24-multiplexing)
+- [25. Stream Isolation](#25-stream-isolation)
+- [26. Flow Control](#26-flow-control)
+- [27. Backpressure](#27-backpressure)
+- [28. Memory Architecture](#28-memory-architecture)
+- [29. Memory Budgets](#29-memory-budgets)
+- [30. Memory Pressure](#30-memory-pressure)
+- [31. Zero-Copy Architecture](#31-zero-copy-architecture)
+- [32. Ownership Model](#32-ownership-model)
+- [33. Congestion Control](#33-congestion-control)
+- [34. Path MTU and Packet Sizing](#34-path-mtu-and-packet-sizing)
+- [35. Connection Establishment](#35-connection-establishment)
+- [36. Stateless Initial Validation](#36-stateless-initial-validation)
+- [37. Connection Migration](#37-connection-migration)
+- [38. Security Architecture](#38-security-architecture)
+- [39. Cryptographic Design](#39-cryptographic-design)
+- [40. Packet Authentication](#40-packet-authentication)
+- [41. Replay Protection](#41-replay-protection)
+- [42. Key Rotation](#42-key-rotation)
+- [43. DoS Protection](#43-dos-protection)
+- [44. Connection Lifecycle](#44-connection-lifecycle)
+- [45. Packet Processing Pipeline](#45-packet-processing-pipeline)
+- [46. Transmit Pipeline](#46-transmit-pipeline)
+- [47. Scheduler](#47-scheduler)
+- [48. Timer Architecture](#48-timer-architecture)
+- [49. AdeshLang Integration](#49-adeshlang-integration)
+- [50. Adesh API](#50-adesh-api)
+- [51. Unreliable Data](#51-unreliable-data)
+- [52. Reliable Data](#52-reliable-data)
+- [53. Streams](#53-streams)
+- [54. Datagram API](#54-datagram-api)
+- [55. File Transfer](#55-file-transfer)
+- [56. Error Model](#56-error-model)
+- [57. Protocol Invariants](#57-protocol-invariants)
+- [58. Wire-Level Example — Small Message](#58-wire-level-example--small-message)
+- [59. Wire-Level Example — Large Message](#59-wire-level-example--large-message)
+- [60. Wire-Level Example — Packet Loss](#60-wire-level-example--packet-loss)
+- [61. Wire-Level Example — Mixed Reliability](#61-wire-level-example--mixed-reliability)
+- [62. Complete Data Flow](#62-complete-data-flow)
+- [63. Complete ATP Architecture](#63-complete-atp-architecture)
+- [64. How ATP Differs From TCP](#64-how-atp-differs-from-tcp)
+- [65. TCP Head-of-Line Problem](#65-tcp-head-of-line-problem)
+- [66. TCP Header Repetition](#66-tcp-header-repetition)
+- [67. How ATP Differs From UDP](#67-how-atp-differs-from-udp)
+- [68. How ATP Differs From QUIC](#68-how-atp-differs-from-quic)
+- [69. ATP vs TCP vs UDP vs QUIC](#69-atp-vs-tcp-vs-udp-vs-quic)
+- [70. What ATP Does Not Magically Solve](#70-what-atp-does-not-magically-solve)
+- [71. ATP Performance Strategy](#71-atp-performance-strategy)
+- [72. Packet Batching](#72-packet-batching)
+- [73. Allocation Strategy](#73-allocation-strategy)
+- [74. Data Structures](#74-data-structures)
+- [75. Reassembly Data Structure](#75-reassembly-data-structure)
+- [76. Cancellation](#76-cancellation)
+- [77. Deadlines](#77-deadlines)
+- [78. Priority](#78-priority)
+- [79. Expiring Unreliable Data](#79-expiring-unreliable-data)
+- [80. Application Semantics vs Transport Semantics](#80-application-semantics-vs-transport-semantics)
+- [81. Security Threat Model](#81-security-threat-model)
+- [82. Fragment Flood Attack](#82-fragment-flood-attack)
+- [83. CPU Exhaustion](#83-cpu-exhaustion)
+- [84. Amplification Protection](#84-amplification-protection)
+- [85. Version Negotiation](#85-version-negotiation)
+- [86. Extension Framework](#86-extension-framework)
+- [87. Forward Compatibility](#87-forward-compatibility)
+- [88. Protocol State Machine](#88-protocol-state-machine)
+- [89. Stream State Machine](#89-stream-state-machine)
+- [90. Message State Machine](#90-message-state-machine)
+- [91. ATP Internal Modules](#91-atp-internal-modules)
+- [92. Implementation Phase 0 — Specification](#92-implementation-phase-0--specification)
+- [93. Implementation Phase 1 — Packet Engine](#93-implementation-phase-1--packet-engine)
+- [94. Implementation Phase 2 — Connection](#94-implementation-phase-2--connection)
+- [95. Implementation Phase 3 — Messages](#95-implementation-phase-3--messages)
+- [96. Implementation Phase 4 — Reliability](#96-implementation-phase-4--reliability)
+- [97. Implementation Phase 5 — Streams](#97-implementation-phase-5--streams)
+- [98. Implementation Phase 6 — Memory](#98-implementation-phase-6--memory)
+- [99. Implementation Phase 7 — Performance](#99-implementation-phase-7--performance)
+- [100. Implementation Phase 8 — Congestion Control](#100-implementation-phase-8--congestion-control)
+- [101. Implementation Phase 9 — Security](#101-implementation-phase-9--security)
+- [102. Implementation Phase 10 — Adesh Integration](#102-implementation-phase-10--adesh-integration)
+- [103. Testing Strategy](#103-testing-strategy)
+- [104. Property Tests](#104-property-tests)
+- [105. Network Simulation](#105-network-simulation)
+- [106. Example Simulation](#106-example-simulation)
+- [107. Fuzzing](#107-fuzzing)
+- [108. Benchmarking](#108-benchmarking)
+- [109. Benchmark Scenarios](#109-benchmark-scenarios)
+- [110. Benchmark Scenarios — Loss](#110-benchmark-scenarios--loss)
+- [111. Benchmark Scenarios — Multiplexing](#111-benchmark-scenarios--multiplexing)
+- [112. Security Testing](#112-security-testing)
+- [113. Formalization Roadmap](#113-formalization-roadmap)
+- [114. Reference Implementation Philosophy](#114-reference-implementation-philosophy)
+- [115. Debug Mode](#115-debug-mode)
+- [116. Metrics](#116-metrics)
+- [117. Why This Could Be Especially Good for AdeshLang](#117-why-this-could-be-especially-good-for-adeshlang)
+- [118. Potential Adesh-Specific Advantage](#118-potential-adesh-specific-advantage)
+- [119. ATP's Core Innovation Stack](#119-atps-core-innovation-stack)
+- [120. The Most Important Difference](#120-the-most-important-difference)
+- [121. Future Feature — Forward Error Correction](#121-future-feature--forward-error-correction)
+- [122. Future Feature — Multipath](#122-future-feature--multipath)
+- [123. Future Feature — Message Deadlines](#123-future-feature--message-deadlines)
+- [124. Future Feature — Application Hints](#124-future-feature--application-hints)
+- [125. Future Feature — Resumable Messages](#125-future-feature--resumable-messages)
+- [126. Future Feature — Message Hashes](#126-future-feature--message-hashes)
+- [127. Future Feature — Connection Resumption](#127-future-feature--connection-resumption)
+- [128. What Should NOT Be Implemented in ATP v0.1](#128-what-should-not-be-implemented-in-atp-v01)
+- [129. ATP v0.1 Core](#129-atp-v01-core)
+- [130. Recommended Initial Wire Model](#130-recommended-initial-wire-model)
+- [131. Protocol Design Rule — Don't Overfit the Header](#131-protocol-design-rule--dont-overfit-the-header)
+- [132. Protocol Design Rule — Separate Logical and Physical Identity](#132-protocol-design-rule--separate-logical-and-physical-identity)
+- [133. Protocol Design Rule — Never Assume Packets Arrive Correctly](#133-protocol-design-rule--never-assume-packets-arrive-correctly)
+- [134. Protocol Design Rule — Never Trust Length Fields](#134-protocol-design-rule--never-trust-length-fields)
+- [135. Protocol Design Rule — Every Resource Has a Limit](#135-protocol-design-rule--every-resource-has-a-limit)
+- [136. Recommended Configuration](#136-recommended-configuration)
+- [137. ATP Architecture in One Diagram](#137-atp-architecture-in-one-diagram)
+- [138. The Actual Research Question](#138-the-actual-research-question)
+- [139. Success Criteria](#139-success-criteria)
+- [140. Final Concept](#140-final-concept)
+- [141. Final Comparison](#141-final-comparison)
+- [142. Final Architectural Principle](#142-final-architectural-principle)
+- [143. Recommended Next Step](#143-recommended-next-step)
 
 ---
 
@@ -1944,7 +2027,7 @@ std:net:atp
 
 A high-level API could look like:
 
-```adesh
+```adesh no-run
 let server = atp.listen("0.0.0.0:9000")
 
 let connection = await server.accept()
@@ -1961,7 +2044,7 @@ let message = await connection.receive()
 
 # 51. Unreliable Data
 
-```adesh
+```adesh no-run
 await connection.send(
     position,
     reliable: false
@@ -1986,7 +2069,7 @@ If position `101,200` is lost, retransmitting it later might be useless because 
 
 # 52. Reliable Data
 
-```adesh
+```adesh no-run
 await connection.send(
     payment_request,
     reliable: true
@@ -2007,7 +2090,7 @@ confirmation
 
 # 53. Streams
 
-```adesh
+```adesh no-run
 let stream = await connection.open_stream()
 
 await stream.send(data)
@@ -2023,7 +2106,7 @@ Different streams can operate concurrently.
 
 ATP can expose an explicit datagram mode:
 
-```adesh
+```adesh no-run
 connection.datagram.send(data)
 ```
 
@@ -2041,7 +2124,7 @@ rather than pretending all traffic is reliable.
 
 A future high-level API:
 
-```adesh
+```adesh no-run
 await connection.send_file(
     "video.mp4",
     reliable: true
@@ -2973,7 +3056,7 @@ This enables selective recovery.
 
 Applications should be able to cancel messages.
 
-```adesh
+```adesh no-run
 let operation = connection.send(data, reliable: true)
 
 operation.cancel()
@@ -2995,7 +3078,7 @@ instead of continuing to send useless data.
 
 Future ATP versions should support:
 
-```adesh
+```adesh no-run
 connection.send(
     data,
     reliable: true,
@@ -4068,7 +4151,7 @@ The transport can therefore understand the language's memory semantics.
 
 Imagine:
 
-```adesh
+```adesh no-run
 let data = await connection.receive()
 ```
 
@@ -4090,7 +4173,7 @@ That can eliminate a copy.
 
 Then:
 
-```adesh
+```adesh no-run
 process(data)
 ```
 
@@ -4098,7 +4181,7 @@ can operate directly on the received buffer.
 
 If the programmer needs persistence:
 
-```adesh
+```adesh no-run
 let copy = data.clone()
 ```
 
@@ -4308,7 +4391,7 @@ max_retries
 
 For example:
 
-```adesh
+```adesh no-run
 await connection.send(
     state,
     reliable: false,
@@ -4622,7 +4705,7 @@ This is fundamental to Internet-facing security.
 
 Conceptually:
 
-```adesh
+```adesh no-run
 let config = atp.Config {
     max_connections: 10000,
     max_streams: 256,

@@ -1,5 +1,7 @@
 # Phase 21 Security Review & Threat Model
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 **Date:** 2026-11-30  
 **Scope:** `crates/adesh-runtime/src/net/*`, `crates/adesh-runtime/src/lib.rs`, `src/runtime/stdlib_src/phase21_net.rs`, `src/backends/native/lower.rs`, `crates/adesh-wasm/src/lib.rs`, `linker/src/{layout,os_router}.rs`
 

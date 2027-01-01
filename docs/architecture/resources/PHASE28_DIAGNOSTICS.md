@@ -1,5 +1,7 @@
 # Phase 28 Runtime Diagnostics
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Current reporting API
 
 `src/utils/memory.rs::MemoryReport` provides counts and byte totals for explicit heap, arena and bump events, current and peak recorded bytes, source breakdown, deallocation/reset counts, allocation failure counts, and live smart-pointer tallies (`active_shared`, `active_unique`, `active_weak`). When bump bookkeeping is available, the report also surfaces a coarse bump fragmentation estimate (`bump_fragmentation_bp`, with live/reserved byte helpers). Counters use saturating arithmetic so diagnostic overflow cannot wrap and present a smaller memory total.

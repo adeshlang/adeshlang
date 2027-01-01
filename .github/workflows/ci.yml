@@ -158,6 +158,7 @@ jobs:
           cargo build -p adesh-runtime
           cargo build --bin adesh
           cargo test --test compact_output
+          cargo test --test docs_examples_test
 
       - name: Core & runtime/object/codegen/linker crate suites
         run: |

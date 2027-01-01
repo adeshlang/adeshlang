@@ -1,5 +1,7 @@
 # Heap Profiler
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Levels
 
 1. **Disabled** (default) — TLS flag check only on instrumented paths

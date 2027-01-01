@@ -1,6 +1,6 @@
 # AdeshLang Type System
 
-Authoritative sources: `src/typesystem/`, `docs/type-system-guide.md`, `examples/type_keyword/`, `examples/advanced_types/`.
+Authoritative sources: `src/typesystem/`, `docs/language/type-system-guide.md`, `examples/type_keyword/`, `examples/advanced_types/`.
 
 - **Numeric types:** `i8`–`i128`, `u8`–`u128`, `int`/`Int`, `uint`, `f32`, `f64`, `BigInt` (`100n`), `complex` (`5j`).
 - **Numeric literals:** decimal, `0xFF`, `0b1111_0000`, `0o377`, `_` separators, scientific `1.5e-3`, typed suffixes (`255u8`, `100i32`, `1.5f32`).

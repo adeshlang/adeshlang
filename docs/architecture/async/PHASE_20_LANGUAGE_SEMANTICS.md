@@ -1,10 +1,12 @@
 # Phase 20 — Async Language Semantics Specification
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## 1. Syntax & Grammar
 
 AdeshLang supports native asynchronous programming integrated with its existing type system, ownership checker, and `defer` cleanup semantics:
 
-```adesh
+```adesh no-run
 import "std:async" as rt;
 import "std:channel" as ch;
 

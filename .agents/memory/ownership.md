@@ -1,6 +1,6 @@
 # AdeshLang Ownership & Move Semantics
 
-Authoritative sources: `src/parsing/compile_time_memory_safety/mod.rs`, `src/memory/`, `docs/memory-safety-guide.md`, `docs/phase-28/`, `docs/phase-29/`.
+Authoritative sources: `src/parsing/compile_time_memory_safety/mod.rs`, `src/memory/`, `docs/language/memory-safety-guide.md`, `doc_status/phase-28/`, `doc_status/phase-29/`.
 
 - **Zero-GC, deterministic drop:** Single owner per non-copy value. Primitives copy; heap/compound values move.
 - Use-after-move triggers `E0382` / `MEM-E001`.

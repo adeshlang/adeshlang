@@ -1,5 +1,7 @@
 # Memory Architecture
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 Updated: 2026-12-15
 
 ## Map (actual repository)

@@ -1,5 +1,7 @@
 # Phase 28 Resource Management
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Current socket ownership behavior
 
 The interpreter's TCP and UDP values wrap OS sockets in `Arc<Mutex<Option<Socket>>>`. Methods stored on the language object capture shared references to that state. Cloning the language value therefore keeps the socket alive, and dropping the final value or retained method closure drops the Rust socket and closes its OS resource. Calling `close()` takes the socket from the option, making later operations fail as closed; repeated close is idempotent.

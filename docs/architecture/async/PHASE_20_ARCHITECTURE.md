@@ -1,5 +1,7 @@
 # Phase 20 — Native Async Runtime & Coroutine Compiler Architecture
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 **Status Legend** (applied strictly across all Phase 20 documents):
 - **Implemented**: Code is complete and compiles cleanly.
 - **Verified through tests**: Exercised by automated unit, integration, parity, stress, or security tests.

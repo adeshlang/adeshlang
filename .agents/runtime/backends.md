@@ -1,6 +1,6 @@
 # Execution Backends & Target Tiers
 
-Authoritative sources: `src/backends/`, `TARGET_MATRIX.md`, `CURRENT_STATE.md`, `docs/TARGETS.md`, `docs/three-engine-audit/`.
+Authoritative sources: `src/backends/`, `TARGET_MATRIX.md`, `CURRENT_STATE.md`, `doc_status/TARGETS.md`, `doc_status/three-engine-audit/`.
 
 - **Interpreter (default):** `--interpreter`, `--interp`, `--safe` (`src/execution/runtime_core/`). Broadest coverage; only runtime with dynamic `$cImport`/`libffi`, full promises/timers, ARC introspection.
 - **Adesh Native JIT:** `--adesh-jit`, `--jit-backend=adesh` (`src/backends/jit/native/`, `src/backends/native/lower.rs`). HIR → Machine IR → W^X `JitLoader`. Disk cache `.adesh_cache/jit/<hash>.ajc`.

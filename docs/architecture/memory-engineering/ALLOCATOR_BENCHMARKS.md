@@ -1,5 +1,7 @@
 # Allocator Benchmarks
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## How to run
 
 ```bash

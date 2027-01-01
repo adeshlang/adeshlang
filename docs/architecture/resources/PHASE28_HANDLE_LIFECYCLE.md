@@ -1,5 +1,7 @@
 # Phase 28 Handle Lifecycle
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Status
 
 This document describes the implementation added after the initial repository audit. It covers the native JIT and AOT runtime-value slabs only. It does not certify every runtime handle API, resource type, or backend lifecycle.

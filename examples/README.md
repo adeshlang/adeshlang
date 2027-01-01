@@ -1,186 +1,52 @@
-# AdeshLang Examples
+# Examples
 
-Comprehensive examples demonstrating AdeshLang's features and capabilities.
-
-## Quick Start
+Each folder shows one thing. Run a file like this:
 
 ```bash
-# Basic example
-adeshlang run examples/misc/basic.adesh
-
-# With Native JIT compilation
-adeshlang run examples/misc/basic.adesh --njit
-
-# With verbose output
-adeshlang run examples/misc/basic.adesh --njit --verbose
+adesh run examples/hello.adesh
 ```
 
-## Example Categories
+## Start here
 
-### Core Language Features
+| Folder | Shows |
+|---|---|
+| [`01_Basics`](01_Basics), [`basics`](basics) | First programs |
+| [`functions`](functions), [`loops`](loops), [`conditionals`](conditionals) | The building blocks |
+| [`arrays`](arrays), [`data_structures`](data_structures), [`datatype`](datatype) | Working with data |
+| [`enum`](enum), [`structures`](structures), [`generics`](generics) | Types |
+| [`oop`](oop), [`interfaces`](interfaces), [`extend`](extend) | Classes |
+| [`errors`](errors), [`defer`](defer) | Errors and cleanup |
+| [`formatting`](formatting), [`print`](print) | Output |
 
-| Directory | Description |
-|-----------|-------------|
-| `oop/` | Classes, inheritance, polymorphism |
-| `async/` | Async/await, promises |
-| `data_structures/` | Lists, dicts, sets, tuples |
-| `decorators/` | Function and class decorators |
-| `formatting/` | F-strings, format(), % formatting |
-| `loops/` | For, while, do-while loops |
-| `math/` | Math functions and constants |
-| `print/` | Print formatting and colors |
-| `input/` | User input handling |
-| `errors/` | Error handling and custom errors |
-| `datatype/` | Associated methods for strings, arrays, tuples, sets, dictionaries, numbers, and complex values |
+## Memory
 
-### Performance & Optimization
+[`ownership`](ownership), [`borrowing`](borrowing), [`arc`](arc) and
+[`region`](region) show how values are owned, lent and shared, and
+[`memory_safety`](memory_safety) what the compiler refuses.
 
-| Directory | Description | Key Flags |
-|-----------|-------------|-----------|
-| `recursion/` | Memoization, TCO, trampolining | `--fast-recursion` |
-| `jit/` | Native JIT modes and benchmarks | `--njit`, `--adesh-jit` |
-| `fib/` | Fibonacci implementations | `--njit --fast-recursion` |
+## Libraries and programs
 
-### Advanced Features
+| Folder | Shows |
+|---|---|
+| [`Libraries`](Libraries) | One folder for each library |
+| [`phase-21-networking`](phase-21-networking) | TCP, TLS, HTTP and WebSocket, 26 programs |
+| [`async`](async), [`parallel`](parallel) | Doing several things at once |
+| [`DSA`](DSA), [`searching`](searching) | Algorithms |
+| [`ffi`](ffi) | Calling C |
+| [`testing`](testing) | Tests with `test fn` |
+| [`real_world`](real_world), [`showcase`](showcase) | Longer programs |
 
-| Directory | Description | Key Flags |
-|-----------|-------------|-----------|
-| `ml/` | Tensors, neural networks | `--njit` |
-| `concurrency/` | Async, threads, channels | `--parallel` |
-| `gpu/` | GPU acceleration | `--device=cuda/metal` |
-| `wasm/` | WebAssembly compilation | `--wasm` |
-| `phase-21-networking/` | Phase 21 production networking suite (25 verified examples: TCP, UDP, DNS, TLS, HTTP/1.1, HTTP/2, WebSocket, pooling, cancellation, timeouts, diagnostics) | `adesh build`, `--njit`, `--interpreter` |
-| `adl/` | ADL ecosystem manifest, lockfile, and package layout examples | `adl install`, `adl build` |
-| `package_management_demo/` | End-to-end package manager demo showing library creation, installation, and imports | `adesh install`, `adesh run` |
+## Speed
 
-## CLI Flags Reference
+[`perf/native_core`](perf/native_core) has the eight benchmarks of the
+[performance guide](../docs/compiler-and-runtime/performance-guide.md), each in Adesh
+and in Rust.
 
-### Execution Modes
+## Engines
 
-```bash
-# Interpreter (default)
-adeshlang run file.adesh
+`adesh run` uses the interpreter, which runs the most examples. Add `--njit` to
+compile while running, or use `adesh build FILE -o app`. Some examples need the
+internet or a feature that compiled code does not have yet; see
+[status](../docs/status.md).
 
-# Native JIT (Cranelift)
-adeshlang run file.adesh --njit
-
-# Adesh Native JIT (in-house compiler/loader)
-adeshlang run file.adesh --adesh-jit
-
-# Safe mode (verified execution)
-adeshlang run file.adesh --safe
-```
-
-### Optimization Flags
-
-```bash
-# Recursion optimizations
---fast-recursion    # Enable all recursion optimizations
---memo              # Enable memoization only
---tco               # Enable tail call optimization only
---no-recursion-opt  # Disable recursion optimizations
-
-# Parallelism
---parallel          # Enable parallel execution
---threads=N         # Set thread pool size
-```
-
-### Output Flags
-
-```bash
---verbose           # Detailed output
---quiet             # Minimal output
---stats             # Show statistics
---time              # Show timing information
-```
-
-### Device Selection
-
-```bash
---device=cpu        # CPU execution (default)
---device=cuda       # NVIDIA GPU
---device=metal      # Apple GPU
---device=vulkan     # Cross-platform GPU
-```
-
-## Performance Examples
-
-### Recursion with Memoization
-
-```bash
-# Without memoization (slow)
-adeshlang run examples/recursion/naive_fib.adesh
-
-# With memoization (>1000x faster)
-adeshlang run examples/recursion/naive_fib.adesh --njit --fast-recursion
-```
-
-**Expected Performance:**
-| Input | No Opt | With Memoization |
-|-------|--------|------------------|
-| fib(30) | ~73s | ~0.00s |
-| fib(40) | hours | ~0.00s |
-| fib(50) | years | ~0.00s |
-
-### JIT Compilation
-
-```bash
-# Interpreter baseline
-adeshlang run examples/jit/benchmark.adesh
-
-# Native JIT compilation
-adeshlang run examples/jit/benchmark.adesh --njit
-```
-
-**Expected Speedup:** ~400x for compute-intensive code
-
-### GPU Acceleration
-
-```bash
-adeshlang run examples/gpu/matmul_gpu.adesh --device=cuda
-```
-
-**Expected Speedup:** 10-100x for large matrix operations
-
-## Running All Examples
-
-```bash
-# Run all examples in a directory
-for f in examples/recursion/*.adesh; do
-    echo "Running $f..."
-    adeshlang run "$f" --njit --fast-recursion
-done
-```
-
-## Writing Your Own Examples
-
-1. Create a `.adesh` file in the appropriate directory
-2. Add a `main()` function as the entry point
-3. Use `print()` for output
-4. Run with desired flags:
-
-```adesh
-// my_example.adesh
-fn main() {
-    print("Hello, AdeshLang!");
-    
-    let result = expensive_computation();
-    print("Result: {result}");
-}
-
-main();
-```
-
-```bash
-adeshlang run my_example.adesh --njit --verbose
-```
-
-## Documentation
-
-- Native datatype methods: `datatype/README.md`
-- Native datatype API reference: `datatype/API_REFERENCE.md`
-
-- Full CLI documentation: `docs/cli.md`
-- Language reference: `docs/language.md`
-- API reference: `docs/api.md`
-- ADL ecosystem progress: `ADL_ECOSYSTEM_PROGRESS.md`
+New to Adesh? Take the [tour](../docs/tour.md) first.

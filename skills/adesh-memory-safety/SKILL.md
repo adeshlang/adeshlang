@@ -5,7 +5,7 @@ description: AdeshLang zero-GC deterministic ownership, move semantics, auto-inf
 
 # AdeshLang Memory Safety & Ownership
 
-**Authoritative sources:** `src/parsing/compile_time_memory_safety/`, `src/parsing/cfg_borrow/`, `src/memory/`, `docs/memory-safety-guide.md`, `docs/MEMORY_SAFETY.md`, `docs/phase-28/`, `docs/phase-29/`, `examples/ownership/`, `examples/borrow/`, `examples/borrowing/`, `examples/arc/`, `examples/region/`, `examples/defer/`, `examples/embedded/`.
+**Authoritative sources:** `src/parsing/compile_time_memory_safety/`, `src/parsing/cfg_borrow/`, `src/memory/`, `docs/language/memory-safety-guide.md`, `doc_status/phase-28/`, `doc_status/phase-29/`, `examples/ownership/`, `examples/borrow/`, `examples/borrowing/`, `examples/arc/`, `examples/region/`, `examples/defer/`, `examples/embedded/`.
 
 ## 1. Core Model: Zero GC, Deterministic Drop
 
@@ -79,4 +79,4 @@ Multiple `defer` blocks execute in **LIFO** (last-in, first-out) order.
 - The **real mandatory memory-safety gate** is `src/parsing/compile_time_memory_safety/mod.rs` (`check_memory_safety_compile_time_in`).
 - `src/parsing/unified_safety_pass.rs` is **NOT wired into any compile path** (do not cite it as active enforcement).
 - **RAII transform asymmetry:** `cli::parsing::check_ownership_on_ast_with_warnings` runs `memory::raii::transform_ast_with_raii`, while **Native JIT deliberately skips it** because its runtime bridge owns a managed handle heap.
-- **Phase 28/29 status:** Linux x86-64 debug passes class/async ownership checks and Miri passes lifetime unit tests, while unified 4-engine handle-lifecycle parity, interpreter structured cancellation, ASan/TSan, fuzzing, and release certification remain partial/pending (`docs/phase-28/PHASE28_AUDIT.md`, `docs/phase-29/PHASE29_CERTIFICATION.md`).
+- **Phase 28/29 status:** Linux x86-64 debug passes class/async ownership checks and Miri passes lifetime unit tests, while unified 4-engine handle-lifecycle parity, interpreter structured cancellation, ASan/TSan, fuzzing, and release certification remain partial/pending (`doc_status/phase-28/PHASE28_AUDIT.md`, `doc_status/phase-29/PHASE29_CERTIFICATION.md`).

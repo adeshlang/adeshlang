@@ -1,5 +1,7 @@
 # Ownership Diagnostics (MEM-E)
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 Registered in `src/diagnostics/registry.rs`. Explain via:
 
 ```

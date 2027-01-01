@@ -1,5 +1,7 @@
 # Phase 21 TLS Dependency Decision
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## 1. Objective
 
 Select a mature, audited, cross-platform TLS 1.2 / TLS 1.3 library to integrate into `crates/adesh-runtime` (`libadesh_runtime.a`) for AdeshLang's `std:crypto:tls`, HTTPS (`std:http`), HTTP/2 over ALPN, and `wss://` (`std:websocket`), compatible with:

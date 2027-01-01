@@ -1,5 +1,7 @@
 # Phase 21 Architecture — Production Networking & Secure Web Ecosystem
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## 1. Design Goals & Principles
 
 1. **Single Async Runtime**: Every asynchronous networking subsystem runs directly on the Phase 20 Native Async Runtime (`crates/adesh-runtime/src/async_rt/` — `AsyncRuntime`, `IoReactor`, `TimerReactor`, `AsyncCancellationToken`, `BlockingPool`). No second async runtime (no `tokio`) is introduced.

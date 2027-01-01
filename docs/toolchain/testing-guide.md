@@ -1,8 +1,7 @@
-# testing-guide.md
+# Testing
 
-# AdeshLang Test Framework Guide (Cargo-Grade & Production Ready)
-
-AdeshLang includes a comprehensive, production-grade testing harness inspired by `cargo test` and systems testing standards.
+A test is a function marked `test fn` (or `@test`), next to the code it checks or in
+a file of its own. `adesh test` finds and runs it.
 
 ---
 
@@ -10,7 +9,7 @@ AdeshLang includes a comprehensive, production-grade testing harness inspired by
 
 Tests in AdeshLang are declared using the `test fn` syntax or `@test` decorator.
 
-```adesh
+```adesh test
 // Unit test function
 test fn test_addition() {
     let result = 2 + 2;
@@ -44,7 +43,7 @@ test fn test_inequality() {
 
 Tests can be organized across multiple files and imported seamlessly:
 
-```adesh
+```adesh no-run
 // tests/01_option.test.adesh
 export test fn test_some() {
     let opt = Some(42);

@@ -21,4 +21,4 @@ adesh ai sessions resume <session-id>
 adesh ai workflow resume
 ```
 
-See `docs/cli-guide.md` and `docs/ADI.md`.
+See `docs/toolchain/cli-guide.md` and `docs/toolchain/ADI.md`.

@@ -1,5 +1,7 @@
 # Phase 20 — Security & Resource Hardening Audit
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## 1. Threat Model & Mitigations
 
 | Attack / Failure Vector | Mitigation Implemented | Verification |

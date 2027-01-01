@@ -5,7 +5,7 @@ description: Adesh CLI commands, adl package manager, adesh.adl block DSL manife
 
 # AdeshLang CLI, ADL Package Manager & Toolchain
 
-**Authoritative sources:** `src/toolchain/cli/help.rs`, `src/ecosystem/`, `crates/adesh-ai/`, `docs/cli-guide.md`, `docs/ADL_PACKAGE_AND_LOCK_GUIDE.md`, `docs/ADI.md`, `examples/adl/`, `examples/package_management_demo/`.
+**Authoritative sources:** `src/toolchain/cli/help.rs`, `src/ecosystem/`, `crates/adesh-ai/`, `docs/toolchain/cli-guide.md`, `docs/toolchain/ADL_PACKAGE_AND_LOCK_GUIDE.md`, `docs/toolchain/ADI.md`, `examples/adl/`, `examples/package_management_demo/`.
 
 ## 1. Essential `adesh` Commands
 
