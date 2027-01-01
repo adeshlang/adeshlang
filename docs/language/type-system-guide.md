@@ -2845,12 +2845,12 @@ This ensures strong safety while allowing some constant folding and early error 
 Casting is explicit. Use `as`:
 
 ```adesh
-let x: u8 = 200u16 as u8;  // compile-time check if literal; runtime check if non-literal
+let x: u8 = 200u16 as u8;  // 200
 let y: i32 = (x as i32) + 1;
 let z: f32 = 2 as f32;      // numeric literal casting
 ```
 
-A cast that loses information (e.g. `300u16 as u8`) will cause a *runtime error* if the source is not a compile-time constant validated earlier. If the source is a constant, the HIR pass will emit compile-time error instead.
+An integer or bigint cast wraps to the destination width: `300u16 as u8` is `44`, `-1 as u8` is `255`, and `1000 as i8` is `-24`. A float cast saturates: `300.75 as u8` is `255` and `300.0 as i8` is `127`. Arithmetic overflow still raises an error; wrapping applies to an explicit `as` cast.
 
 ---
 
@@ -2977,7 +2977,7 @@ let e: i16 = -40000;      // compile-time error: overflow
 ```adesh
 let x = 10u8;
 let y = 200u16;
-let z = (y as u8);        // runtime check: if y > 255 -> error
+let z = (y as u8);        // wraps: 200u16 as u8 is 200
 let f: f32 = 3.1415f32;
 ```
 
@@ -3106,12 +3106,12 @@ Files / modules to update:
 // Basic
 let a: u8 = 255;            // ok
 let b = 10u16 + 5u32;       // result is u32
-let c = (b as u8);          // runtime check: error if >255
+let c = (b as u8);          // wraps to the low 8 bits
 let d: f32 = 3.14f32;
 
 // Errors
 let e: i8 = 200;            // compile-time error: overflow
-let f: u8 = (-1i32 as u8)   // runtime error: negative not representable in unsigned
+let f: u8 = (-1i32 as u8)   // wraps to 255
 ```
 
 ---
@@ -3367,10 +3367,10 @@ let big_addr = 0xDEAD_BEEF_CAFE_BABE_1234_5678n;
 When no type annotation or suffix is provided, AdeshLang infers the type:
 
 ```adesh
-let a = 42;              // Inferred as Number (f64)
-let b = 0xFF;            // Inferred as Number (f64) with value 255.0
-let c = 0b1010;          // Inferred as Number (f64) with value 10.0
-let d = 1_000_000;       // Inferred as Number (f64)
+let a = 42;              // Inferred as u8
+let b = 0xFF;            // Inferred as u8
+let c = 0b1010;          // Inferred as u8
+let d = 1_000_000;       // Inferred as u32
 
 let e = 42u8;            // Explicitly u8
 let f: u32 = 0xFF;       // Explicitly u32 via annotation

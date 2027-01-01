@@ -8048,6 +8048,21 @@ fn temporary_arrays_and_caught_results_release_their_instances() {
 }
 
 #[test]
+fn parallel_foreach_and_c_style_continue_agree() {
+    assert_prints(
+        r#"import "Parallel" as Parallel;
+        let total = 0;
+        for (let i = 0; i < 4; i++) {
+            if (i == 1) { continue; }
+            total = total + i;
+        }
+        print(total);
+        Parallel.forEach(0, 3, fn(idx) { print(idx); });"#,
+        "5\n0\n1\n2",
+    );
+}
+
+#[test]
 fn nested_replacement_and_loop_items_release_once() {
     assert_prints(
         r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }

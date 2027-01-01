@@ -61,11 +61,9 @@ pub(crate) fn runtime_int(args: &[RuntimeValue]) -> RuntimeValue {
         return RuntimeValue::Int(0);
     }
     match &args[0] {
-        RuntimeValue::Int(n) => RuntimeValue::Int(*n),
-        RuntimeValue::Float(n) => RuntimeValue::Int(*n as i64),
-        RuntimeValue::Bool(b) => RuntimeValue::Int(if *b { 1 } else { 0 }),
         RuntimeValue::String(s) => RuntimeValue::Int(s.parse::<i64>().unwrap_or(0)),
-        _ => RuntimeValue::Int(0),
+        RuntimeValue::Bool(b) => RuntimeValue::Int(if *b { 1 } else { 0 }),
+        other => RuntimeValue::Int(other.as_int().unwrap_or(0)),
     }
 }
 
@@ -76,15 +74,9 @@ pub(crate) fn runtime_float(args: &[RuntimeValue]) -> RuntimeValue {
         return RuntimeValue::Float(0.0);
     }
     match &args[0] {
-        RuntimeValue::Int(n) => RuntimeValue::Float(*n as f64),
-        RuntimeValue::Float(n) => RuntimeValue::Float(*n),
-        RuntimeValue::Bool(b) => RuntimeValue::Float(if *b { 1.0 } else { 0.0 }),
         RuntimeValue::String(s) => RuntimeValue::Float(s.parse::<f64>().unwrap_or(0.0)),
-        RuntimeValue::BigInt(bi) => {
-            use num_traits::ToPrimitive;
-            RuntimeValue::Float(bi.to_f64().unwrap_or(0.0))
-        }
-        _ => RuntimeValue::Float(0.0),
+        RuntimeValue::Bool(b) => RuntimeValue::Float(if *b { 1.0 } else { 0.0 }),
+        other => RuntimeValue::Float(other.as_float().unwrap_or(0.0)),
     }
 }
 
@@ -627,22 +619,13 @@ pub(crate) fn sizeof_value(value: &RuntimeValue) -> usize {
         RuntimeValue::Char(_) => 4,         // char = 4 bytes (UTF-32)
         RuntimeValue::Null => 0,            // null = 0 bytes (no data)
         RuntimeValue::String(s) => s.len(), // String size in bytes
-        RuntimeValue::BigInt(bi) => {
-            // BigInt size varies based on magnitude
-            // Rough estimate: 8 bytes base + 4 bytes per 32-bit limb
-            use num_traits::Zero;
-            if bi.is_zero() {
-                8
-            } else {
-                8 + (bi.bits() as usize / 32 + 1) * 4
-            }
-        }
+        RuntimeValue::BigInt(_) => 16,
         RuntimeValue::Array(arr) => {
-            // 24 bytes base (Vec metadata: ptr, len, capacity)
-            // plus sum of element sizes
-            let base = 24;
-            let elements: usize = arr.iter().map(sizeof_value).sum();
-            base + elements
+            let values: Vec<_> = arr
+                .iter()
+                .map(crate::backends::common::builtins::stdlib_bridge::runtime_val_to_ast_val)
+                .collect();
+            crate::parsing::ast::DynamicArray::new(values).total_bytes()
         }
         RuntimeValue::Set(set_vals) => {
             let base = 24;
@@ -660,33 +643,12 @@ pub(crate) fn sizeof_value(value: &RuntimeValue) -> usize {
             let elements: usize = arr.iter().map(sizeof_value).sum();
             elements
         }
-        RuntimeValue::DynArray {
-            data,
-            concrete_type,
-            element_type,
-            ..
-        } => {
-            let ty_str = if !concrete_type.is_empty() {
-                concrete_type.as_str()
-            } else {
-                element_type.as_str()
-            };
-            let elem_size = match ty_str {
-                "u8" | "i8" | "bool" | "byte" => 1,
-                "u16" | "i16" | "short" => 2,
-                "u32" | "i32" | "f32" | "word" => 4,
-                "u64" | "i64" | "f64" | "long" | "number" | "any" => 8,
-                "u128" | "i128" | "extended" => 16,
-                _ => {
-                    if data.is_empty() {
-                        8
-                    } else {
-                        sizeof_value(&data[0])
-                    }
-                }
-            };
-            let metadata = if elem_size <= 4 { 16 } else { 24 };
-            (data.len() * elem_size) + metadata
+        RuntimeValue::DynArray { data, .. } => {
+            let values: Vec<_> = data
+                .iter()
+                .map(crate::backends::common::builtins::stdlib_bridge::runtime_val_to_ast_val)
+                .collect();
+            crate::parsing::ast::DynamicArray::new(values).total_bytes()
         }
         RuntimeValue::Object(obj) => {
             // Object: HashMap overhead + key/value sizes

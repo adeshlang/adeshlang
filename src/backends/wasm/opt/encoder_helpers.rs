@@ -49,6 +49,55 @@ pub fn rewrite_call_target(body: &mut Vec<u8>, pos: usize, new_abs: u32) {
     body.splice(pos + 1..pos + 1 + old_len, encoded);
 }
 
+/// Prepare a leaf body for inlining at a call site.
+///
+/// A callee `return` returns from the callee. Copied into the caller it would
+/// return from the caller, so a trailing `return` is stripped and the result
+/// stays on the stack. Bodies that read or write locals, branch, or return
+/// before the end are not inlined: the caller's locals are a different frame.
+pub fn inline_leaf_body(body: &[u8]) -> Option<Vec<u8>> {
+    let mut i = 0usize;
+    while i < body.len() {
+        let op = body[i];
+        let start = i;
+        i += 1;
+        match op {
+            // Locals belong to the callee frame.
+            0x20 | 0x21 | 0x22 => return None,
+            // Control flow, including an early return.
+            0x00 | 0x02 | 0x03 | 0x04 | 0x05 | 0x0C | 0x0D | 0x0E | 0x0F => {
+                if op == 0x0F && i == body.len() {
+                    return Some(body[..start].to_vec());
+                }
+                return None;
+            }
+            0x10 | 0x12 => return None,
+            0x41 | 0x42 => {
+                let (_, len) = read_sleb(&body[i..]);
+                i += len;
+            }
+            0x43 => i += 4,
+            0x44 => i += 8,
+            // Memory loads and stores: align + offset.
+            0x28..=0x3E => {
+                let (_, a) = read_uleb(&body[i..]);
+                i += a;
+                let (_, o) = read_uleb(&body[i..]);
+                i += o;
+            }
+            0xFC | 0xFD | 0xFE => {
+                let (_, len) = read_uleb(&body[i..]);
+                i += len;
+            }
+            _ => {}
+        }
+        if i > body.len() {
+            return None;
+        }
+    }
+    Some(body.to_vec())
+}
+
 /// Inline direct calls to candidate leaf bodies. Returns number of inlines.
 ///
 /// Candidates are `(absolute_func_index, body_without_end)`.
@@ -64,7 +113,8 @@ pub fn try_inline_direct_calls(body: &mut Vec<u8>, candidates: &[(u32, Vec<u8>)]
         }
         if let Some((_, leaf)) = candidates.iter().find(|(i, _)| *i == abs) {
             let (_, old_len) = read_uleb(&body[pos + 1..]);
-            // Replace `call idx` with the leaf body bytes.
+            // Replace `call idx` with the leaf body. A trailing callee
+            // `return` is already stripped so the result stays with the caller.
             body.splice(pos..pos + 1 + old_len, leaf.iter().copied());
             count += 1;
         }

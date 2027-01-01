@@ -786,6 +786,7 @@ fn lower_main(
     if !has_return(&func) {
         func.push_to_block(ctx.current_block, LirInst::Return(None));
     }
+    func.static_types = ctx.value_types.iter().map(|(id, ty)| (*id, *ty)).collect();
 
     Ok(func)
 }

@@ -428,6 +428,14 @@ fn lower_stmt_parts(
                         if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
                             func.set_var(name.clone(), stored_val);
                         }
+                        // An unannotated variable takes the type of the value
+                        // it holds now. Keeping the first literal's width made
+                        // `sizeof` stay 1 after `loose = 300`.
+                        if !ctx.int_vars.contains_key(name)
+                            && let Some(value_type) = ctx.value_types.get(&stored_val)
+                        {
+                            ctx.var_types.insert(name.clone(), *value_type);
+                        }
                     }
                 }
                 HirExpr::Deref(pointer) => {
@@ -745,9 +753,20 @@ fn lower_stmt_parts(
         HirStmt::ForIn { var, iter, body } => {
             // OPTIMIZATION: Detect range-based for loops and compile without array materialization
             // Pattern: for(i in start..end) or for(i in start...end)
-            if let HirExpr::Range(start, end, inclusive) = iter {
+            let var_is_float = matches!(ctx.var_types.get(var), Some(LirType::F64 | LirType::F32))
+                || lir.float_globals.contains(var);
+            let integer_bounds = matches!(
+                iter,
+                HirExpr::Range(start, end, _)
+                    if extract_hir_int(start).is_some() && extract_hir_int(end).is_some()
+            );
+            if let HirExpr::Range(start, end, inclusive) = iter
+                && (!var_is_float || integer_bounds)
+            {
                 // Check if bounds are compile-time constants
-                if let (Some(start_i), Some(end_i)) = (extract_hir_int(start), extract_hir_int(end))
+                if !var_is_float
+                    && let (Some(start_i), Some(end_i)) =
+                        (extract_hir_int(start), extract_hir_int(end))
                 {
                     let count = end_i
                         .saturating_sub(start_i)
@@ -803,7 +822,7 @@ fn lower_stmt_parts(
                 }
 
                 // ULTRA FAST PATH: Detect accumulator & summation patterns (e.g. sum = sum + i, count = count + 1)
-                if let HirStmt::Block(stmts) = &**body {
+                if !var_is_float && let HirStmt::Block(stmts) = &**body {
                     if stmts.len() == 1 {
                         let assign_opt: Option<(&String, &HirExpr)> = match &stmts[0] {
                             HirStmt::Assign {
@@ -1153,6 +1172,18 @@ fn lower_stmt_parts(
                 }
 
                 // Optimized path: direct integer loop (no array creation)
+                let saved_float = if var_is_float {
+                    Some(lower_expr(lir, func, ctx, &HirExpr::LoadVar(var.clone()))?)
+                } else {
+                    None
+                };
+                let ran_var = format!("__adesh_range_ran_{var}");
+                if var_is_float {
+                    let zero = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+                    ctx.value_types.insert(zero, LirType::I64);
+                    func.push_to_block(ctx.current_block, LirInst::StoreVar(ran_var.clone(), zero));
+                }
                 let raw_start = super::expressions::lower_range_bound(lir, func, ctx, start)?;
                 let raw_end = super::expressions::lower_range_bound(lir, func, ctx, end)?;
                 let start_val = ensure_i64_val(func, ctx, raw_start);
@@ -1199,6 +1230,12 @@ fn lower_stmt_parts(
 
                 // Body block
                 ctx.current_block = body_block;
+                if var_is_float {
+                    let one = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::ConstI64(one, 1));
+                    ctx.value_types.insert(one, LirType::I64);
+                    func.push_to_block(ctx.current_block, LirInst::StoreVar(ran_var.clone(), one));
+                }
                 let saved_loop = ctx.loop_exit;
                 let saved_loop_cond = ctx.loop_cond;
                 let saved_loop_idx_var = ctx.loop_idx_var.clone();
@@ -1244,6 +1281,38 @@ fn lower_stmt_parts(
                 func.push_to_block(ctx.current_block, LirInst::Jump(cond_block));
 
                 ctx.current_block = exit_block;
+                if let Some(saved) = saved_float {
+                    let ran = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::LoadVar(ran, ran_var.clone()));
+                    ctx.value_types.insert(ran, LirType::I64);
+                    let as_float = func.create_block("range_float".to_string());
+                    let keep = func.create_block("range_keep_float".to_string());
+                    let done = func.create_block("range_float_done".to_string());
+                    func.push_to_block(ctx.current_block, LirInst::JumpIf(ran, as_float, keep));
+
+                    ctx.current_block = as_float;
+                    let index = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::LoadVar(index, var.clone()));
+                    ctx.value_types.insert(index, LirType::I64);
+                    let converted = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::I64ToF64(converted, index));
+                    ctx.value_types.insert(converted, LirType::F64);
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::StoreVar(var.clone(), converted),
+                    );
+                    func.set_var(var.clone(), converted);
+                    ctx.var_types.insert(var.clone(), LirType::F64);
+                    func.push_to_block(ctx.current_block, LirInst::Jump(done));
+
+                    ctx.current_block = keep;
+                    func.push_to_block(ctx.current_block, LirInst::StoreVar(var.clone(), saved));
+                    func.set_var(var.clone(), saved);
+                    ctx.var_types.insert(var.clone(), LirType::F64);
+                    func.push_to_block(ctx.current_block, LirInst::Jump(done));
+
+                    ctx.current_block = done;
+                }
                 Ok(())
             } else {
                 // Standard path: iterate over array/collection
@@ -1473,6 +1542,7 @@ fn lower_stmt_parts(
                 LirFunction::new(name.clone(), lir_params.clone(), fn_ret_type)
             };
             nested_func.is_string_return = matches!(ret_type.as_ref(), Some(HirType::String));
+            nested_func.int_return = matches!(ret_type.as_ref(), Some(HirType::Int));
             for (pname, pty, _) in params.iter() {
                 if matches!(pty.as_ref(), Some(HirType::String)) {
                     nested_func.string_params.insert(pname.clone());

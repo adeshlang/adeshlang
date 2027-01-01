@@ -378,6 +378,13 @@ pub struct FunctionLoweringContext<'a> {
     /// Local variables holding heap-backed arbitrary-precision `BigInt` handles.
     /// Variables that start as null and may take a class from an assignment.
     null_locals: HashSet<String>,
+    /// Locals declared without a type annotation. Their type follows the
+    /// latest assignment, so `let a = 1i64; a = 1u32` reports `u32`.
+    unannotated_locals: HashSet<String>,
+    /// Latest inferred type of an unannotated module variable in this function.
+    pub(super) global_type_override: HashMap<String, HirType>,
+    /// Float module variables that an integer range loop is writing as integers.
+    pub(super) integer_range_globals: HashSet<String>,
     pub bigint_vars: std::collections::HashSet<String>,
     /// Block-scope stack for shadowing: declarations are recorded in the
     /// innermost scope and the outer binding is restored when the block exits.
@@ -2452,6 +2459,8 @@ pub struct ModuleScope {
     /// bodies, mapped to their storage symbol, inferred type, and whether the
     /// symbol lives in `.tls` (Phase 18) rather than `.data`.
     pub globals: HashMap<String, (String, Option<HirType>, bool /* is_tls */)>,
+    /// Module variables declared without a type annotation.
+    pub unannotated_globals: HashSet<String>,
     /// Variables that can get another value; see `parsing::replaced_variables`.
     pub replaced_variables: HashSet<String>,
     /// Class name -> parent class name.
@@ -2627,8 +2636,9 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
             HirLiteral::I16(_) => Some(HirType::I16),
             HirLiteral::I32(_) => Some(HirType::I32),
             HirLiteral::I64(_) => Some(HirType::I64),
+            HirLiteral::U128(_) => Some(HirType::U128),
+            HirLiteral::I128(_) => Some(HirType::I128),
             HirLiteral::BigInt(_) => Some(HirType::U64),
-            _ => None,
         },
         HirExpr::ArrayLiteral(elems) => {
             let elem_ty = if !elems.is_empty() {
@@ -2933,6 +2943,9 @@ impl<'a> FunctionLoweringContext<'a> {
             call_conv,
             local_vars: HashMap::new(),
             null_locals: HashSet::new(),
+            unannotated_locals: HashSet::new(),
+            global_type_override: HashMap::new(),
+            integer_range_globals: HashSet::new(),
             bigint_vars: std::collections::HashSet::new(),
             var_scopes: vec![HashMap::new()],
             var_scope_order: vec![Vec::new()],
@@ -3036,6 +3049,9 @@ impl<'a> FunctionLoweringContext<'a> {
             call_conv,
             local_vars: HashMap::new(),
             null_locals: HashSet::new(),
+            unannotated_locals: HashSet::new(),
+            global_type_override: HashMap::new(),
+            integer_range_globals: HashSet::new(),
             bigint_vars: std::collections::HashSet::new(),
             var_scopes: vec![HashMap::new()],
             var_scope_order: vec![Vec::new()],
@@ -3859,6 +3875,17 @@ impl<'a> FunctionLoweringContext<'a> {
             value: HirExpr::LoadVar(item.clone()),
             is_move: false,
         };
+        // An integer range gives the variable whole numbers. A float that
+        // started as one takes those integers during the loop, so `t + sum`
+        // stays an integer, and the last value is a float again afterwards.
+        let float_ty = self.var_type(var).filter(|ty| is_float_type(Some(ty)));
+        let integer_range = matches!(iter, HirExpr::Range(start, end, _)
+            if Self::raw_word_integer(self.infer_expr_type(start).as_ref())
+                && Self::raw_word_integer(self.infer_expr_type(end).as_ref()));
+        let restore = float_ty.is_some() && integer_range;
+        if restore {
+            self.integer_range_globals.insert(var.to_string());
+        }
         self.push_var_scope();
         self.lower_statement(&HirStmt::ForIn {
             var: item,
@@ -3866,7 +3893,34 @@ impl<'a> FunctionLoweringContext<'a> {
             body: Box::new(HirStmt::Block(vec![assign, body.clone()])),
         });
         self.pop_var_scope();
+        if restore {
+            self.integer_range_globals.remove(var);
+            if let Some(float_ty) = float_ty {
+                self.restore_integer_range_float(var, float_ty);
+            }
+        }
         true
+    }
+
+    /// After an integer range loop, a float module variable holds its last
+    /// index again as a float. A loop that did not run left the float alone.
+    fn restore_integer_range_float(&mut self, name: &str, float_ty: HirType) {
+        if self.global_type_override.get(name) != Some(&HirType::Int) {
+            return;
+        }
+        let Some((symbol, _, is_tls)) = self.global_for(name) else {
+            return;
+        };
+        let word = self.emit_global_load(&symbol, false, is_tls);
+        let fp = self.func.alloc_fp_vreg();
+        self.emit(MachineInstruction::FCvtIntToFloat {
+            dst: MachineOperand::Register(MachineRegister::Virtual(fp)),
+            src: MachineOperand::Register(MachineRegister::Virtual(word)),
+            is_f64: !is_f32_type(Some(&float_ty)),
+            is_signed: true,
+        });
+        self.emit_global_store(&symbol, fp, is_tls);
+        self.global_type_override.insert(name.to_string(), float_ty);
     }
 
     /// If the variable of a loop exists and has another type than the items,
@@ -4145,6 +4199,7 @@ impl<'a> FunctionLoweringContext<'a> {
         body: &HirStmt,
         may_fold: bool,
     ) -> bool {
+        self.prepare_loop_locals(body);
         fn is_int_ty(ty: Option<&HirType>) -> bool {
             matches!(
                 ty,
@@ -4180,6 +4235,11 @@ impl<'a> FunctionLoweringContext<'a> {
         let start_ty = self.infer_expr_type(start);
         let end_ty = self.infer_expr_type(end);
         if !is_int_ty(start_ty.as_ref()) || !is_int_ty(end_ty.as_ref()) {
+            return false;
+        }
+        // A float variable keeps a float. The integer counter would store the
+        // bits of the loop index, and a later float read would see a denormal.
+        if is_float_type(self.var_type(var).as_ref()) {
             return false;
         }
 
@@ -4309,16 +4369,20 @@ impl<'a> FunctionLoweringContext<'a> {
             let s = self.alloc_stack_slot(8);
             let off = -(s + 8);
             self.declare_local(var, off, Some(HirType::Int));
+            self.box_loop_variable(var, off);
             off
         };
         // The body sees a copy of the counter if it might assign the variable,
-        // or if the variable outlives the loop.
-        let counter_slot =
-            if existing || crate::backends::native::reg_loop_opt::may_assign_var(body, var) {
-                -(self.alloc_stack_slot(8) + 8)
-            } else {
-                var_slot
-            };
+        // if the variable outlives the loop, or if the variable lives in a cell.
+        let boxed = self.boxed_vars.contains(var);
+        let counter_slot = if existing
+            || boxed
+            || crate::backends::native::reg_loop_opt::may_assign_var(body, var)
+        {
+            -(self.alloc_stack_slot(8) + 8)
+        } else {
+            var_slot
+        };
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::StackSlot(counter_slot),
             src: MachineOperand::Register(MachineRegister::Virtual(s_reg)),
@@ -4369,10 +4433,7 @@ impl<'a> FunctionLoweringContext<'a> {
         });
 
         if counter_slot != var_slot {
-            self.emit(MachineInstruction::Move {
-                dst: MachineOperand::StackSlot(var_slot),
-                src: MachineOperand::Register(MachineRegister::Virtual(cur_reg)),
-            });
+            self.store_loop_variable(var, var_slot, cur_reg, false);
         }
         let body_defer_mark = self.defer_stack.len();
         self.lower_statement(body);
@@ -4701,7 +4762,11 @@ impl<'a> FunctionLoweringContext<'a> {
         if self.local_vars.contains_key(name) || self.captured_vars.contains_key(name) {
             return None;
         }
-        self.scope.globals.get(name).cloned()
+        let mut found = self.scope.globals.get(name).cloned()?;
+        if let Some(ty) = self.global_type_override.get(name) {
+            found.1 = Some(ty.clone());
+        }
+        Some(found)
     }
 
     pub(super) fn emit_global_addr(&mut self, sym: &str, is_tls: bool) -> VirtualRegister {
@@ -5466,6 +5531,159 @@ impl<'a> FunctionLoweringContext<'a> {
             .find_map(|scope| scope.get_mut(name))
         {
             *ty = Some(new_type);
+        }
+    }
+
+    /// Integers an unannotated local can keep in a machine word. Wider
+    /// integers, floats, and the other values are stored as handles.
+    pub(super) fn raw_word_integer(ty: Option<&HirType>) -> bool {
+        matches!(
+            ty,
+            Some(
+                HirType::U8
+                    | HirType::U16
+                    | HirType::U32
+                    | HirType::I8
+                    | HirType::I16
+                    | HirType::I32
+                    | HirType::I64
+                    | HirType::Int
+            )
+        )
+    }
+
+    /// Record the type an unannotated local holds after an assignment.
+    /// A raw integer may change width. Any other change is stored as a
+    /// handle, so the local stays untyped and later prints read that handle.
+    fn note_unannotated_assignment(&mut self, name: &str, assigned: Option<HirType>) {
+        let current = self.local_vars.get(name).and_then(|(_, ty)| ty.clone());
+        let next = if Self::raw_word_integer(current.as_ref())
+            && Self::raw_word_integer(assigned.as_ref())
+        {
+            assigned
+        } else if is_float_type(current.as_ref())
+            && (is_float_type(assigned.as_ref())
+                || Self::raw_word_integer(assigned.as_ref())
+                || matches!(assigned.as_ref(), Some(HirType::U64)))
+        {
+            // The store converts the integer to the float already in the slot.
+            return;
+        } else if current == assigned
+            && !matches!(current, None | Some(HirType::Any | HirType::Null))
+        {
+            return;
+        } else {
+            Some(HirType::Any)
+        };
+        let Some(next) = next else {
+            return;
+        };
+        if let Some((_, ty)) = self.local_vars.get_mut(name) {
+            *ty = Some(next.clone());
+        }
+        if let Some((_, ty)) = self
+            .var_scopes
+            .iter_mut()
+            .rev()
+            .find_map(|scope| scope.get_mut(name))
+        {
+            *ty = Some(next);
+        }
+    }
+
+    /// A loop runs its body more than once. An assignment that changes an
+    /// unannotated local's type is lowered once, so a load compiled before that
+    /// assignment would still read the old representation on the next iteration.
+    /// Box the local first and treat it as untyped for the whole loop.
+    fn prepare_loop_locals(&mut self, body: &HirStmt) {
+        let mut targets = Vec::new();
+        collect_loop_assignments(body, &mut targets);
+        for (name, value) in targets {
+            if !self.unannotated_locals.contains(&name) {
+                continue;
+            }
+            let Some((_, current)) = self.local_vars.get(&name).cloned() else {
+                continue;
+            };
+            if matches!(current, None | Some(HirType::Any | HirType::Null)) {
+                continue;
+            }
+            let assigned = self.infer_expr_type(&value);
+            if assigned.as_ref() == current.as_ref() && Self::raw_word_integer(current.as_ref()) {
+                continue;
+            }
+            if assigned == current && is_float_type(current.as_ref()) {
+                // A call can still hand back a boxed float. The next iteration
+                // must not read that handle as float bits.
+                if !matches!(value, HirExpr::BinaryOp(..)) {
+                    continue;
+                }
+                if !loop_value_may_box(&value) {
+                    continue;
+                }
+            } else if assigned == current {
+                continue;
+            }
+            self.promote_local_to_any(&name);
+        }
+    }
+
+    fn promote_local_to_any(&mut self, name: &str) {
+        let Some((slot, ty)) = self.local_vars.get(name).cloned() else {
+            return;
+        };
+        if matches!(ty, None | Some(HirType::Any)) {
+            return;
+        }
+        // A variable closures share lives in a cell. The slot keeps that cell;
+        // the payload is already a handle, so only the type becomes untyped.
+        if self.boxed_vars.contains(name) {
+            if let Some((_, local_ty)) = self.local_vars.get_mut(name) {
+                *local_ty = Some(HirType::Any);
+            }
+            if let Some((_, local_ty)) = self
+                .var_scopes
+                .iter_mut()
+                .rev()
+                .find_map(|scope| scope.get_mut(name))
+            {
+                *local_ty = Some(HirType::Any);
+            }
+            return;
+        }
+        let load = HirExpr::LoadVar(name.to_string());
+        let word = self.lower_expression(&load);
+        let boxed = if is_float_type(ty.as_ref()) {
+            let symbol = if is_f32_type(ty.as_ref()) {
+                "aot_make_f32"
+            } else {
+                "aot_make_f64"
+            };
+            self.emit_box_float_call(symbol, word, symbol == "aot_make_f32");
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            out
+        } else {
+            self.wrap_vreg_to_handle(&load, word)
+        };
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(slot),
+            src: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+        });
+        self.owned_slots.insert(slot);
+        if let Some((_, local_ty)) = self.local_vars.get_mut(name) {
+            *local_ty = Some(HirType::Any);
+        }
+        if let Some((_, local_ty)) = self
+            .var_scopes
+            .iter_mut()
+            .rev()
+            .find_map(|scope| scope.get_mut(name))
+        {
+            *local_ty = Some(HirType::Any);
         }
     }
 
@@ -7509,6 +7727,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 Some(HirType::I64 | HirType::U64 | HirType::Float | HirType::F64) => 8,
                 _ => 4,
             },
+            // A `u128` or `i128` needs both words. One 8-byte slot kept only
+            // the low word, so `2^64` printed as 0 after it was stored.
+            _ if matches!(ty, Some(HirType::U128 | HirType::I128)) => 16,
             _ => 8,
         }
     }
@@ -8329,6 +8550,79 @@ impl<'a> FunctionLoweringContext<'a> {
         elem
     }
 
+    /// A loop variable that a closure captures starts as a cell, so the first
+    /// item updates that cell instead of indexing a zero slot.
+    fn box_loop_variable(&mut self, var: &str, slot: i32) {
+        if !self.boxed_vars.contains(var) || !(self.counts_owners() || self.uses_jit_values()) {
+            return;
+        }
+        let zero = self.emit_imm_vreg(0);
+        let payload = self.call_for_word(self.signed_boxing_fn("aot_make_int"), &[zero]);
+        let cell = self.emit_make_cell(payload);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(slot),
+            src: MachineOperand::Register(MachineRegister::Virtual(cell)),
+        });
+        if self.counts_owners() {
+            self.owned_slots.insert(slot);
+        }
+    }
+
+    /// Store a loop item in `var`. A variable closures share lives in a cell,
+    /// and the slot holds that cell: writing the item into the slot would
+    /// replace the cell, and the closure would keep reading the old value.
+    fn store_loop_variable(
+        &mut self,
+        var: &str,
+        slot: i32,
+        value: VirtualRegister,
+        value_is_handle: bool,
+    ) {
+        if self.boxed_vars.contains(var)
+            && (self.local_vars.contains_key(var) || self.captured_vars.contains_key(var))
+        {
+            let cell = self.emit_load_boxed_cell(var);
+            let payload = if value_is_handle {
+                value
+            } else if self.func.vreg_class(value) == RegisterClass::Float
+                || is_float_type(self.var_type(var).as_ref())
+            {
+                // A typed array load leaves float bits in an integer register.
+                let fp = self.bitcast_gpr_bits_to_fp(value);
+                let single = is_f32_type(self.var_type(var).as_ref());
+                let boxed = self.func.alloc_vreg();
+                self.emit_box_float_call(
+                    if single {
+                        "aot_make_f32"
+                    } else {
+                        "aot_make_f64"
+                    },
+                    fp,
+                    single,
+                );
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
+                boxed
+            } else {
+                let boxed = self.func.alloc_vreg();
+                self.emit_call_with_args(self.signed_boxing_fn("aot_make_int"), &[value]);
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(boxed)),
+                    src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+                });
+                boxed
+            };
+            self.emit_store_cell_payload(cell, payload);
+            return;
+        }
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(slot),
+            src: MachineOperand::Register(MachineRegister::Virtual(value)),
+        });
+    }
+
     /// Write `payload_handle` into a heap cell at index 0 (in place).
     pub(super) fn emit_store_cell_payload(
         &mut self,
@@ -8429,7 +8723,8 @@ impl<'a> FunctionLoweringContext<'a> {
             | "aot_to_int"
             | "aot_to_float"
             | "aot_to_bool"
-            | "aot_print_with_options" => ("allocation / dynamic runtime", caps.allocation),
+            | "aot_print_with_options"
+            | "aot_keep_typed_word" => ("allocation / dynamic runtime", caps.allocation),
             s if s.starts_with("aot_make_")
                 || s.starts_with("aot_array_")
                 || s.starts_with("aot_object_")
@@ -8908,12 +9203,38 @@ impl<'a> FunctionLoweringContext<'a> {
             let handle = self.wrap_vreg_to_handle(arg, value);
             self.guard_boxed(arg, handle, guards);
             handle
+        } else if param.is_none()
+            && self.scalar_slot_size() == 8
+            && matches!(
+                self.infer_expr_type(arg),
+                Some(
+                    HirType::U8
+                        | HirType::U16
+                        | HirType::U32
+                        | HirType::U64
+                        | HirType::U128
+                        | HirType::I8
+                        | HirType::I16
+                        | HirType::I32
+                        | HirType::I64
+                        | HirType::I128
+                )
+            )
+        {
+            // An untyped parameter must keep the argument's declared width.
+            let handle = self.wrap_vreg_to_handle(arg, value);
+            self.guard_boxed(arg, handle, guards);
+            handle
         } else if param.is_none() && self.may_be_ambiguous(arg) {
             let word = self.box_ambiguous(arg, value);
             self.guard_ambiguous(word, guards);
             word
         } else if param.is_none() && self.counts_owners() && self.is_bigint_expr(arg) {
             // Its handle is released like any other temporary.
+            value
+        } else if param.is_none() && matches!(arg, HirExpr::Call(..)) {
+            // An untyped call may already return a fixed-width handle.
+            // Unboxing it would make `typeof(id(id(1u32)))` report `u8`.
             value
         } else {
             self.untyped_to_word(arg, value, param)
@@ -9263,6 +9584,20 @@ impl<'a> FunctionLoweringContext<'a> {
     /// The direct call that `alias.method(args)` compiles to, if `alias` names
     /// a module of the standard library. Otherwise a call goes through the
     /// module object, and its result has no static type.
+    fn emit_parallel_for_each(&mut self, args: &[HirExpr]) -> VirtualRegister {
+        let start_reg = self.lower_expression(&args[0]);
+        let end_reg = self.lower_expression(&args[1]);
+        let cb_reg = self.lower_expression(&args[2]);
+        self.emit_call_with_args("aot_parallel_for_each", &[start_reg, end_reg, cb_reg]);
+        self.emit_index_error_check();
+        let out_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+            src: MachineOperand::Immediate(0),
+        });
+        out_reg
+    }
+
     fn direct_stdlib_call(
         &self,
         alias: &str,
@@ -10055,6 +10390,19 @@ impl<'a> FunctionLoweringContext<'a> {
         matches!(op, BinOp::Add) && (is_text(lhs) || is_text(rhs))
     }
 
+    /// A constant big integer may take `ty` only when it fits. Anything else
+    /// is checked when the operation runs.
+    fn bigint_fits_word(&self, expr: &HirExpr, ty: &HirType) -> bool {
+        use num_traits::ToPrimitive;
+        let HirExpr::Literal(HirLiteral::BigInt(value)) = expr else {
+            return false;
+        };
+        let Some((lo, hi)) = crate::backends::native::checked_int::int_range(ty) else {
+            return false;
+        };
+        value.to_i128().is_some_and(|n| n >= lo && n <= hi)
+    }
+
     pub(super) fn is_bigint_expr(&self, expr: &HirExpr) -> bool {
         if self.has_legalized_32bit() {
             return false;
@@ -10711,8 +11059,39 @@ impl<'a> FunctionLoweringContext<'a> {
         self.emit_call_with_args(helper, &args);
         self.emit_index_error_check();
         result(self);
-        self.emit_call_with_args("aot_unbox", &[out]);
-        result(self);
+        // A `u64` result above `i64::MAX` is negative as a raw word. The Adesh
+        // JIT prints that word as a signed integer, so the handle stays.
+        if !(self.uses_jit_values() && crate::backends::native::checked_int::is_bitwise(&op)) {
+            self.emit_call_with_args("aot_unbox", &[out]);
+            result(self);
+        }
+    }
+
+    /// Store `word` in a place without a static type. A float register is not
+    /// an integer word: leaving its bits unboxed makes the next read report a
+    /// `u64`.
+    fn box_untyped_store(&mut self, expr: &HirExpr, word: VirtualRegister) -> VirtualRegister {
+        let float = self.func.vreg_class(word) == RegisterClass::Float
+            || is_float_type(self.infer_expr_type(expr).as_ref());
+        if float && self.scalar_slot_size() == 8 {
+            let single = self.func.vreg_class(word) != RegisterClass::Float
+                && is_f32_type(self.infer_expr_type(expr).as_ref())
+                || self.is_expr_f32(expr);
+            let symbol = if single {
+                "aot_make_f32"
+            } else {
+                "aot_make_f64"
+            };
+            self.emit_box_float_call(symbol, word, single);
+            let out = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+                src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+            });
+            out
+        } else {
+            self.box_ambiguous(expr, word)
+        }
     }
 
     /// Wrap an already-lowered value vreg into a runtime handle using type
@@ -10770,6 +11149,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
             }
         };
+        if matches!(inferred, Some(HirType::U128 | HirType::I128)) {
+            return self.box_wide_int(expr, vreg);
+        }
         let out = self.func.alloc_vreg();
         if make_fn == Some("aot_make_string_literal")
             && let Some(word) = self.short_text_word(expr)
@@ -10837,6 +11219,135 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.infer_expr_type(expr),
                 Some(HirType::Bool | HirType::Char)
             )
+    }
+
+    /// Box a 128-bit integer. The high word lives in `i128_pairs` when the
+    /// value was lowered as a pair; otherwise the low word is sign- or
+    /// zero-extended from the inferred type.
+    fn box_wide_int(&mut self, expr: &HirExpr, lo: VirtualRegister) -> VirtualRegister {
+        let hi = if let Some(&hi) = self.i128_pairs.get(&lo) {
+            hi
+        } else {
+            let hi = self.func.alloc_vreg();
+            let fill = if matches!(self.infer_expr_type(expr), Some(HirType::I128)) {
+                // Sign-extend the low word when the high word was not kept.
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(hi)),
+                    src: MachineOperand::Register(MachineRegister::Virtual(lo)),
+                });
+                self.emit(MachineInstruction::Sar {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(hi)),
+                    src: MachineOperand::Immediate(63),
+                });
+                hi
+            } else {
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(hi)),
+                    src: MachineOperand::Immediate(0),
+                });
+                hi
+            };
+            fill
+        };
+        let name = if matches!(self.infer_expr_type(expr), Some(HirType::I128)) {
+            "aot_make_i128"
+        } else {
+            "aot_make_u128"
+        };
+        self.emit_call_with_args(name, &[lo, hi]);
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        out
+    }
+
+    /// An array element of type `u128` or `i128` arrives as a handle. Split it
+    /// into the two words the rest of the lowering expects. A raw word that
+    /// already is the low half stays as it is.
+    fn materialize_wide_index(&mut self, expr: &HirExpr, word: VirtualRegister) -> VirtualRegister {
+        if !matches!(expr, HirExpr::Index(..)) || self.i128_pairs.contains_key(&word) {
+            return word;
+        }
+        let signed = match self.infer_expr_type(expr) {
+            Some(HirType::I128) => true,
+            Some(HirType::U128) => false,
+            _ => return word,
+        };
+        let lo = self.func.alloc_vreg();
+        self.emit_call_with_args("aot_wide_lo", &[word]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(lo)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        let hi = self.func.alloc_vreg();
+        let signed_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(signed_reg)),
+            src: MachineOperand::Immediate(i64::from(signed)),
+        });
+        self.emit_call_with_args("aot_wide_hi", &[word, signed_reg]);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(hi)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        self.i128_pairs.insert(lo, hi);
+        lo
+    }
+
+    /// High word of a 128-bit value. Missing pairs are sign- or zero-extended.
+    fn wide_high_word(&mut self, lo: VirtualRegister, signed: bool) -> VirtualRegister {
+        if let Some(&hi) = self.i128_pairs.get(&lo) {
+            return hi;
+        }
+        let hi = self.func.alloc_vreg();
+        if signed {
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(hi)),
+                src: MachineOperand::Register(MachineRegister::Virtual(lo)),
+            });
+            self.emit(MachineInstruction::Sar {
+                dst: MachineOperand::Register(MachineRegister::Virtual(hi)),
+                src: MachineOperand::Immediate(63),
+            });
+        } else {
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(hi)),
+                src: MachineOperand::Immediate(0),
+            });
+        }
+        self.i128_pairs.insert(lo, hi);
+        hi
+    }
+
+    /// Store both words of a 128-bit local. `off` is the low word's slot.
+    fn store_wide_local(&mut self, off: i32, lo: VirtualRegister, signed: bool) {
+        let hi = self.wide_high_word(lo, signed);
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(off),
+            src: MachineOperand::Register(MachineRegister::Virtual(lo)),
+        });
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::StackSlot(off + 8),
+            src: MachineOperand::Register(MachineRegister::Virtual(hi)),
+        });
+    }
+
+    /// Load both words of a 128-bit local and remember the pair.
+    fn load_wide_local(&mut self, off: i32) -> VirtualRegister {
+        let lo = self.func.alloc_vreg();
+        let hi = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(lo)),
+            src: MachineOperand::StackSlot(off),
+        });
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(hi)),
+            src: MachineOperand::StackSlot(off + 8),
+        });
+        self.i128_pairs.insert(lo, hi);
+        lo
     }
 
     /// The Adesh JIT keeps characters in containers as handles. Where the type
@@ -11573,16 +12084,15 @@ impl<'a> FunctionLoweringContext<'a> {
                             src: MachineOperand::Register(MachineRegister::Virtual(reg)),
                         });
                     }
-                    HirLiteral::Null => self.emit_null(out_handle),
-                    _ => {
-                        self.emit_call_with_args("aot_make_null", &[]);
+                    HirLiteral::U128(_) | HirLiteral::I128(_) => {
+                        let value = self.lower_expression(expr);
+                        let boxed = self.box_wide_int(expr, value);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_handle)),
-                            src: MachineOperand::Register(MachineRegister::Physical(
-                                PhysicalRegister(0),
-                            )),
+                            src: MachineOperand::Register(MachineRegister::Virtual(boxed)),
                         });
                     }
+                    HirLiteral::Null => self.emit_null(out_handle),
                 }
                 out_handle
             }
@@ -11694,6 +12204,9 @@ impl<'a> FunctionLoweringContext<'a> {
                                 )),
                             });
                             return out;
+                        }
+                        HirType::U128 | HirType::I128 => {
+                            return self.box_wide_int(expr, val_reg);
                         }
                         HirType::F32 => {
                             let out = self.func.alloc_vreg();
@@ -11889,6 +12402,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     None
                 };
                 self.null_locals.remove(name);
+                if ty.is_none() {
+                    self.unannotated_locals.insert(name.clone());
+                } else {
+                    self.unannotated_locals.remove(name);
+                }
                 if self.scalar_slot_size() == 8
                     && ty.is_none()
                     && matches!(inferred_ty, Some(HirType::Null))
@@ -12263,10 +12781,20 @@ impl<'a> FunctionLoweringContext<'a> {
                     } else {
                         vreg
                     };
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::StackSlot(off),
-                        src: MachineOperand::Register(MachineRegister::Virtual(store_reg)),
-                    });
+                    if matches!(inferred_ty, Some(HirType::U128 | HirType::I128))
+                        && self.scalar_slot_size() == 8
+                    {
+                        self.store_wide_local(
+                            off,
+                            store_reg,
+                            matches!(inferred_ty, Some(HirType::I128)),
+                        );
+                    } else {
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::StackSlot(off),
+                            src: MachineOperand::Register(MachineRegister::Virtual(store_reg)),
+                        });
+                    }
                 } else {
                     // Typed `let x: dict;` / `let s: set;` — default to empty
                     // containers (interpreter parity; Class("dict") annotations).
@@ -12516,7 +13044,36 @@ impl<'a> FunctionLoweringContext<'a> {
                             Some((slot, ty)) => Some((Some(*slot), ty.clone())),
                             None => global.as_ref().map(|(_, ty, _)| (None, ty.clone())),
                         };
-                        let is_untyped = matches!(variable, Some((_, None | Some(HirType::Any))));
+                        let unannotated = self.unannotated_locals.contains(name)
+                            || (variable.as_ref().is_some_and(|(slot, _)| slot.is_none())
+                                && self.scope.unannotated_globals.contains(name));
+                        let current_ty = variable.as_ref().and_then(|(_, ty)| ty.clone());
+                        let assigned_ty = self.infer_expr_type(value);
+                        // An unannotated integer may widen. Any other new type
+                        // is kept as a handle: the slot may already hold one,
+                        // and a later print must not read that handle as a float.
+                        let raw_int_update = unannotated
+                            && Self::raw_word_integer(current_ty.as_ref())
+                            && Self::raw_word_integer(assigned_ty.as_ref())
+                            && !self.needs_handle(value);
+                        let range_integer = self.integer_range_globals.contains(name)
+                            && Self::raw_word_integer(assigned_ty.as_ref());
+                        let same_float = unannotated
+                            && !range_integer
+                            && is_float_type(current_ty.as_ref())
+                            && (is_float_type(assigned_ty.as_ref())
+                                || Self::raw_word_integer(assigned_ty.as_ref())
+                                || matches!(assigned_ty.as_ref(), Some(HirType::U64)));
+                        let same_typed = unannotated
+                            && current_ty.is_some()
+                            && (current_ty == assigned_ty || same_float)
+                            && !matches!(
+                                current_ty,
+                                None | Some(HirType::Any | HirType::Null | HirType::Unknown)
+                            );
+                        let becomes_dynamic = unannotated && !raw_int_update && !same_typed;
+                        let is_untyped = matches!(variable, Some((_, None | Some(HirType::Any))))
+                            || becomes_dynamic;
                         // A number in a variable for text stays one.
                         let is_untyped_text = self.is_untyped_value(value)
                             && matches!(self.var_type(name), Some(HirType::String));
@@ -12529,7 +13086,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         } else {
                             let word = self.lower_stored(value);
                             if is_untyped {
-                                self.box_ambiguous(value, word)
+                                self.box_untyped_store(value, word)
                             } else {
                                 word
                             }
@@ -12538,18 +13095,30 @@ impl<'a> FunctionLoweringContext<'a> {
                             self.own_stored(value, val_vreg);
                         }
                         if let Some((slot, var_ty)) = variable {
-                            if let Some(declared) = &var_ty {
+                            if let Some(declared) = &var_ty
+                                && !unannotated
+                            {
                                 self.emit_int_store_check(value, val_vreg, declared);
                             }
-                            let declared =
-                                var_ty.as_ref().filter(|_| !self.bigint_vars.contains(name));
+                            // A local that just became dynamic holds a handle.
+                            // Converting it back to the old float type would
+                            // store the bits, and the next read would see a u64.
+                            let declared = if becomes_dynamic || range_integer {
+                                None
+                            } else {
+                                var_ty.as_ref().filter(|_| !self.bigint_vars.contains(name))
+                            };
                             let val_vreg = match self.declared_word(value, val_vreg, declared, true)
                             {
                                 Some(word) => word,
+                                None if becomes_dynamic || range_integer => val_vreg,
                                 None => {
                                     self.coerce_to_declared_float(var_ty.as_ref(), value, val_vreg)
                                 }
                             };
+                            if becomes_dynamic && let Some(slot) = slot {
+                                self.owned_slots.insert(slot);
+                            }
                             let src_ty =
                                 self.normalize_target_int_type(value, self.infer_expr_type(value));
                             let mut val_vreg = self.widen_to_32_if_needed(
@@ -12611,8 +13180,23 @@ impl<'a> FunctionLoweringContext<'a> {
                                 self.emit_release_local(var_ty.as_ref(), slot);
                             }
                             self.assign_owned_slot(slot, var_ty.as_ref(), value, val_vreg);
+                            if matches!(var_ty, Some(HirType::U128 | HirType::I128))
+                                && self.scalar_slot_size() == 8
+                            {
+                                let hi = self.wide_high_word(
+                                    val_vreg,
+                                    matches!(var_ty, Some(HirType::I128)),
+                                );
+                                self.emit(MachineInstruction::Move {
+                                    dst: MachineOperand::StackSlot(slot + 8),
+                                    src: MachineOperand::Register(MachineRegister::Virtual(hi)),
+                                });
+                            }
                             let assigned_type = self.infer_expr_type(value);
-                            self.refine_null_local_type(name, assigned_type);
+                            self.refine_null_local_type(name, assigned_type.clone());
+                            if self.unannotated_locals.contains(name) {
+                                self.note_unannotated_assignment(name, assigned_type);
+                            }
                         } else if let Some(&env_offset) = self.captured_vars.get(name) {
                             let env_ptr_reg = self.func.alloc_vreg();
                             let env_slot =
@@ -12980,7 +13564,25 @@ impl<'a> FunctionLoweringContext<'a> {
                                 self.wrap_vreg_to_handle(expr, vreg)
                             }
                             Some(expr) if self.func_ret_type.is_none() => {
-                                let boxed = self.box_ambiguous(expr, vreg);
+                                let boxed = if matches!(
+                                    self.infer_expr_type(expr),
+                                    Some(
+                                        HirType::U16
+                                            | HirType::U32
+                                            | HirType::U64
+                                            | HirType::U128
+                                            | HirType::I16
+                                            | HirType::I32
+                                            | HirType::I64
+                                            | HirType::I128
+                                    )
+                                ) {
+                                    // A raw `u32` word looks like the number 7,
+                                    // and `typeof` would report `u8`.
+                                    self.wrap_vreg_to_handle(expr, vreg)
+                                } else {
+                                    self.box_ambiguous(expr, vreg)
+                                };
                                 if self.is_untyped_value(expr) {
                                     self.returned_word(boxed)
                                 } else {
@@ -13188,6 +13790,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.current_block_id = end_id;
             }
             HirStmt::While { cond, body } => {
+                self.prepare_loop_locals(body);
                 if !self.is_avr()
                     && !self.is_dsp56000()
                     && crate::backends::native::reg_loop_opt::try_emit_reg_promoted_while(
@@ -13237,6 +13840,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.loop_stack.pop();
             }
             HirStmt::ForIn { var, iter, body } => {
+                self.prepare_loop_locals(body);
                 if self.assign_loop_variable(var, iter, body) {
                     return;
                 }
@@ -13267,10 +13871,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 // needed any more.
                 let jit_literal =
                     self.uses_jit_values() && matches!(iter, HirExpr::ArrayLiteral(_));
+                // The loop itself assigns `var`, so that assignment is not a
+                // reassignment. A body that stores something else into `var`
+                // keeps the items with the array.
                 let own_item = jit_literal
                     && !self.local_vars.contains_key(var)
-                    && !self.kept_names.contains(var)
-                    && !self.reassigned_names.contains(var)
+                    && !crate::backends::native::reg_loop_opt::may_assign_var(body, var)
                     && matches!(iter, HirExpr::ArrayLiteral(items) if !items.is_empty() && items.iter().all(|v| matches!(v,HirExpr::NewInstance(..))));
                 let owner = (counts_owners || jit_literal).then(|| {
                     if counts_owners {
@@ -13331,7 +13937,8 @@ impl<'a> FunctionLoweringContext<'a> {
                     if (counts_owners || own_item) && elem_ty.is_none() {
                         self.owned_slots.insert(off);
                     }
-                    self.declare_local(var, off, elem_ty);
+                    self.declare_local(var, off, elem_ty.clone());
+                    self.box_loop_variable(var, off);
                     off
                 };
 
@@ -13393,6 +14000,14 @@ impl<'a> FunctionLoweringContext<'a> {
                     dst: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
                 });
+                // The item decides the type. An empty loop leaves the old
+                // value and the old type, so this runs only once an item exists.
+                if let Some(ref item) = elem_ty
+                    && !self.boxed_vars.contains(var)
+                    && self.var_type(var).as_ref() != Some(item)
+                {
+                    self.declare_local(var, slot, Some(item.clone()));
+                }
                 let var_ty = self.var_type(var);
                 let boxed = elem_reg;
                 let number = var_ty.as_ref().and_then(ownership::number_kind);
@@ -13417,14 +14032,16 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit_call_with_args("aot_release_replaced", &[boxed, elem_reg]);
                 }
 
-                if counts_owners || own_item {
+                // The slot of a shared variable holds its cell. Releasing that
+                // cell would drop the closure's view before the next item.
+                if (counts_owners || own_item) && !self.boxed_vars.contains(var) {
                     let var_ty = self.var_type(var);
                     self.emit_release_local(var_ty.as_ref(), slot);
                 }
-                self.emit(MachineInstruction::Move {
-                    dst: MachineOperand::StackSlot(slot),
-                    src: MachineOperand::Register(MachineRegister::Virtual(elem_reg)),
-                });
+                let item_is_handle = elem_reg == boxed
+                    && (counts_owners || self.uses_jit_values())
+                    && matches!(self.var_type(var), None | Some(HirType::Any));
+                self.store_loop_variable(var, slot, elem_reg, item_is_handle);
 
                 let body_defer_mark = self.defer_stack.len();
                 self.lower_statement(body);
@@ -13799,6 +14416,7 @@ impl<'a> FunctionLoweringContext<'a> {
         } else {
             self.lower_expression_inner(expr)
         };
+        let out_reg = self.materialize_wide_index(expr, out_reg);
         if self.call_may_throw(expr) {
             self.emit_callee_exception_check();
         }
@@ -14090,10 +14708,23 @@ impl<'a> FunctionLoweringContext<'a> {
                     ) {
                         self.func.mark_noalias(out_reg);
                     }
-                    self.emit(MachineInstruction::Move {
-                        dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                        src: MachineOperand::StackSlot(slot),
-                    });
+                    if matches!(local_ty, Some(HirType::U128 | HirType::I128))
+                        && self.scalar_slot_size() == 8
+                    {
+                        let loaded = self.load_wide_local(slot);
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::Register(MachineRegister::Virtual(loaded)),
+                        });
+                        if let Some(&hi) = self.i128_pairs.get(&loaded) {
+                            self.i128_pairs.insert(out_reg, hi);
+                        }
+                    } else {
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                            src: MachineOperand::StackSlot(slot),
+                        });
+                    }
                 } else if let Some(&env_off) = self.captured_vars.get(name) {
                     let env_ptr_reg = self.func.alloc_vreg();
                     let env_slot = self.closure_env_slot.expect("closure_env_slot must be set");
@@ -15192,6 +15823,12 @@ impl<'a> FunctionLoweringContext<'a> {
                         // dependency-pruned stdlib generation.
                         if let Some(spec) = self.direct_stdlib_call(name, method_name, args) {
                             return self.emit_stdlib_call(spec, args);
+                        }
+                        if stdlib_mod == NativeStdlibModule::Parallel
+                            && method_name == "forEach"
+                            && args.len() >= 3
+                        {
+                            return self.emit_parallel_for_each(args);
                         }
                         let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
                             || stdlib_module_init_symbol(stdlib_mod).is_none();
@@ -16518,6 +17155,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     let ty = self.infer_expr_type(other);
                     if let Some(ty) = ty.filter(is_word_int_type)
                         && !self.is_untyped_value(other)
+                        && self.bigint_fits_word(if is_left { lhs } else { rhs }, &ty)
                     {
                         let typed = |side: &HirExpr| {
                             Box::new(HirExpr::Cast(Box::new(side.clone()), ty.clone()))
@@ -17045,6 +17683,29 @@ impl<'a> FunctionLoweringContext<'a> {
                             });
                         }
                         _ => unreachable!(),
+                    }
+                    if matches!(op, BinOp::Add | BinOp::Sub) {
+                        let signed = matches!(self.infer_expr_type(lhs), Some(HirType::I128))
+                            || matches!(self.infer_expr_type(rhs), Some(HirType::I128));
+                        let op_reg = self.func.alloc_vreg();
+                        let signed_reg = self.func.alloc_vreg();
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(op_reg)),
+                            src: MachineOperand::Immediate(if matches!(op, BinOp::Sub) {
+                                1
+                            } else {
+                                0
+                            }),
+                        });
+                        self.emit(MachineInstruction::Move {
+                            dst: MachineOperand::Register(MachineRegister::Virtual(signed_reg)),
+                            src: MachineOperand::Immediate(i64::from(signed)),
+                        });
+                        self.emit_call_with_args(
+                            "aot_check_wide_arith",
+                            &[l_reg, l_hi, r_reg, r_hi, op_reg, signed_reg],
+                        );
+                        self.emit_index_error_check();
                     }
                     self.i128_pairs.insert(out_lo, out_hi);
                     return out_lo;
@@ -17714,6 +18375,12 @@ impl<'a> FunctionLoweringContext<'a> {
                             // supported calls fail during AOT stdlib dependency pruning.
                             if let Some(spec) = self.direct_stdlib_call(name, method_name, args) {
                                 return self.emit_stdlib_call(spec, args);
+                            }
+                            if stdlib_mod == NativeStdlibModule::Parallel
+                                && method_name == "forEach"
+                                && args.len() >= 3
+                            {
+                                return self.emit_parallel_for_each(args);
                             }
                             let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
                                 || stdlib_module_init_symbol(stdlib_mod).is_none();
@@ -19259,7 +19926,19 @@ impl<'a> FunctionLoweringContext<'a> {
                 // previously leaked strong refs across Win64 SEH unwind.
                 let _transferred_shared_args = arc_temp_args;
 
-                out_reg
+                // A function with no declared return type may hand back a
+                // fixed-width handle. Callers that inferred a machine word
+                // expect the number, not the handle bits.
+                if !is_ret_fp
+                    && (self.counts_owners() || self.uses_jit_values())
+                    && self.infer_expr_type(expr).as_ref().is_some_and(|ty| {
+                        is_word_int_type(ty) || matches!(ty, HirType::Bool | HirType::Char)
+                    })
+                {
+                    self.call_for_word("aot_unbox", &[out_reg])
+                } else {
+                    out_reg
+                }
             }
             HirExpr::Match(target, arms) => {
                 if let Some(value) = self.try_lower_match(expr, target, arms) {
@@ -19751,13 +20430,29 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirExpr::Cast(inner, target_ty) => {
                 let inner_reg = self.lower_expression(inner);
-                // A BigInt is a handle. It has to fit the type.
+                // An explicit integer cast wraps. A BigInt is a handle, so
+                // take its low word first; `declared_word` would reject 300n
+                // as out of range for `u8` instead of wrapping to 44.
+                let inner_reg = if self.is_bigint_expr(inner)
+                    && !matches!(
+                        target_ty,
+                        HirType::F32 | HirType::F64 | HirType::Float | HirType::Bool
+                    ) {
+                    self.call_for_word("aot_unbox", &[inner_reg])
+                } else {
+                    inner_reg
+                };
                 if self.is_bigint_expr(inner)
+                    && matches!(
+                        target_ty,
+                        HirType::F32 | HirType::F64 | HirType::Float | HirType::Bool
+                    )
                     && let Some(word) = self.declared_word(inner, inner_reg, Some(target_ty), true)
                 {
                     return word;
                 }
-                if self.func.vreg_class(inner_reg) != RegisterClass::Float
+                if !self.is_bigint_expr(inner)
+                    && self.func.vreg_class(inner_reg) != RegisterClass::Float
                     && self.has_no_static_type(inner)
                     && let Some(number) = ownership::number_kind(target_ty)
                 {
@@ -19829,6 +20524,20 @@ impl<'a> FunctionLoweringContext<'a> {
                                     )),
                                 });
                             }
+                        } else if self.is_bigint_expr(inner) {
+                            // The full BigInt converts to float. The low word
+                            // of a value past 128 bits is not that conversion.
+                            let bits = self.call_for_word("aot_unbox_f64_bits", &[inner_reg]);
+                            let slot = self.alloc_stack_slot(8);
+                            let off = -(slot + 8);
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::StackSlot(off),
+                                src: MachineOperand::Register(MachineRegister::Virtual(bits)),
+                            });
+                            self.emit(MachineInstruction::Move {
+                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+                                src: MachineOperand::StackSlot(off),
+                            });
                         } else {
                             let is_signed = self.is_expr_signed_int(inner);
                             self.emit(MachineInstruction::FCvtIntToFloat {
@@ -22335,6 +23044,60 @@ pub(super) fn block_expression(expr: &HirExpr) -> Option<&std::sync::Arc<Vec<Hir
     }
 }
 
+fn loop_value_may_box(expr: &HirExpr) -> bool {
+    match expr {
+        HirExpr::Call(..) | HirExpr::MethodCall(..) => true,
+        HirExpr::BinaryOp(lhs, _, rhs) => loop_value_may_box(lhs) || loop_value_may_box(rhs),
+        HirExpr::UnaryOp(_, inner) => loop_value_may_box(inner),
+        _ => false,
+    }
+}
+
+fn collect_loop_assignments(stmt: &HirStmt, out: &mut Vec<(String, HirExpr)>) {
+    match stmt {
+        HirStmt::Assign { target, value, .. } => {
+            if let HirExpr::LoadVar(name) = target {
+                out.push((name.clone(), value.clone()));
+            }
+            collect_loop_assignments_expr(value, out);
+        }
+        HirStmt::Block(stmts) => {
+            for stmt in stmts {
+                collect_loop_assignments(stmt, out);
+            }
+        }
+        HirStmt::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_loop_assignments(then_branch, out);
+            if let Some(other) = else_branch {
+                collect_loop_assignments(other, out);
+            }
+        }
+        HirStmt::While { body, .. } | HirStmt::ForIn { body, .. } => {
+            collect_loop_assignments(body, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_loop_assignments_expr(expr: &HirExpr, out: &mut Vec<(String, HirExpr)>) {
+    match expr {
+        HirExpr::BinaryOp(lhs, _, rhs) => {
+            collect_loop_assignments_expr(lhs, out);
+            collect_loop_assignments_expr(rhs, out);
+        }
+        HirExpr::Call(_, args, _) | HirExpr::MethodCall(_, _, args) => {
+            for arg in args {
+                collect_loop_assignments_expr(arg, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn compute_boxed_vars(body: &[HirStmt]) -> HashSet<String> {
     // The copies of struct arguments are made before any closure exists.
     let copies = body.iter().take_while(|stmt| {
@@ -22396,7 +23159,10 @@ fn collect_assigned_names_stmt(stmt: &HirStmt, assigned: &mut HashSet<String>) {
             collect_assigned_names_expr(cond, assigned);
             collect_assigned_names_stmt(body, assigned);
         }
-        HirStmt::ForIn { iter, body, .. } => {
+        HirStmt::ForIn {
+            var, iter, body, ..
+        } => {
+            assigned.insert(var.clone());
             collect_assigned_names_expr(iter, assigned);
             collect_assigned_names_stmt(body, assigned);
         }
@@ -24032,6 +24798,7 @@ fn lower_hir_module_internal(
     }
     collect_fn_var_refs_stmts(&hir.statements, false, &mut fn_refs);
     let mut globals: HashMap<String, (String, Option<HirType>, bool)> = HashMap::new();
+    let mut unannotated_globals = HashSet::new();
     {
         let mut scratch_func = MachineFunction::new("__globals_scratch");
         let mut scratch_module = NativeModule::new("__globals_scratch");
@@ -24059,6 +24826,9 @@ fn lower_hir_module_internal(
                 scratch
                     .local_vars
                     .insert(name.clone(), (0, inferred.clone()));
+                if ty.is_none() {
+                    unannotated_globals.insert(name.clone());
+                }
                 if fn_refs.contains(name) {
                     let sym = format!("__adesh_global_{}", name);
                     // `null` says nothing about what a function assigns later.
@@ -24163,6 +24933,7 @@ fn lower_hir_module_internal(
     }
     let scope = std::rc::Rc::new(ModuleScope {
         globals,
+        unannotated_globals,
         class_parents,
         class_fields,
         method_owners,

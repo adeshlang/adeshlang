@@ -267,10 +267,15 @@ pub struct LirFunction {
     pub is_async: bool,
     pub is_exported: bool,
     pub is_string_return: bool,
+    /// `fn f(): int` is not a fixed `i64`. `typeof` of the result uses the value.
+    pub int_return: bool,
     pub string_params: FastSet<String>,
     /// True if the last parameter is a rest parameter ("...name"), so the ABI
     /// expects a single packed array argument instead of N separate args.
     pub has_rest_param: bool,
+    /// Declared type of each value. Used by `typeof` and `sizeof` so a fixed
+    /// width is not inferred again from the numeric magnitude.
+    pub static_types: FastMap<ValueId, LirType>,
 }
 
 impl LirFunction {
@@ -291,8 +296,10 @@ impl LirFunction {
             is_async: false,
             is_exported: false,
             is_string_return: false,
+            int_return: false,
             string_params: FastSet::default(),
             has_rest_param: has_rest,
+            static_types: FastMap::default(),
         };
         // Create entry block
         func.entry_block = func.create_block("entry".to_string());

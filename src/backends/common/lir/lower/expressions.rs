@@ -518,6 +518,26 @@ fn lower_expr_parts(
     match expr {
         HirExpr::Cast(inner, target_ty) => {
             let src = lower_expr(lir, func, ctx, inner)?;
+            // An explicit integer cast wraps. A BigInt is a handle whose word
+            // is not the number, and `__to_integer` range-checks a declared
+            // type. Take the low word so `300n as u8` is 44.
+            let src = if ctx.big_values.contains(&src)
+                && !matches!(
+                    target_ty,
+                    HirType::F32 | HirType::F64 | HirType::Float | HirType::Bool
+                ) {
+                let word = func.alloc_value();
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(word, "__bigint_low_word".to_string(), vec![src]),
+                );
+                ctx.value_types.insert(word, LirType::I64);
+                ctx.int_values.insert(word, LirType::I64);
+                ctx.big_values.remove(&src);
+                word
+            } else {
+                src
+            };
             let src = match crate::backends::native::cast_kind(target_ty) {
                 Some(kind) => untyped_to_number(lir, func, ctx, src, kind)?,
                 None => src,
@@ -585,6 +605,10 @@ fn lower_expr_parts(
                 if let Some((mask, sign_bit_opt)) = mask_and_sign {
                     let mask_val = func.alloc_value();
                     func.push_to_block(ctx.current_block, LirInst::ConstI64(mask_val, mask));
+                    // Bitwise lowering keeps the operand width. The mask and
+                    // the sign bit are 64-bit, so a `u8` source must not
+                    // truncate `xor 0x80000000` down to 8 bits.
+                    ctx.value_types.insert(mask_val, LirType::I64);
                     if let Some(sign_bit) = sign_bit_opt {
                         let masked = func.alloc_value();
                         let sign_val = func.alloc_value();
@@ -593,14 +617,17 @@ fn lower_expr_parts(
                             ctx.current_block,
                             LirInst::BitAnd(masked, int_base, mask_val),
                         );
+                        ctx.value_types.insert(masked, LirType::I64);
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::ConstI64(sign_val, sign_bit),
                         );
+                        ctx.value_types.insert(sign_val, LirType::I64);
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::BitXor(xored, masked, sign_val),
                         );
+                        ctx.value_types.insert(xored, LirType::I64);
                         func.push_to_block(
                             ctx.current_block,
                             LirInst::SubI64(dst, xored, sign_val),
@@ -617,12 +644,21 @@ fn lower_expr_parts(
             }
 
             let final_lir_ty = match target_ty {
-                HirType::U8 => LirType::U8,
-                HirType::U16 => LirType::U16,
-                HirType::U32 => LirType::U32,
-                HirType::I8 => LirType::I8,
-                HirType::I16 => LirType::I16,
-                HirType::I32 => LirType::I32,
+                HirType::U8
+                | HirType::U16
+                | HirType::U32
+                | HirType::U64
+                | HirType::U128
+                | HirType::I8
+                | HirType::I16
+                | HirType::I32
+                | HirType::I64
+                | HirType::I128
+                | HirType::Int
+                | HirType::Bool
+                | HirType::F32
+                | HirType::F64
+                | HirType::Float => super::types::hir_type_to_lir_type(target_ty),
                 _ => to_lir_ty,
             };
             ctx.value_types.insert(dst, final_lir_ty);
@@ -964,7 +1000,32 @@ fn lower_expr_parts(
                             (left, left_val),
                             (right, right_val),
                         )?;
-                        ctx.value_types.insert(result, left_type);
+                        // Two constant untyped integers take the narrowest type
+                        // that holds the sum. Keeping the left operand's `u8`
+                        // made `typeof(200 + 100)` report `u8` for 300.
+                        let sum_ty = match (left.as_ref(), right.as_ref()) {
+                            (
+                                HirExpr::Literal(HirLiteral::Int(a)),
+                                HirExpr::Literal(HirLiteral::Int(b)),
+                            ) => a.checked_add(*b).map(literal_int_type),
+                            _ => None,
+                        };
+                        // Untyped variables can add past the left width, so
+                        // `typeof` has to read the sum. A declared width stays.
+                        let untyped_sum = sum_ty.is_none()
+                            && matches!(
+                                left_type,
+                                LirType::U8 | LirType::U16 | LirType::I8 | LirType::I16
+                            )
+                            && matches!(
+                                (left.as_ref(), right.as_ref()),
+                                (HirExpr::LoadVar(_), _) | (_, HirExpr::LoadVar(_))
+                            );
+                        if let Some(sum_ty) = sum_ty {
+                            ctx.value_types.insert(result, sum_ty);
+                        } else if !untyped_sum {
+                            ctx.value_types.insert(result, left_type);
+                        }
                         return Ok(result);
                     }
                     func.push_to_block(
@@ -3887,6 +3948,29 @@ fn lower_pattern_match(
                 Ok(())
             }
         }
+    }
+}
+
+/// Narrowest integer type that holds an untyped literal, matching `typeof`.
+fn literal_int_type(n: i64) -> LirType {
+    if n >= 0 {
+        if n <= u8::MAX as i64 {
+            LirType::U8
+        } else if n <= u16::MAX as i64 {
+            LirType::U16
+        } else if n <= u32::MAX as i64 {
+            LirType::U32
+        } else {
+            LirType::U64
+        }
+    } else if n >= i8::MIN as i64 {
+        LirType::I8
+    } else if n >= i16::MIN as i64 {
+        LirType::I16
+    } else if n >= i32::MIN as i64 {
+        LirType::I32
+    } else {
+        LirType::I64
     }
 }
 

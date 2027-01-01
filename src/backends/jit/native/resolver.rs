@@ -258,6 +258,18 @@ impl StandardHostSymbolResolver {
             "aot_unbox_f64_bits".to_string(),
             crate::backends::aot::runtime_bridge::aot_unbox_f64_bits as *const u8,
         );
+        symbols.insert(
+            "aot_wide_lo".to_string(),
+            crate::backends::aot::runtime_bridge::aot_wide_lo as *const u8,
+        );
+        symbols.insert(
+            "aot_wide_hi".to_string(),
+            crate::backends::aot::runtime_bridge::aot_wide_hi as *const u8,
+        );
+        symbols.insert(
+            "aot_check_wide_arith".to_string(),
+            crate::backends::aot::runtime_bridge::aot_check_wide_arith as *const u8,
+        );
 
         // Scalar values, containers, object access, and the generic runtime
         // operations used by the direct HIR -> Machine IR lowering path.
@@ -271,6 +283,8 @@ impl StandardHostSymbolResolver {
             aot_make_u16,
             aot_make_u32,
             aot_make_u64,
+            aot_make_u128,
+            aot_make_i128,
             aot_make_f32,
             aot_make_f64,
             aot_make_bool,
@@ -656,6 +670,10 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_word_of_kind as *const u8,
         );
         symbols.insert(
+            "aot_keep_typed_word".to_string(),
+            crate::backends::aot::runtime_bridge::aot_keep_typed_word as *const u8,
+        );
+        symbols.insert(
             "aot_bigint_from_str".to_string(),
             crate::backends::aot::runtime_bridge::aot_bigint_from_str as *const u8,
         );
@@ -758,6 +776,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_arc_cell_store".to_string(),
             adesh_runtime::arc_cell::aot_arc_cell_store as *const u8,
+        );
+        symbols.insert(
+            "aot_cell_store".to_string(),
+            adesh_runtime::words::aot_cell_store as *const u8,
         );
         symbols.insert(
             "jit_arc_cell_keep".into(),

@@ -246,9 +246,9 @@ pub fn encode_export_section_ex(
     export_memory: bool,
 ) -> Vec<u8> {
     let mut payload = Vec::new();
-    // Exports: main, malloc, [cabi_realloc], [memory]
+    // Exports: main, malloc, [cabi_realloc], [memory], __heap
     let count =
-        2 + if cabi_realloc_index.is_some() { 1 } else { 0 } + if export_memory { 1 } else { 0 };
+        3 + if cabi_realloc_index.is_some() { 1 } else { 0 } + if export_memory { 1 } else { 0 };
     write_u32_leb(count, &mut payload);
 
     // export function "main"
@@ -280,6 +280,14 @@ pub fn encode_export_section_ex(
         payload.push(0x02); // memory kind
         write_u32_leb(0, &mut payload); // memory 0
     }
+
+    // Mutable bump pointer. The Node loader must start JS alloc/concat here so
+    // heap writes cannot overwrite string data that extends past 2048.
+    let heap_name = b"__heap";
+    write_u32_leb(heap_name.len() as u32, &mut payload);
+    payload.extend(heap_name);
+    payload.push(0x03); // global kind
+    write_u32_leb(0, &mut payload); // global 0
     let mut sec = Vec::new();
     sec.push(0x07);
     write_u32_leb(payload.len() as u32, &mut sec);

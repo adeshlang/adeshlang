@@ -1,5 +1,12 @@
 # Prompt: continue the native work on AdeshLang
 
+Current continuation: [pending type, size, and library work](TYPE_SIZE_AND_LIBRARY_PENDING.md).
+PR #122 records the type and size change at `095caa61`. Library examples have
+not been run on every engine. Eleven review comments, the native quality gate,
+and several type probes were not rechecked after that commit. CI on `095caa61`
+was still running when the pending note was written. Release certification
+remains pending. Start from that note before the older instructions below.
+
 P1 update for PR #121 on `safety/p0-followup` is recorded in
 `ENGINEERING_HANDOFF.md`. Linux differential, ABI and loader checks passed.
 The new Cranelift AOT regression awaits Windows and both Mac CI runs. The

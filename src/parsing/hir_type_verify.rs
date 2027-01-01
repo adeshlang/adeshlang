@@ -144,6 +144,9 @@ struct HirTypeVerifier<'a> {
     enum_variants: HashMap<String, Vec<String>>,
     functions: HashMap<String, FnSig>,
     classes: HashSet<String>,
+    /// Variables declared without a type annotation. Their type follows the
+    /// latest assigned value, so `let a = 1i64; a = 1u32` is allowed.
+    unannotated: HashSet<String>,
 }
 
 impl<'a> HirTypeVerifier<'a> {
@@ -232,6 +235,7 @@ impl<'a> HirTypeVerifier<'a> {
             enum_variants,
             functions,
             classes,
+            unannotated: HashSet::new(),
         }
     }
 
@@ -477,6 +481,7 @@ impl<'a> HirTypeVerifier<'a> {
         let mut param_vec = Vec::new();
         let mut param_names = HashSet::new();
         let mut env: HashMap<String, Option<HirType>> = HashMap::new();
+        let saved_unannotated = std::mem::take(&mut self.unannotated);
 
         for (pname, pty) in params {
             if !param_names.insert(pname.to_string()) {
@@ -496,6 +501,9 @@ impl<'a> HirTypeVerifier<'a> {
                 );
             }
             env.insert(pname.to_string(), pty.cloned());
+            if pty.is_none() {
+                self.unannotated.insert(pname.to_string());
+            }
             param_vec.push(pname.to_string());
         }
 
@@ -526,6 +534,7 @@ impl<'a> HirTypeVerifier<'a> {
         for stmt in body {
             self.verify_stmt(stmt, scope_name, ret_type, &mut env);
         }
+        self.unannotated = saved_unannotated;
     }
 
     fn verify_type_wellformed(&mut self, ty: &HirType, scope: &str, disallow_unknown: bool) {
@@ -614,6 +623,11 @@ impl<'a> HirTypeVerifier<'a> {
                         );
                     }
                     env.insert(name.clone(), ty.clone().or(inferred));
+                    if ty.is_some() {
+                        self.unannotated.remove(name);
+                    } else {
+                        self.unannotated.insert(name.clone());
+                    }
                 } else {
                     if self.options.strict_no_unknown && ty.is_none() {
                         self.push_err(
@@ -626,6 +640,11 @@ impl<'a> HirTypeVerifier<'a> {
                         );
                     }
                     env.insert(name.clone(), ty.clone());
+                    if ty.is_some() {
+                        self.unannotated.remove(name);
+                    } else {
+                        self.unannotated.insert(name.clone());
+                    }
                 }
             }
             HirStmt::LetTuple { names, init, .. } => {
@@ -639,7 +658,15 @@ impl<'a> HirTypeVerifier<'a> {
             HirStmt::Assign { target, value, .. } => {
                 self.verify_expr(target, scope, env);
                 self.verify_expr(value, scope, env);
-                if let (Some(target_ty), Some(val_ty)) = (
+                let unannotated_target = match target {
+                    HirExpr::LoadVar(name) if self.unannotated.contains(name) => Some(name.clone()),
+                    _ => None,
+                };
+                if let Some(name) = unannotated_target {
+                    // The binding has no declared type, so the new value
+                    // becomes the variable's type.
+                    env.insert(name, self.infer_expr_type(value, env));
+                } else if let (Some(target_ty), Some(val_ty)) = (
                     self.infer_expr_type(target, env),
                     self.infer_expr_type(value, env),
                 ) && !types_compatible(&target_ty, &val_ty)

@@ -186,6 +186,45 @@ fn outside_range(builder: &mut FunctionBuilder, v: Value, (lo, hi): (i64, i64)) 
     )
 }
 
+/// Bitwise width of two operands. A 64-bit mask or sign bit must not be cut
+/// down to the other operand's width: `7u8 as i32` sign-extends with
+/// `xor 0x80000000`, and that constant is a 64-bit word.
+fn bitwise_width(
+    left: Option<&AotValueType>,
+    right: Option<&AotValueType>,
+) -> (u32, bool, AotValueType) {
+    let declared = |ty: Option<&AotValueType>| match ty {
+        Some(
+            tag @ (AotValueType::U8
+            | AotValueType::U16
+            | AotValueType::U32
+            | AotValueType::U64
+            | AotValueType::I8
+            | AotValueType::I16
+            | AotValueType::I32
+            | AotValueType::I64),
+        ) => native_width(Some(tag)).map(|(width, signed)| (width, signed, tag.clone())),
+        _ => None,
+    };
+    // A declared width wins over an untyped operand. `~` of a `u8` is the
+    // complement in 8 bits, and `u64 ^` a large literal stays unsigned.
+    // A 64-bit mask used by a cast is itself `i64`, so both sides stay 64-bit.
+    match (declared(left), declared(right)) {
+        (Some(left), Some(right)) if left.0 < 64 && right.0 == 64 => right,
+        (Some(left), Some(right)) if right.0 < 64 && left.0 == 64 => left,
+        (Some(left), Some(right)) if !left.1 || !right.1 => {
+            if left.0 >= right.0 {
+                (left.0, false, if left.1 { right.2 } else { left.2 })
+            } else {
+                (right.0, false, if right.1 { left.2 } else { right.2 })
+            }
+        }
+        (Some(left), _) => left,
+        (_, Some(right)) => right,
+        _ => (64, true, AotValueType::I64),
+    }
+}
+
 /// Integer operand as a 64-bit word that holds its value.
 fn int_word(builder: &mut FunctionBuilder, val: Value, ty: Option<&AotValueType>) -> Value {
     let unsigned = matches!(native_width(ty), Some((_, false)));
@@ -532,8 +571,7 @@ pub fn lower_arithmetic_instruction(
                 .ok_or_else(|| format!("Value {} not found", b))?;
             let va = to_lane(builder, va, value_types.get(a));
             let vb = to_lane(builder, vb, value_types.get(b));
-            let (width, signed) = native_width(value_types.get(a)).unwrap_or((64, true));
-            let tag = value_types.get(a).cloned().unwrap_or(AotValueType::I64);
+            let (width, signed, tag) = bitwise_width(value_types.get(a), value_types.get(b));
             let v = builder.ins().band(va, vb);
             let v = if signed {
                 let masked = mask_to_width(builder, v, width);
@@ -557,8 +595,7 @@ pub fn lower_arithmetic_instruction(
                 .ok_or_else(|| format!("Value {} not found", b))?;
             let va = to_lane(builder, va, value_types.get(a));
             let vb = to_lane(builder, vb, value_types.get(b));
-            let (width, signed) = native_width(value_types.get(a)).unwrap_or((64, true));
-            let tag = value_types.get(a).cloned().unwrap_or(AotValueType::I64);
+            let (width, signed, tag) = bitwise_width(value_types.get(a), value_types.get(b));
             let v = builder.ins().bor(va, vb);
             let v = if signed {
                 let masked = mask_to_width(builder, v, width);
@@ -582,8 +619,7 @@ pub fn lower_arithmetic_instruction(
                 .ok_or_else(|| format!("Value {} not found", b))?;
             let va = to_lane(builder, va, value_types.get(a));
             let vb = to_lane(builder, vb, value_types.get(b));
-            let (width, signed) = native_width(value_types.get(a)).unwrap_or((64, true));
-            let tag = value_types.get(a).cloned().unwrap_or(AotValueType::I64);
+            let (width, signed, tag) = bitwise_width(value_types.get(a), value_types.get(b));
             let v = builder.ins().bxor(va, vb);
             let v = if signed {
                 let masked = mask_to_width(builder, v, width);

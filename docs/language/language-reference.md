@@ -334,8 +334,10 @@ AdeshLang uses strong static typing with powerful type inference:
 let x: i32 = 42;
 
 // Type inference
-let y = 42;           // Inferred as Number (f64)
+let y = 42;           // Inferred as u8: the narrowest integer that holds the value
 let z = 42i32;        // Inferred as i32
+let w = 256;          // Inferred as u16
+let n = -1;           // Inferred as i8
 
 // Function return type inference
 fn double(x: i32) -> i32 {
@@ -357,7 +359,8 @@ let big: u32 = small as u32;   // OK: explicit widening cast
 
 let value: i32 = 1000;
 // let byte: u8 = value;        // ERROR: no implicit narrowing
-let byte: u8 = value as u8;     // OK: explicit (with runtime check)
+let byte: u8 = value as u8;     // OK: explicit integer cast wraps (1000 as u8 is 232)
+let sat: u8 = 300.75 as u8;     // OK: float cast saturates to 255
 ```
 
 ---
