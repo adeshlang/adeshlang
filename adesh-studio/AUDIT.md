@@ -244,6 +244,7 @@ capitalized `Adesh.adl`/`Adesh.toml`, whereas ecosystem ProjectLayout uses lower
 
 Required upstream work is described in ARCHITECTURE.md and ROADMAP.md, not silently
 implemented in Studio. No fake AST parser, CFG reconstruction or debugger.
+Since this audit, `adesh debug-adapter` provides debugging on the interpreter.
 
 ## 6. Observatory and embedded
 

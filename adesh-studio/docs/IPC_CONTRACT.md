@@ -30,7 +30,7 @@ Unknown `Action` tags and unknown fields are rejected via `#[serde(deny_unknown_
 ## Trust & Authorization
 
 - Workspace-scoped actions verify `workspace_id` matches the open workspace and revalidate its directory identity (`same_file::Handle`).
-- All process execution actions (`ConnectAls`, `Hover`, `Complete`, `Symbols`, `Run`, `RunTask`, `Format`, `Terminal*`, `Git*`, `GitHub*`) require `workspace.require_trust()?`.
+- All process execution actions (`ConnectAls`, `Hover`, `Complete`, `Symbols`, `Run`, `RunTask`, `Debug*`, `Format`, `Terminal*`, `Git*`, `GitHub*`) require `workspace.require_trust()?`.
 - Installed Adesh tools (`adesh`, `adl`, `als`) are hashed with BLAKE3 at discovery and revalidated before launch.
 - Git commands run with `-c core.fsmonitor=false -c core.pager=cat`, `GIT_TERMINAL_PROMPT=0`, and `GCM_INTERACTIVE=never`. Paths and branch names are validated before passing after `--`.
 - GitHub commands run via installed `gh` CLI with `GH_PROMPT_DISABLED=1`. No tokens are stored or logged by Studio.
@@ -46,6 +46,7 @@ Unknown `Action` tags and unknown fields are rejected via `#[serde(deny_unknown_
 | Documents | `open`, `open_path`, `reload_document`, `change`, `save`, `close_document`, `recovery` |
 | Language (ALS) | `connect_als`, `stop_als`, `hover`, `complete`, `signature_help`, `definition`, `references`, `document_highlight`, `folding_range`, `semantic_tokens`, `inlay_hints`, `prepare_rename`, `rename`, `code_actions`, `symbols`, `workspace_symbols` (optional providers gated on negotiated `initialize.capabilities`) |
 | Run & Toolchain | `run`, `run_task` (`interpreter`, `native_jit`, `adesh_jit`, `build_dev` `-O0`, `check`, `test` + bounded `args`), `build_history` (persisted per-workspace runs, max 200), `format` (`adesh format --indent <tab_size>`), `cancel_run`, `doctor`, `inspect_adob` (`inspect`, `validate`, `symbols`, `sections`, `relocations`), `inspect_ir` (one stage of `adesh inspect-ir`, never runs the program), `parse_test_report`, `inspect_adob_hex` (bounds-checked read-only hex page, max 4 KiB) |
+| Debugger (`adesh debug-adapter`) | `debug_start` (returns a job, ended by `cancel_run` or `job_finished`), `debug_breakpoints` (all of one file), `debug_errors` (`none`, `uncaught`, `all`), `debug_control` (`continue`, `pause`, `step_over`, `step_into`, `step_out`), `debug_frames`, `debug_scopes`, `debug_variables`, `debug_set_variable`, `debug_evaluate` |
 | Terminal | `terminal_start`, `terminal_write`, `terminal_read`, `terminal_resize`, `terminal_close` |
 | Git | `git_status`, `git_init`, `git_diff`, `git_stage`, `git_stage_all`, `git_unstage`, `git_discard`, `git_commit`, `git_log`, `git_checkout`, `git_create_branch`, `git_pull`, `git_push` |
 | GitHub (`gh`) | `git_hub_info`, `git_hub_create_pr` |
@@ -59,6 +60,8 @@ Delivered over the scoped Tauri `Channel<StudioEvent>` registered by `Action::Re
 - `close_requested { close_id }`
 - `diagnostics { session_id, uri, version, diagnostics }`
 - `language_stopped { session_id, message }`
+- `debug_stopped { job_id, reason, text }`: reason is `entry`, `breakpoint`, `step`, `pause` or `exception`. It can arrive before the reply to `debug_start`
+- `debug_placed { job_id, path, wanted, line, verified, message }`: where the breakpoint asked for on line `wanted` is
 - `output { job_id, stream, text, truncated }`
 - `adi_turn { turn_id, event }`: a chat answer while it is written, and how it ended
 - `job_finished { job_id, exit_code, cancelled, timed_out, wall_duration_ms }`
@@ -70,6 +73,10 @@ A request that ALS refuses with `InvalidParams` or `RequestFailed`, such as a re
 ## ADI keys
 
 `adi_connect` passes a key to `adesh ai` over standard input, never as an argument, and no reply contains one.
+
+## Debugger
+
+Lines count from 1. Frame ids and variable references hold until the program continues. Code `debug_error` carries the debugger's own message, such as an undefined name in a watch, and `debug_ended` means that the program is gone. A request is given up after 20 seconds. `debug_evaluate` with `hover` refuses an expression that could change the program.
 
 ## Resource Caps
 

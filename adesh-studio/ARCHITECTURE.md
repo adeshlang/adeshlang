@@ -147,7 +147,7 @@ filesystem, PTY and SQLite work runs off the UI/runtime reactor threads.
 | TerminalService, later | open(profile); write(session, bytes); resize; close | Explicit terminal grant; writes only to an owned PTY, never arbitrary shell IPC |
 | GitService, later | status/diff/history; reviewed mutations | NUL-safe paths; known argv; hooks and remote changes require consent |
 | ArtifactProvider, later | list actual artifacts; read bounded text/tree metadata | Provenance, compiler version, source snapshot and stage attached |
-| DebugAdapter, later | capabilities; DAP lifecycle/requests/events | No debug action without a real adapter and stop/step semantics |
+| DebugSession | capabilities; DAP lifecycle/requests/events | No debug action without a real adapter and stop/step semantics |
 | EmbeddedAdapter, later | discover; plan build/flash/debug; run approved plan | External host; board-specific permissions and hardware identity |
 
 Contract outline:
@@ -287,16 +287,17 @@ illustrative stages masquerading as measured timings.
 
 ## 9. Debugging and Observatory
 
-Use an out-of-process DAP client interface when a real adapter is available.
-There is no Adesh DAP service in the inspected runtime/compiler/editor interfaces.
-Debug symbol helper types do not implement pause, resume, stepping or watches.
+`studio-toolchain/src/debug.rs` is a client of `adesh debug-adapter`, which speaks
+the Debug Adapter Protocol over standard input and output and runs the program on
+the interpreter. The adapter and the program are one process group, which Studio
+ends together. A debugged program is a job like a run: its output and its end are
+the same events, but it has no time limit, because it can wait at a breakpoint.
 A terminal Run is never Debug.
 
-Upstream prerequisites: instruction/source maps in emitted binaries, usable
+Debugging of compiled code is not available. Its prerequisites: instruction/source maps in emitted binaries, usable
 DWARF/CodeView variable scopes/locations, stack unwinding verified in a debugger,
 breakpoint mapping, stop/continue/step control, expression evaluation safety and
-crash/exception events. Interpreter debugging needs a runtime control interface;
-native debugging can evaluate external adapters only after symbol interoperability
+crash/exception events. Native debugging can evaluate external adapters only after symbol interoperability
 is proven. JIT code needs registration/lifetime support. See the roadmap gates.
 
 ARO has real protocol types, SQLite history, named-pipe/Unix-socket transport and

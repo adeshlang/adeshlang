@@ -322,7 +322,7 @@ fn collect_call_parameter_hints(
             }
             _ => return,
         };
-        if args.is_empty() {
+        if args.is_empty() || !is_where_it_says(doc, callee) {
             return;
         }
         let call_line_0 = expr.span.line.saturating_sub(1) as u32;
@@ -372,6 +372,26 @@ fn collect_call_parameter_hints(
             });
         }
     });
+}
+
+/// The positions in a `${...}` of a template string count from its start, not
+/// from the start of the file.
+fn is_where_it_says(doc: &Document, callee: &Expr) -> bool {
+    let mut first = callee;
+    while let ExprKind::Get(object, _) | ExprKind::OptGet(object, _) = &first.kind {
+        first = object;
+    }
+    let ExprKind::Variable(name) = &first.kind else {
+        return true;
+    };
+    doc.get_line(first.span.line.saturating_sub(1))
+        .is_some_and(|line| {
+            let rest: String = line
+                .chars()
+                .skip(first.span.col.saturating_sub(1))
+                .collect();
+            rest.starts_with(name.as_str())
+        })
 }
 
 fn resolve_call_param_names(
@@ -495,6 +515,24 @@ pub fn get_inlay_hints(doc: &Document, _symbols: &[SymbolInfo], range: Range) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_call_in_a_template_string_adds_no_hint_elsewhere() {
+        let src = "// The first line\nfn size(amount: i32): i32 {\n    return amount;\n}\nprint(`${size(1)}`);\nsize(2);\n";
+        let uri = crate::uri_compat::parse("file:///template.adesh").unwrap();
+        let doc = Document::new(uri, src.to_string(), 1);
+        let hints = get_inlay_hints(
+            &doc,
+            &[],
+            Range::new(Position::new(0, 0), Position::new(9, 0)),
+        );
+        let places: Vec<_> = hints
+            .iter()
+            .filter(|hint| hint.kind == Some(InlayHintKind::PARAMETER))
+            .map(|hint| hint.position)
+            .collect();
+        assert_eq!(places, [Position::new(5, 5)]);
+    }
 
     #[test]
     fn test_inlay_hints_types_params_and_return() {

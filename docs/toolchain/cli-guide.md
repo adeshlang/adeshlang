@@ -219,6 +219,16 @@ adesh test --format json tests/main.adesh
 
 ---
 
+### debug-adapter
+
+```bash
+adesh debug-adapter
+```
+
+Debugs programs on the interpreter for an editor, with the Debug Adapter Protocol over standard input and output. Editors start it; it is not for use by hand. Adesh Studio has a debugger built in, and `als-vscode/`, `als-neovim/`, `als-emacs/` and `als-helix/` say how to use it from those editors.
+
+It supports breakpoints with conditions, hit counts and log messages, stepping, pause, stops at errors, variables and expressions. Only the main thread of a program stops, and the program has no standard input. Programs built with `adesh build` are not debugged.
+
 ### build
 
 Compile AdeshLang programs into native standalone executables, ADOB objects, static archives, or dynamic libraries.

@@ -87,6 +87,17 @@ pub enum Action {
     RunTask { document_id: String, version: u32, mode: RunMode, args: Vec<String> },
     Format { document_id: String, version: u32 },
     CancelRun,
+    DebugStart { document_id: String, version: u32, options: DebugOptions },
+    /// Replaces the breakpoints of one file.
+    DebugBreakpoints { file: DebugFile },
+    DebugErrors { errors: DebugErrors },
+    DebugControl { command: DebugCommand },
+    DebugFrames,
+    DebugScopes { frame_id: u32 },
+    DebugVariables { reference: u32, start: u32, count: u32 },
+    DebugSetVariable { reference: u32, name: String, value: String },
+    /// `hover` refuses an expression that could change the program.
+    DebugEvaluate { expression: String, frame_id: u32, hover: bool },
     BuildHistory { limit: u32 },
     EmbeddedBoards,
     ListSerialPorts,
@@ -171,6 +182,10 @@ pub enum Value {
     Locations { locations: Vec<SymbolLocation> },
     WorkspaceSymbols { symbols: Vec<WorkspaceSymbolItem> },
     Job { job_id: String },
+    DebugFrames { frames: Vec<DebugFrame> },
+    DebugScopes { scopes: Vec<DebugScope> },
+    DebugVariables { variables: Vec<DebugVariable> },
+    DebugVariable { variable: DebugVariable },
     BuildHistory { runs: Vec<BuildRunRecord> },
     EmbeddedBoards { boards: Vec<crate::embedded::BoardProfile> },
     SerialPorts { ports: Vec<SerialPortInfo> },
@@ -448,6 +463,88 @@ pub enum RunMode {
     Test,
     /// `adesh test --format json`, for the Test Explorer.
     TestReport,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DebugCommand { Continue, Pause, StepOver, StepInto, StepOut }
+
+/// The errors at which the debugger stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum DebugErrors { None, Uncaught, All }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct DebugPoint {
+    /// Counted from 1, like every line of the debugger.
+    pub line: u32,
+    pub condition: Option<String>,
+    /// `5`, `>= 5`, `> 5` or `% 5`.
+    pub hit_count: Option<String>,
+    /// Printed instead of stopping. `{expression}` is replaced by its value.
+    pub log_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct DebugFile {
+    /// Relative to the workspace.
+    pub path: String,
+    pub points: Vec<DebugPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct DebugOptions {
+    pub args: Vec<String>,
+    pub stop_on_entry: bool,
+    pub files: Vec<DebugFile>,
+    pub errors: DebugErrors,
+}
+
+impl DebugOptions {
+    pub fn validate(&self) -> StudioResult<()> {
+        if self.files.len() > 1000 { return Err(StudioError::new("invalid_request", "Breakpoints in at most 1000 files are possible.")); }
+        self.files.iter().try_for_each(DebugFile::validate)
+    }
+}
+
+impl DebugFile {
+    pub fn validate(&self) -> StudioResult<()> {
+        let long = |text: &Option<String>| text.as_ref().is_some_and(|text| text.len() > 4096);
+        if self.points.len() > 1000 || self.points.iter().any(|p| long(&p.condition) || long(&p.hit_count) || long(&p.log_message)) {
+            return Err(StudioError::new("invalid_request", "A file can have 1000 breakpoints, each with texts of up to 4096 bytes."));
+        }
+        Ok(())
+    }
+}
+
+/// An active call.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DebugFrame {
+    pub id: u32,
+    pub name: String,
+    /// `None` if the file is not in the workspace.
+    pub path: Option<String>,
+    pub file: String,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DebugScope { pub name: String, pub reference: u32 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct DebugVariable {
+    pub name: String,
+    pub value: String,
+    pub type_name: String,
+    /// Opens its parts with `debug_variables`; 0 if it has none.
+    pub reference: u32,
+    /// How many parts it has.
+    pub count: u32,
+    /// What to watch to see it again. Without one it cannot be changed.
+    pub expression: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -907,6 +1004,9 @@ pub enum StudioEvent {
     CloseRequested { close_id: String },
     Diagnostics { session_id: String, uri: String, version: Option<u32>, diagnostics: Vec<Diagnostic> },
     LanguageStopped { session_id: String, message: String },
+    DebugStopped { job_id: String, reason: String, text: Option<String> },
+    /// Where the breakpoint that was asked for on line `wanted` is.
+    DebugPlaced { job_id: String, path: String, wanted: u32, line: u32, verified: bool, message: Option<String> },
     Output { job_id: String, stream: String, text: String, truncated: bool },
     AdiTurn { turn_id: String, event: AdiTurnEvent },
     JobFinished { job_id: String, exit_code: Option<i32>, cancelled: bool, timed_out: bool, wall_duration_ms: f64 },

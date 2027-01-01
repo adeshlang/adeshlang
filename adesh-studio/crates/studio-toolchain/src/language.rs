@@ -361,7 +361,7 @@ impl Drop for LanguageSession {
     fn drop(&mut self) { let _ = self.stop.send(true); }
 }
 
-async fn write_frame(writer: &AsyncMutex<ChildStdin>, message: &Value) -> StudioResult<()> {
+pub(crate) async fn write_frame(writer: &AsyncMutex<ChildStdin>, message: &Value) -> StudioResult<()> {
     let bytes = serde_json::to_vec(message).map_err(|_| transport_error())?;
     if bytes.len() > MAX_MESSAGE { return Err(StudioError::new("resource_limit", "Language message is too large.")); }
     let mut writer = writer.lock().await;
@@ -371,7 +371,7 @@ async fn write_frame(writer: &AsyncMutex<ChildStdin>, message: &Value) -> Studio
     Ok(())
 }
 
-async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> StudioResult<Value> {
+pub(crate) async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> StudioResult<Value> {
     let mut header = Vec::new();
     loop {
         header.push(reader.read_u8().await?);

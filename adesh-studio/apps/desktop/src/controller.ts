@@ -1,4 +1,5 @@
 import { AdiChat } from './adi/chat';
+import { Debugger } from './debug/debugger';
 import { createStudioStore } from './state/store';
 import type { Transport } from './ipc/client';
 import type { Action } from './ipc/generated/Action';
@@ -31,6 +32,7 @@ export class StudioController {
   private readonly store = createStudioStore();
   readonly state = this.store.view;
   readonly adi = new AdiChat(action => this.rpc(action));
+  readonly debugger = new Debugger(action => this.rpc(action), error => this.report(error));
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private inFlight = new Map<string, Promise<void>>();
@@ -39,7 +41,9 @@ export class StudioController {
   private earlyStops = new Set<string>();
   private disposed = false;
 
-  constructor(private transport: Transport) {}
+  constructor(private transport: Transport) {
+    this.state.subscribe(state => this.debugger.openWorkspace(state.workspace?.root ?? null));
+  }
   private get current() { return this.store.snapshot; }
   private rpc(action: Action, workspaceId = this.current.workspace?.workspace_id ?? null) { return this.transport(action, workspaceId); }
   private report(error: unknown) {
@@ -228,12 +232,24 @@ export class StudioController {
     if (entry && !isDirectory) await this.open(entry.entry_id);
   }
 
+  private pathOf(entryId: string) {
+    for (const page of Object.values(this.current.explorer.pages)) {
+      const entry = page.entries.find(entry => entry.entry_id === entryId);
+      if (entry) return entry.relative_path;
+    }
+    return null;
+  }
+
   async renameEntry(entryId: string, name: string) {
-    await this.mutateEntry({ kind: 'rename_entry', entry_id: entryId, name }, true);
+    const path = this.pathOf(entryId);
+    const entry = await this.mutateEntry({ kind: 'rename_entry', entry_id: entryId, name }, true);
+    if (path && entry) this.debugger.moved(path, entry.relative_path);
   }
 
   async deleteEntry(entryId: string) {
+    const path = this.pathOf(entryId);
     await this.mutateEntry({ kind: 'delete_entry', entry_id: entryId }, true);
+    if (path) this.debugger.moved(path, null);
   }
 
   async list(directory: string, offset = 0) {
@@ -265,6 +281,8 @@ export class StudioController {
   }
 
   edit(id: string, text: string) {
+    const document = this.current.documents.byId[id];
+    if (document) this.debugger.edited(document.server.relative_path, document.text, text);
     this.store.dispatch({ type: 'documentEdited', id, text });
     clearTimeout(this.timers.get(id));
     this.timers.set(id, setTimeout(() => { void this.flush(id).catch(error => this.report(error)); }, 250));
@@ -339,6 +357,7 @@ export class StudioController {
     this.timers.delete(id);
     this.clearAutoSaveTimer(id);
     const document = expect(await this.rpc({ kind: 'reload_document', document_id: id, discard }), 'document').document;
+    this.debugger.edited(document.relative_path, this.current.documents.byId[id]?.text ?? document.text, document.text);
     this.store.dispatch({ type: 'documentReloaded', document });
   }
 
@@ -697,6 +716,28 @@ export class StudioController {
   }
 
   async run(mode: RunMode = this.current.runMode, args: string[] = []) {
+    await this.launch(mode, (document_id, version) => mode === 'interpreter' && args.length === 0
+      ? this.rpc({ kind: 'run', document_id, version }).then(value => expect(value, 'job').job_id)
+      : this.rpc({ kind: 'run_task', document_id, version, mode, args }).then(value => expect(value, 'job').job_id));
+  }
+
+  /** Runs the open file in the debugger. */
+  async debug(args: string[] = [], stopOnEntry = false) {
+    await this.launch('interpreter', (id, version) => this.debugger.start(id, version, args, stopOnEntry));
+    if (this.debugger.view.phase !== 'off') this.setStatus('Debugging');
+  }
+
+  /** Returns when the program is gone, so that another one can start. */
+  async stopDebugging() {
+    if (this.debugger.view.phase === 'off') return;
+    await this.cancelRun();
+    await new Promise<void>((resolve, reject) => {
+      const limit = setTimeout(() => { unsubscribe(); reject(new Error('The program did not stop in time.')); }, 5000);
+      const unsubscribe = this.debugger.state.subscribe(view => { if (view.phase === 'off') { clearTimeout(limit); queueMicrotask(() => unsubscribe()); resolve(); } });
+    });
+  }
+
+  private async launch(mode: RunMode, start: (documentId: string, version: number) => Promise<string>) {
     const id = this.current.documents.activeId;
     if (!id) return;
     if (this.current.jobs.starting || (this.current.jobs.activeId && this.current.jobs.byId[this.current.jobs.activeId]?.phase === 'running')) {
@@ -707,10 +748,7 @@ export class StudioController {
     if (!document || document.server.version !== document.server.saved_version) throw new Error('Save the current document before running.');
     this.store.dispatch({ type: 'jobRequested' });
     try {
-      const value = mode === 'interpreter' && args.length === 0
-        ? expect(await this.rpc({ kind: 'run', document_id: id, version: document.server.version }), 'job')
-        : expect(await this.rpc({ kind: 'run_task', document_id: id, version: document.server.version, mode, args }), 'job');
-      this.store.dispatch({ type: 'jobStarted', id: value.job_id, mode });
+      this.store.dispatch({ type: 'jobStarted', id: await start(id, document.server.version), mode });
     } catch (error) { this.store.dispatch({ type: 'jobFailed' }); throw error; }
   }
 
@@ -910,8 +948,11 @@ export class StudioController {
       case 'output': this.store.dispatch({ type: 'jobEvent', event }); break;
       case 'job_finished':
         this.store.dispatch({ type: 'jobEvent', event });
+        this.debugger.handle(event);
         void this.loadBuildHistory().catch(() => {});
         break;
+      case 'debug_stopped':
+      case 'debug_placed': this.debugger.handle(event); break;
       case 'language_stopped':
         if (this.current.language.phase === 'connecting' && this.earlyStops.size < 16) this.earlyStops.add(event.session_id);
         this.store.dispatch({ type: 'languageExited', sessionId: event.session_id, message: event.message });

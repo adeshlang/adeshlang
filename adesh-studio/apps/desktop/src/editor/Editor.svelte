@@ -1,6 +1,7 @@
 <script lang="ts">
   import { diagnosticLines, showDiagnosticLines } from './diagnosticLines';
   import { onMount } from 'svelte';
+  import { breakpointGutter, expressionAt, showDebugging, type EditorDebugging } from './debugging';
   import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
   import { EditorView, Decoration, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
     highlightSpecialChars, highlightWhitespace, drawSelection, dropCursor, hoverTooltip } from '@codemirror/view';
@@ -49,13 +50,16 @@
     onselection?: (selection: { text: string; from: number; to: number } | null) => void;
     language: (kind: 'hover' | 'complete', id: string, line: number, character: number, text: string) => Promise<unknown>;
     client?: LanguageClient | null;
+    debugging?: EditorDebugging | null;
+    onbreakpoint?: (line: number) => void;
+    onbreakpointedit?: (line: number) => void;
     onapply?: (action: CodeAction) => void;
     ondefinition?: (line: number, character: number) => void;
     onrename?: () => void;
     onstatus?: (message: string) => void;
   }
   let { document: doc, openIds, settings, diagnostics, target, readOnly, showMinimap = true, command, onchange, onsave, onrun, oncursor, onselection, language,
-    client = null, onapply, ondefinition, onrename, onstatus }: Props = $props();
+    client = null, debugging = null, onbreakpoint, onbreakpointedit, onapply, ondefinition, onrename, onstatus }: Props = $props();
   let container: HTMLDivElement;
   let minimapEl = $state<HTMLDivElement | null>(null);
   let sliderTop = $state(0);
@@ -222,14 +226,22 @@
     if (!hasLanguageServer(doc.relative_path)) return null;
     const text = editor.state.doc.toString();
     const line = editor.state.doc.lineAt(pos);
-    try {
-      const data = await language('hover', active, line.number - 1, pos - line.from, text) as { contents?: unknown } | null;
-      const content = plainHover(data?.contents).slice(0, 8192);
-      if (!content || editor.state.doc.toString() !== text) return null;
-      return { pos, above: true, create() {
-        return { dom: renderHoverDom(content) };
-      } };
-    } catch { return null; }
+    const name = debugging?.evaluate ? expressionAt(line.text, pos - line.from) : null;
+    const [value, content] = await Promise.all([
+      name ? debugging!.evaluate!(name.expression).catch(() => null) : null,
+      language('hover', active, line.number - 1, pos - line.from, text).then(data => plainHover((data as { contents?: unknown } | null)?.contents).slice(0, 8192), () => ''),
+    ]);
+    if ((!value && !content) || editor.state.doc.toString() !== text) return null;
+    return { pos, above: true, create() {
+      const dom = document.createElement('div');
+      if (value) {
+        const shown = dom.appendChild(document.createElement('div'));
+        shown.className = 'cm-debug-value';
+        shown.textContent = `${name!.expression} = ${value.value}`;
+      }
+      if (content) dom.append(renderHoverDom(content));
+      return { dom };
+    } };
   }, { hoverTime: 450 });
 
   function createState(text: string) {
@@ -244,6 +256,7 @@
         ondefinition: (line, character) => ondefinition?.(line, character),
         onstatus: message => onstatus?.(message),
       }) : [],
+      onbreakpoint && doc.relative_path.endsWith('.adesh') ? breakpointGutter({ toggle: line => onbreakpoint(line), edit: line => onbreakpointedit?.(line) }) : [],
       gutterConf.of((settings.line_numbers ?? true) ? lineNumbers() : []),
       activeLineConf.of((settings.highlight_active_line ?? true) ? [highlightActiveLine(), highlightActiveLineGutter()] : []),
       highlightSpecialChars(),
@@ -272,7 +285,7 @@
         { key: 'Escape', run: simplifySelection },
         { key: 'F8', run: nextDiagnostic, shift: previousDiagnostic },
         { key: 'F2', run: () => { if (!onrename || !hasLanguageServer(doc.relative_path)) return false; onrename(); return true; } },
-        indentWithTab, ...closeBracketsKeymap, ...defaultKeymap.filter(k => k.key !== 'Alt-ArrowLeft' && k.key !== 'Alt-ArrowRight'), ...historyKeymap, ...searchKeymap, ...foldKeymap, ...completionKeymap,
+        indentWithTab, ...closeBracketsKeymap, ...defaultKeymap.filter(k => k.key !== 'Alt-ArrowLeft' && k.key !== 'Alt-ArrowRight'), ...historyKeymap, ...searchKeymap.filter(k => k.key !== 'Mod-g'), ...foldKeymap, ...completionKeymap,
       ]),
       wrapping.of(settings.word_wrap ? EditorView.lineWrapping : []),
       indentation.of(indentExtensions()),
@@ -371,6 +384,8 @@
     view.dispatch(showDiagnosticLines(view.state, diagnostics));
   });
 
+  $effect(() => { void doc; if (view && debugging && doc.relative_path.endsWith('.adesh')) showDebugging(view, debugging); });
+
   $effect(() => {
     // Read the inputs here: the extension reads them later, outside this effect.
     void client; void settings.inlay_hints;
@@ -387,7 +402,7 @@
     if (!view || !target || target.token === reached || target.documentId !== doc.document_id) return;
     reached = target.token;
     const offset = offsetAt(doc.text, target.line, target.character);
-    if (offset !== null) { view.dispatch({ selection: { anchor: offset }, scrollIntoView: true }); view.focus(); }
+    if (offset !== null) { view.dispatch({ selection: { anchor: offset }, effects: EditorView.scrollIntoView(offset, { yMargin: 90 }) }); view.focus(); }
   });
 
   $effect(() => {

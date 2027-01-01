@@ -13,7 +13,8 @@ a local test server in place of a model provider:
 
 | Works | Not yet |
 |---|---|
-| Run, check, test, engine comparison | Debugger: there is no debug adapter for Adesh |
+| Run, check, test, engine comparison | Debugging of compiled programs and of threads other than the main one |
+| Debugger on the interpreter: breakpoints, stepping, pause, errors, stack, variables, watches, hover | Standard input for a program in the debugger |
 | Error and warning lines, hover, highlighting, inlay hints, rename, find references, Back | Input to a running program: runs close standard input and end after 60 s; use the terminal |
 | Compiler Lab graph and stages | Problems of files that are not open |
 | ADI setup, chat, stop, retry, history, delete, tools | ADI against a real provider; an untrusted folder in the app |
@@ -105,7 +106,7 @@ All rows below are D/planned, **not implementation status**.
 | Terminal/tasks | Real PTY, multiple sessions/profiles, ANSI, resizing, input/output, cwd/env, terminate, cancellable TOML tasks | 5 |
 | Git reads | Detection, branch, status/ignore, diff/history, conflict presentation | 6 |
 | Git writes | Stage/unstage, commit, branch listing/switching, pull/push with review and error reporting | 6 |
-| Debug | Breakpoints/conditional, stepping/continue/pause, stack/locals/watches, exception/crash reports, configurations | 8, blocked until real adapter |
+| Debug | Breakpoints/conditional, stepping/continue/pause, stack/locals/watches, exception/crash reports, configurations | Interpreter: done, through `adesh debug-adapter`. Native code: 8, needs the symbols named in ARCHITECTURE.md; launch configurations: 8 |
 | Testing UI | Discovery, results, failed-test navigation when location exists, output/cancellation | 4 execution, 8 richer UI |
 | Observatory | CPU/memory/events/duration/stage timings, backend comparison/history, exports/profiler | 8, only actual measurements |
 | Extensions | Manifest/version/permissions/settings/lifecycle, local install/enable/disable/discovery/update | 9 |

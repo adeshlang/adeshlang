@@ -264,7 +264,7 @@ export function reduceStudio(state: StudioState, action: StudioAction): StudioSt
       return { ...state, diagnostics: { ...state.diagnostics, [id]: { version: doc.server.version, items: action.event.diagnostics } } };
     }
     case 'jobRequested': return { ...state, jobs: { byId: {}, activeId: null, starting: true }, status: 'Starting run' };
-    case 'jobFailed': return { ...state, jobs: { ...state.jobs, starting: false } };
+    case 'jobFailed': return { ...state, jobs: { ...state.jobs, starting: false }, status: 'Not started' };
     case 'jobStarted': {
       const job = state.jobs.byId[action.id] ?? { phase: 'running', output: '', result: null };
       const label = modeLabels[action.mode ?? state.runMode];

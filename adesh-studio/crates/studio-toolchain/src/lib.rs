@@ -1,5 +1,6 @@
 pub mod adi;
 pub mod adl;
+pub mod debug;
 pub mod discovery;
 pub mod embedded;
 pub mod git;

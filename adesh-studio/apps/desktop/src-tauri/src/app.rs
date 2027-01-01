@@ -9,7 +9,7 @@ use studio_core::{
     storage::Storage, workspace::Workspace,
 };
 use studio_toolchain::{
-    EventSink, adi, adl, discovery::{self, Tool},
+    EventSink, adi, adl, debug::{DebugLaunch, DebugSession}, discovery::{self, Tool},
     git, github,
     language::{LanguageSession, parse_locations, parse_workspace_symbols},
     process::{RunHandle, doctor_report, format_source, inspect_adob, inspect_ir, start_task},
@@ -49,8 +49,20 @@ struct Services {
     language: Option<Arc<LanguageSession>>,
     language_open: HashSet<String>,
     run: Option<RunHandle>,
+    debug: Option<Arc<DebugSession>>,
     terminals: HashMap<String, Arc<Terminal>>,
     adi: Option<adi::Stop>,
+}
+
+impl Services {
+    fn is_running(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| !run.is_finished()) || self.debug.as_ref().is_some_and(|debug| !debug.is_finished())
+    }
+
+    fn stop_programs(&self) {
+        if let Some(run) = &self.run { run.cancel(); }
+        if let Some(debug) = &self.debug { debug.stop(); }
+    }
 }
 
 /// Which requests wait for each other.
@@ -96,6 +108,8 @@ fn lane(action: &Action) -> Lane {
         | Action::References { .. } | Action::DocumentHighlight { .. } | Action::FoldingRange { .. }
         | Action::SemanticTokens { .. } | Action::InlayHints { .. } | Action::PrepareRename { .. } | Action::Rename { .. }
         | Action::CodeActions { .. } | Action::Symbols { .. } | Action::WorkspaceSymbols { .. } | Action::Format { .. }
+        | Action::DebugBreakpoints { .. } | Action::DebugErrors { .. } | Action::DebugControl { .. } | Action::DebugFrames
+        | Action::DebugScopes { .. } | Action::DebugVariables { .. } | Action::DebugSetVariable { .. } | Action::DebugEvaluate { .. }
         | Action::InspectIr { .. } | Action::InspectAdob { .. } | Action::Doctor | Action::AdiState | Action::AdiChats | Action::AdiChat { .. } => Lane::Free,
         _ => Lane::Workspace,
     }
@@ -179,7 +193,8 @@ impl Application {
         self.stopped.store(true, Ordering::Release);
         self.stop_terminals();
         let mut services = self.services.lock().expect("service lock");
-        if let Some(run) = services.run.take() { run.cancel(); }
+        services.stop_programs();
+        (services.run, services.debug) = (None, None);
         if let Some(stop) = services.adi.take() { stop.stop(); }
         services.language.take();
         services.language_open.clear();
@@ -240,7 +255,7 @@ impl Application {
         mode: RunMode,
         args: Vec<String>,
     ) -> StudioResult<Value> {
-        if self.services.lock().expect("service lock").run.as_ref().is_some_and(|r| !r.is_finished()) {
+        if self.services.lock().expect("service lock").is_running() {
             return Err(StudioError::new("job_running", "Stop the current run before starting another."));
         }
         let (tool, root, source, ws_id, rel_path) = self.blocking(move |b| {
@@ -283,6 +298,35 @@ impl Application {
         if self.stopped.load(Ordering::Acquire) { return Err(StudioError::new("closing", "Studio is closing.")); }
         self.services.lock().expect("service lock").run = Some(run);
         Ok(Value::Job { job_id })
+    }
+
+    async fn launch_debugger(&self, id: Option<String>, document_id: String, version: u32, options: DebugOptions) -> StudioResult<Value> {
+        if self.services.lock().expect("service lock").is_running() {
+            return Err(StudioError::new("job_running", "Stop the current run before starting another."));
+        }
+        options.validate()?;
+        let (tool, root, source, options) = self.blocking(move |b| {
+            let workspace = b.workspace(&id)?;
+            workspace.require_trust()?;
+            let source = workspace.task_input(&document_id, version, RunMode::Interpreter)?;
+            for file in &options.files { workspace.source_path(&file.path)?; }
+            let root = workspace.root().to_path_buf();
+            Ok((b.tool("adesh")?, root, source, options))
+        }).await?;
+        let session = DebugSession::start(DebugLaunch {
+            executable: &tool.executable, root: &root, source: &source, options: &options,
+        }, self.sink()).await?;
+        let job_id = session.job_id.clone();
+        if self.stopped.load(Ordering::Acquire) { return Err(StudioError::new("closing", "Studio is closing.")); }
+        self.services.lock().expect("service lock").debug = Some(Arc::new(session));
+        Ok(Value::Job { job_id })
+    }
+
+    /// The program in the debugger, for a request of the workspace it belongs to.
+    async fn debugger(&self, id: Option<String>) -> StudioResult<Arc<DebugSession>> {
+        self.blocking(move |b| b.workspace(&id)?.require_trust()).await?;
+        self.services.lock().expect("service lock").debug.clone()
+            .ok_or_else(|| StudioError::new("debug_ended", "No program is being debugged."))
     }
 
     async fn sync_language(&self, root: &Path, document: &DocumentSnapshot) {
@@ -353,7 +397,7 @@ impl Application {
         let id = request.workspace_id;
         if matches!(request.payload, Action::CancelRun) {
             self.blocking(move |b| { b.workspace(&id)?; Ok(()) }).await?;
-            if let Some(run) = &self.services.lock().expect("service lock").run { run.cancel(); }
+            self.services.lock().expect("service lock").stop_programs();
             return Ok(Value::Done);
         }
         if matches!(request.payload, Action::AdiStop) {
@@ -431,7 +475,7 @@ impl Application {
                 }).await?;
                 self.stop_language().await;
                 self.stop_terminals();
-                if let Some(run) = self.services.lock().expect("service lock").run.take() { run.cancel(); }
+                self.services.lock().expect("service lock").stop_programs();
                 let workspace = if workspace.trust_decided { workspace }
                     else { self.review_trust(window, Some(workspace.workspace_id)).await? };
                 Ok(Value::Workspace { workspace })
@@ -441,7 +485,7 @@ impl Application {
                 self.blocking(move |b| { b.workspace(&id)?; b.workspace = None; Ok(()) }).await?;
                 self.stop_language().await;
                 self.stop_terminals();
-                if let Some(run) = self.services.lock().expect("service lock").run.take() { run.cancel(); }
+                self.services.lock().expect("service lock").stop_programs();
                 Ok(Value::Done)
             }
             Action::Trust => Ok(Value::Workspace { workspace: self.review_trust(window, id).await? }),
@@ -454,7 +498,7 @@ impl Application {
                 }).await?;
                 self.stop_language().await;
                 self.stop_terminals();
-                if let Some(run) = self.services.lock().expect("service lock").run.take() { run.cancel(); }
+                self.services.lock().expect("service lock").stop_programs();
                 Ok(Value::Workspace { workspace })
             }
             Action::CreateEntry { directory, name, is_directory } => self.blocking(move |b| {
@@ -822,6 +866,29 @@ impl Application {
             }
             Action::RunTask { document_id, version, mode, args } => {
                 self.launch_task(id, document_id, version, mode, args).await
+            }
+            Action::DebugStart { document_id, version, options } => self.launch_debugger(id, document_id, version, options).await,
+            Action::DebugBreakpoints { file } => {
+                file.validate()?;
+                let path = file.path.clone();
+                let workspace_id = id.clone();
+                self.blocking(move |b| b.workspace(&workspace_id)?.source_path(&path)).await?;
+                self.debugger(id).await?.set_breakpoints(&file).await?;
+                Ok(Value::Done)
+            }
+            Action::DebugErrors { errors } => { self.debugger(id).await?.set_errors(errors).await?; Ok(Value::Done) }
+            Action::DebugControl { command } => { self.debugger(id).await?.control(command).await?; Ok(Value::Done) }
+            Action::DebugFrames => Ok(Value::DebugFrames { frames: self.debugger(id).await?.frames().await? }),
+            Action::DebugScopes { frame_id } => Ok(Value::DebugScopes { scopes: self.debugger(id).await?.scopes(frame_id).await? }),
+            Action::DebugVariables { reference, start, count } => {
+                Ok(Value::DebugVariables { variables: self.debugger(id).await?.variables(reference, start, count).await? })
+            }
+            Action::DebugSetVariable { reference, name, value } => {
+                Ok(Value::DebugVariable { variable: self.debugger(id).await?.set_variable(reference, &name, &value).await? })
+            }
+            Action::DebugEvaluate { expression, frame_id, hover } => {
+                if expression.len() > 4096 { return Err(StudioError::new("invalid_request", "An expression can have 4096 bytes.")); }
+                Ok(Value::DebugVariable { variable: self.debugger(id).await?.evaluate(&expression, frame_id, hover).await? })
             }
             Action::Format { document_id, version } => {
                 let (tool, root, text, tab_size) = self.blocking(move |b| {

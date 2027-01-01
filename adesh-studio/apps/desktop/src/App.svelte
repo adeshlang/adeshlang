@@ -19,6 +19,7 @@
   import AdiPanel from './adi/AdiPanel.svelte';
   import AdiReview from './adi/AdiReview.svelte';
   import AdiSetup from './adi/AdiSetup.svelte';
+  import DebugPanel from './panels/DebugPanel.svelte';
   import EnginesPanel from './panels/EnginesPanel.svelte';
   import CompilerLab from './lab/CompilerLab.svelte';
   import { workspaceEdits, range, type CodeAction, type FileEdits } from './editor/lsp';
@@ -34,18 +35,21 @@
   import type { Entry } from './ipc/generated/Entry';
   import type { Settings } from './ipc/generated/Settings';
   import type { SearchMatch } from './ipc/generated/SearchMatch';
+  import type { EditorDebugging } from './editor/debugging';
+  import type { DebugCommand } from './ipc/generated/DebugCommand';
   import type { RunMode } from './ipc/generated/RunMode';
   import type { WorkspaceSymbolItem } from './ipc/generated/WorkspaceSymbolItem';
   import type { SymbolLocation } from './ipc/generated/SymbolLocation';
 
   type EditorCommand = EditorCommandName;
   type View = 'files' | 'search' | 'git' | 'github' | 'packages' | 'outline' | 'tools';
-  type PanelTab = 'terminal' | 'output' | 'problems' | 'references' | 'history' | 'tests' | 'engines' | 'boards';
+  type PanelTab = 'terminal' | 'output' | 'problems' | 'references' | 'history' | 'tests' | 'engines' | 'boards' | 'debug';
   interface Command { id: string; label: string; group: string; key?: string; enabled?: boolean; run: () => void }
 
   const controller = new StudioController(nativeTransport);
   const model = controller.state;
   const adi = controller.adi.state;
+  const debug = controller.debugger.state;
 
   let view = $state<View>('files');
   let renameDialog = $state<HTMLDialogElement>(null!);
@@ -375,8 +379,60 @@
   const save = () => work(() => controller.save());
   const canRunMode = (mode: RunMode, path?: string) => !!path && (path.endsWith('.adesh') || (mode === 'check' && path.endsWith('.adl')));
   const run = (mode: RunMode = $model.runMode, args: string[] = []) => { if (mode === 'test' && !args.length) { runTests(); return; } showPanel('output'); work(() => saved(() => controller.run(mode, args))); };
+  let breakpointEdit = $state.raw<{ path: string; line: number } | null>(null);
+  let debugged: { path: string; args: string[] } | null = null;
+  let isDebugging = $derived($debug.phase !== 'off');
+  let canDebug = $derived(!!active?.relative_path.endsWith('.adesh') && active.recovery_text === null && trusted && !$model.running);
+  const startDebug = (args: string[] = [], stopOnEntry = false) => {
+    debugged = { path: active!.relative_path, args };
+    showPanel('debug');
+    work(() => saved(() => controller.debug(args, stopOnEntry)));
+  };
+  const restartDebug = () => work(async () => {
+    const last = debugged!;
+    await controller.stopDebugging();
+    await controller.openPath(last.path);
+    showPanel('debug');
+    await saved(() => controller.debug(last.args));
+  });
+  const control = (command: DebugCommand) => tool(() => controller.debugger.control(command));
+  const openLine = (path: string, line: number) => tool(async () => {
+    const document = $model.documents.find(d => d.relative_path === path) ?? await controller.openPath(path);
+    controller.select(document.document_id);
+    goTo(document.document_id, line - 1);
+  });
+  const toggleBreakpoint = (path: string, line: number) => tool(() => controller.debugger.toggle(path, line));
+  const editBreakpoint = (path: string, line: number) => tool(async () => {
+    if (!controller.debugger.view.breakpoints[path]?.some(point => point.line === line)) await controller.debugger.toggle(path, line);
+    showPanel('debug');
+    breakpointEdit = { path, line };
+  });
+  function debuggingOf(document: LocalDocument): EditorDebugging {
+    const path = document.relative_path, frame = $debug.frames.find(frame => frame.id === $debug.frameId);
+    return {
+      points: $debug.breakpoints[path] ?? [],
+      current: frame?.path === path ? { line: frame.line, isTop: frame === $debug.frames[0] } : null,
+      evaluate: frame?.path === path ? expression => controller.debugger.evaluate(expression, true) : null,
+    };
+  }
+  // Each stop shows its line once; the output of a program that ended is in the other panel.
+  let seenStop = 0, wasDebugging = false;
+  $effect(() => {
+    const { stop, frames, frameId } = $debug;
+    if (stop === seenStop || frameId === null) return;
+    seenStop = stop;
+    const frame = frames.find(frame => frame.id === frameId);
+    if (frame?.path) untrack(() => openLine(frame.path!, frame.line));
+  });
+  $effect(() => {
+    if (isDebugging) { wasDebugging = true; return; }
+    if (!wasDebugging || $model.running) return;
+    wasDebugging = false;
+    if (untrack(() => panelTab === 'debug' && !!$model.output)) panelTab = 'output';
+  });
   const formatDoc = () => work(() => controller.format());
-  const openRunArgs = () => { runArgsDialog?.showModal(); };
+  let argsForDebug = $state(false);
+  const openRunArgs = (forDebug = false) => { argsForDebug = forDebug; runArgsDialog?.showModal(); };
   const zoom = (delta: number | null) => {
     const font_size = delta === null ? 14 : Math.min(28, Math.max(10, $model.settings.font_size + delta));
     if (font_size !== $model.settings.font_size) work(() => controller.settings({ ...$model.settings, font_size }));
@@ -446,6 +502,8 @@
   async function openQuick(prefix = '') {
     quickQuery = prefix; quickIndex = 0; quickFiles = []; quickOpen = true;
     await tick(); quickDialog?.showModal(); quickInput?.focus();
+    // WebKit puts the cursor before a text that a script set.
+    quickInput?.setSelectionRange(prefix.length, prefix.length);
     void refreshQuick();
   }
   async function refreshQuick() {
@@ -629,7 +687,19 @@
       { id: 'run.test', group: 'Run', label: 'Test File (adesh test)', key: 'Ctrl+Shift+T', enabled: doc && trusted && !$model.running && canRunMode('test', active?.relative_path), run: runTests },
       { id: 'run.engines', group: 'Run', label: 'Compare Engines (interpreter, Cranelift, Adesh JIT)', key: 'Ctrl+F5', enabled: doc && trusted && !$model.running && !!active?.relative_path.endsWith('.adesh'), run: compareEngines },
       { id: 'view.lab', group: 'View', label: splitMode === 'lab' ? 'Close Compiler Lab' : 'Open Compiler Lab (CFG and IR stages)', key: 'Ctrl+Alt+L', enabled: doc, run: toggleLab },
-      { id: 'run.args', group: 'Run', label: 'Run with Arguments…', enabled: doc && trusted && !$model.running && !!active?.relative_path.endsWith('.adesh'), run: openRunArgs },
+      { id: 'run.args', group: 'Run', label: 'Run with Arguments…', enabled: doc && trusted && !$model.running && !!active?.relative_path.endsWith('.adesh'), run: () => openRunArgs() },
+      { id: 'debug.start', group: 'Run', label: 'Debug File', key: 'Alt+F5', enabled: canDebug, run: () => startDebug() },
+      { id: 'debug.startStopped', group: 'Run', label: 'Debug File and Stop at the First Line', enabled: canDebug, run: () => startDebug([], true) },
+      { id: 'debug.args', group: 'Run', label: 'Debug with Arguments…', enabled: canDebug, run: () => openRunArgs(true) },
+      { id: 'debug.continue', group: 'Run', label: 'Continue', key: 'F5', enabled: $debug.phase === 'stopped', run: () => control('continue') },
+      { id: 'debug.pause', group: 'Run', label: 'Pause', key: 'F6', enabled: $debug.phase === 'running', run: () => control('pause') },
+      { id: 'debug.over', group: 'Run', label: 'Step Over', key: 'F10', enabled: $debug.phase === 'stopped', run: () => control('step_over') },
+      { id: 'debug.into', group: 'Run', label: 'Step Into', key: 'F11', enabled: $debug.phase === 'stopped', run: () => control('step_into') },
+      { id: 'debug.out', group: 'Run', label: 'Step Out', key: 'Shift+F11', enabled: $debug.phase === 'stopped', run: () => control('step_out') },
+      { id: 'debug.restart', group: 'Run', label: 'Restart Debugging', key: 'Ctrl+Shift+F5', enabled: isDebugging && $debug.phase !== 'starting' && !busy, run: restartDebug },
+      { id: 'debug.toggle', group: 'Run', label: 'Toggle Breakpoint', key: 'F9', enabled: !!active?.relative_path.endsWith('.adesh'), run: () => toggleBreakpoint(active!.relative_path, cursor.line) },
+      { id: 'debug.edit', group: 'Run', label: 'Edit Breakpoint (Condition, Hit Count, Log)…', enabled: !!active?.relative_path.endsWith('.adesh'), run: () => editBreakpoint(active!.relative_path, cursor.line) },
+      { id: 'debug.panel', group: 'Go', label: 'Debugger', run: () => showPanel('debug') },
       { id: 'run.stop', group: 'Run', label: 'Stop Run', key: 'Shift+F5', enabled: $model.running, run: () => work(() => controller.cancelRun()) },
       { id: 'git.refresh', group: 'Go', label: 'Git: Refresh Status', enabled: trusted && !busy, run: () => { view = 'git'; sidebarVisible = true; tool(() => controller.gitStatus()); } },
       { id: 'git.stageAll', group: 'Go', label: 'Git: Stage All Changes', enabled: trusted && ($model.git?.changes.length ?? 0) > 0 && !busy, run: () => work(() => controller.gitStageAll()) },
@@ -712,7 +782,11 @@
       return;
     }
     if (key === 'f1') id = 'help.palette';
-    else if (key === 'f5') id = shift ? 'run.stop' : ctrl ? 'run.engines' : 'run.run';
+    else if (key === 'f5') id = alt ? 'debug.start' : ctrl && shift ? 'debug.restart' : shift ? 'run.stop' : ctrl ? 'run.engines' : isDebugging ? 'debug.continue' : 'run.run';
+    else if (key === 'f6') id = 'debug.pause';
+    else if (key === 'f9') id = 'debug.toggle';
+    else if (key === 'f10') id = 'debug.over';
+    else if (key === 'f11') id = shift ? 'debug.out' : 'debug.into';
     else if (key === 'f8') id = shift ? 'go.prevProblem' : 'go.nextProblem';
     else if (alt && !ctrl && !shift && key === 'arrowleft') id = 'go.back';
     else if (alt && !ctrl && !shift && key === 'arrowright') id = 'go.forward';
@@ -748,6 +822,12 @@
     {:else if name === 'settings'}<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>
     {:else if name === 'terminal'}<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="m7.5 10 3 2.5-3 2.5M12.5 15.5h4"/>
     {:else if name === 'play'}<path d="M8 5.5v13l10-6.5z"/>
+    {:else if name === 'pause'}<path d="M9 6v12M15 6v12"/>
+    {:else if name === 'debug'}<ellipse cx="12" cy="13.5" rx="4.5" ry="5.5"/><path d="M9.5 8.5a2.5 2.5 0 0 1 5 0M12 8.5V19M7.5 11.5 4.5 9.5M7.5 14h-3.5M8 17l-2.5 2M16.5 11.5l3-2M16.5 14h3.5M16 17l2.5 2"/>
+    {:else if name === 'over'}<path d="M4.5 12a7.5 7.5 0 0 1 14.2-3.4M19 4.5v4.5h-4.5"/><circle cx="12" cy="16.5" r="1.8"/>
+    {:else if name === 'into'}<path d="M12 3.5v9M8 9l4 4 4-4"/><circle cx="12" cy="18.5" r="1.8"/>
+    {:else if name === 'out'}<path d="M12 13V4M8 7.5l4-4 4 4"/><circle cx="12" cy="18.5" r="1.8"/>
+    {:else if name === 'restart'}<path d="M18.5 12a6.5 6.5 0 1 1-2-4.7M17.5 3.5v4.5H13"/>
     {:else if name === 'stop'}<rect x="7" y="7" width="10" height="10" rx="1.5"/>
     {:else if name === 'plus'}<path d="M12 5v14M5 12h14"/>
     {:else if name === 'trash'}<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>
@@ -825,9 +905,19 @@
         <option value="check">Check</option>
         <option value="test">Test</option>
       </select>
+      {#if isDebugging}
+        <div class="debug-controls" role="toolbar" aria-label="Debugger">
+          {#if $debug.phase === 'stopped'}<button class="icon-button" title="Continue (F5)" aria-label="Continue" onclick={() => exec('debug.continue')}>{@render icon('play')}</button>
+          {:else}<button class="icon-button" title="Pause (F6)" aria-label="Pause" disabled={$debug.phase !== 'running'} onclick={() => exec('debug.pause')}>{@render icon('pause')}</button>{/if}
+          {#each [['debug.over', 'over', 'Step over (F10)'], ['debug.into', 'into', 'Step into (F11)'], ['debug.out', 'out', 'Step out (Shift+F11)'], ['debug.restart', 'restart', 'Restart (Ctrl+Shift+F5)']] as [id, name, title] (id)}
+            <button class="icon-button" {title} aria-label={title} disabled={byId.get(id)?.enabled === false} onclick={() => exec(id)}>{@render icon(name)}</button>
+          {/each}
+        </div>
+      {/if}
       {#if $model.running}
         <button class="run-pill stop" onclick={() => work(() => controller.cancelRun())}>{@render icon('stop')}Stop</button>
       {:else}
+        <button class="debug-pill" disabled={!canDebug} title="Debug file (Alt+F5)" aria-label="Debug file" onclick={() => exec('debug.start')}>{@render icon('debug')}Debug</button>
         <button class="run-pill" disabled={byId.get('run.run')?.enabled === false} onclick={() => run($model.runMode)} title="Run saved file (F5)">{@render icon('play')}{$model.runMode === 'check' ? 'Check' : $model.runMode === 'test' ? 'Test' : $model.runMode === 'build_dev' ? 'Build' : 'Run'}</button>
       {/if}
     </div>
@@ -1121,6 +1211,7 @@
               onchange={(id, text) => controller.edit(id, text)} onsave={save} onrun={() => run($model.runMode)}
               oncursor={(line, column, count) => { cursor = { line, column, count }; }}
               onselection={value => { selection = value; }}
+              debugging={debuggingOf(active)} onbreakpoint={line => toggleBreakpoint(active!.relative_path, line)} onbreakpointedit={line => editBreakpoint(active!.relative_path, line)}
               {client} onapply={applyAction} ondefinition={goToDefinition} onrename={openRename} onstatus={message => controller.setStatus(message)}
               language={(...args) => controller.languageResult(...args)} />
             {#if adiReview && adiReviewDoc && active.document_id === adiReview.id}
@@ -1153,6 +1244,7 @@
                   diagnostics={splitDoc.pending ? [] : $model.diagnostics[splitDoc.document_id] ?? []} target={null}
                   onchange={(id, text) => controller.edit(id, text)} onsave={() => work(() => controller.save(splitDoc!.document_id))} onrun={() => run($model.runMode)}
                   oncursor={() => {}}
+                  debugging={debuggingOf(splitDoc)} onbreakpoint={line => toggleBreakpoint(splitDoc!.relative_path, line)} onbreakpointedit={line => editBreakpoint(splitDoc!.relative_path, line)}
                   {client} onapply={applyAction} onstatus={message => controller.setStatus(message)}
                   language={(...args) => controller.languageResult(...args)} />
               </div>
@@ -1191,6 +1283,7 @@
             <div class="panel-tabs" role="tablist">
               <button role="tab" aria-selected={panelTab === 'terminal'} class={{ selected: panelTab === 'terminal' }} onclick={() => { panelTab = 'terminal'; }}>Terminal{#if $model.terminals.length}<span class="count">{$model.terminals.length}</span>{/if}</button>
               <button role="tab" aria-selected={panelTab === 'output'} class={{ selected: panelTab === 'output' }} onclick={() => { panelTab = 'output'; }}>Output{#if $model.running}<span class="status-dot connected"></span>{/if}</button>
+              <button role="tab" aria-selected={panelTab === 'debug'} class={{ selected: panelTab === 'debug' }} onclick={() => { panelTab = 'debug'; }}>Debug{#if isDebugging}<span class="status-dot connected"></span>{/if}</button>
               <button role="tab" aria-selected={panelTab === 'problems'} class={{ selected: panelTab === 'problems' }} onclick={() => { panelTab = 'problems'; }}>Problems <span class={["count", { danger: errorCount > 0 }]}>{problemCount}</span></button>
               <button role="tab" aria-selected={panelTab === 'references'} class={{ selected: panelTab === 'references' }} onclick={() => { panelTab = 'references'; }}>References{#if $model.references}<span class="count">{$model.references.items.length}</span>{/if}</button>
               <button role="tab" aria-selected={panelTab === 'history'} class={{ selected: panelTab === 'history' }} onclick={() => { panelTab = 'history'; void controller.loadBuildHistory().catch(() => {}); }}>History{#if $model.buildHistory.length}<span class="count">{$model.buildHistory.length}</span>{/if}</button>
@@ -1216,6 +1309,8 @@
               <button class="panel-clear" onclick={() => work(async () => { await controller.loadBuildHistory(); })} disabled={$model.busy || !$model.workspace}>Refresh</button>
             {:else if panelTab === 'tests'}
               <span class="panel-caption">From adesh test</span>
+            {:else if panelTab === 'debug'}
+              <span class="panel-caption">Runs on the interpreter</span>
             {:else if panelTab === 'engines'}
               <span class="panel-caption">Interpreter, Cranelift JIT and Adesh JIT</span>
             {:else if panelTab === 'boards'}
@@ -1263,6 +1358,8 @@
                 <TestExplorerPanel report={$model.testReport} running={$model.running} {trusted} canRun={byId.get('run.test')?.enabled !== false}
                   onrun={runTests} onopen={name => { leave(); openTest(name); }} />
               </div>
+            {:else if panelTab === 'debug'}
+              <DebugPanel dbg={controller.debugger} canStart={canDebug} bind:editing={breakpointEdit} act={action => tool(async () => { await action(); })} onstart={() => startDebug()} onrestart={restartDebug} onopen={(path, line) => { leave(); openLine(path, line); }} />
             {:else if panelTab === 'engines'}
               <div class="problems-panel"><EnginesPanel comparison={$model.engines} running={$model.running} canRun={byId.get('run.engines')?.enabled !== false} oncompare={compareEngines} /></div>
             {:else if panelTab === 'boards'}
@@ -1368,9 +1465,9 @@
 <dialog class="studio-dialog" bind:this={runArgsDialog}>
   <h2>Run with arguments</h2>
   <p>Arguments are passed after <code>--</code> to <code>adesh {$model.runMode === 'test' ? 'test' : 'run'}</code>. Quotes group spaces.</p>
-  <form onsubmit={event => { event.preventDefault(); const args = parseProgramArgs(runArgsInput); runArgsDialog.close(); run($model.runMode === 'check' ? 'interpreter' : $model.runMode, args); }}>
+  <form onsubmit={event => { event.preventDefault(); const args = parseProgramArgs(runArgsInput); runArgsDialog.close(); if (argsForDebug) startDebug(args); else run($model.runMode === 'check' ? 'interpreter' : $model.runMode, args); }}>
     <label>Program arguments<input bind:value={runArgsInput} placeholder='--port 8080 "hello world"' autocomplete="off" /></label>
-    <div class="dialog-actions"><button type="button" class="subtle-button" onclick={() => runArgsDialog.close()}>Cancel</button><button class="primary-button" type="submit" disabled={$model.busy}>Run</button></div>
+    <div class="dialog-actions"><button type="button" class="subtle-button" onclick={() => runArgsDialog.close()}>Cancel</button><button class="primary-button" type="submit" disabled={$model.busy}>{argsForDebug ? 'Debug' : 'Run'}</button></div>
   </form>
 </dialog>
 

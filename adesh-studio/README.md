@@ -9,6 +9,7 @@ Standalone desktop IDE for AdeshLang built with Tauri 2, Svelte 5, TypeScript, C
 - Toolchain integration:
   - Problems are shown on the line they are on, with the message beside it, in the tab, the file tree, the status bar and the Problems panel.
   - ALS (`als`) hover, completion with snippets and imports, signature help (`Ctrl+Shift+Space`), go to definition (`F12`), find references (`Shift+F12`), rename with a preview (`F2`), quick fixes (`Ctrl+.`), inlay hints, semantic colours, document symbols, workspace symbols (`Ctrl+T` / `#`).
+  - Debugger (`Alt+F5`), on the interpreter: breakpoints with a condition, a hit count or a message to print (`F9`, or click left of a line number; right-click to edit), pause, step over, into and out (`F10`, `F11`, `Shift+F11`), stop at errors, call stack, variables that can be changed, watches, and values under the pointer. Output goes to the Output panel. The program has no standard input, and only its main thread stops.
   - Tests panel: each test of the file with its result, time and failure message.
   - Engines panel: the same program on the interpreter and both JITs, with output and time compared.
   - Compiler Lab (`Ctrl+Alt+L`): control-flow graph, AST, HIR, MIR, VIR, LIR and MLIR of the open file beside the code, from `adesh inspect-ir`, which does not run the program.
