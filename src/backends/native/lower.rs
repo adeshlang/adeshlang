@@ -2455,6 +2455,9 @@ fn stdlib_ret_to_hir_type(ret: StdlibRetKind) -> HirType {
 /// Module-wide facts shared by every function lowered from one module.
 #[derive(Default)]
 pub struct ModuleScope {
+    /// Direct calls to these module functions return raw integer words.
+    /// Inferred signatures alone are insufficient: unannotated returns can be boxed.
+    declared_integer_returns: HashSet<String>,
     /// Top-level `let` / `thread_local let` bindings referenced from function
     /// bodies, mapped to their storage symbol, inferred type, and whether the
     /// symbol lives in `.tls` (Phase 18) rather than `.data`.
@@ -19815,6 +19818,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 } else {
                     0
                 };
+                let mut direct_integer_return = false;
                 if let HirExpr::LoadVar(target_sym) = &**callee {
                     // Indirect when the callee is a local / parameter / capture
                     // (higher-order `f(x)` / nested `g(x)`). Only fall back to a
@@ -19827,6 +19831,9 @@ impl<'a> FunctionLoweringContext<'a> {
                         self.call_value(callee_reg, args, &arg_regs);
                         self.closure_result_to_word(expr);
                     } else {
+                        direct_integer_return =
+                            self.scope.declared_integer_returns.contains(target_sym)
+                                && ret_ty_opt.as_ref().is_some_and(is_word_int_type);
                         self.emit_call_with_args_and_pops(target_sym, &arg_regs, callee_pops);
                     }
                 } else {
@@ -19929,7 +19936,8 @@ impl<'a> FunctionLoweringContext<'a> {
                 // A function with no declared return type may hand back a
                 // fixed-width handle. Callers that inferred a machine word
                 // expect the number, not the handle bits.
-                if !is_ret_fp
+                if !direct_integer_return
+                    && !is_ret_fp
                     && (self.counts_owners() || self.uses_jit_values())
                     && self.infer_expr_type(expr).as_ref().is_some_and(|ty| {
                         is_word_int_type(ty) || matches!(ty, HirType::Bool | HirType::Char)
@@ -24932,6 +24940,12 @@ fn lower_hir_module_internal(
         owners.dedup();
     }
     let scope = std::rc::Rc::new(ModuleScope {
+        declared_integer_returns: hir
+            .functions
+            .iter()
+            .filter(|f| !f.is_async && f.ret_type.as_ref().is_some_and(is_word_int_type))
+            .map(|f| f.name.clone())
+            .collect(),
         globals,
         unannotated_globals,
         class_parents,

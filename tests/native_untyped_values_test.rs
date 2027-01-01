@@ -554,3 +554,29 @@ print(sum(4), join(3), once(E.A(1)));
         "{report}"
     );
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_declared_integer_calls_return_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("calls.adesh");
+    let output = dir.path().join("calls.s");
+    std::fs::write(
+        &program,
+        r#"
+        fn step(n: i64): i64 { return n + 1; }
+        fn twice(n: i64): i64 { return step(step(n)); }
+        fn main() { print(twice(40)); }
+    "#,
+    )
+    .unwrap();
+    let build = adesh()
+        .args(["build", "-O0", "--emit=asm", "-o"])
+        .args([&output, &program])
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", text(&build.stderr));
+    let assembly = std::fs::read_to_string(output).unwrap();
+    assert!(assembly.contains("step"));
+    assert!(!assembly.contains("aot_unbox"), "{assembly}");
+}
