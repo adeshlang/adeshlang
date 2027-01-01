@@ -58,9 +58,10 @@ pub enum Method {
 pub fn release_symbol(part: &HirExpr) -> &'static str {
     match part {
         // The value was made for the reader.
-        HirExpr::Index(..) | HirExpr::NewInstance(..) | HirExpr::MethodCall(..) => {
-            "aot_release_handle"
-        }
+        HirExpr::Index(..)
+        | HirExpr::NewInstance(..)
+        | HirExpr::ArrayLiteral(_)
+        | HirExpr::MethodCall(..) => "aot_release_handle",
         // Only an instance has an owner more, see `reads_part`.
         _ => "aot_release_instance",
     }
@@ -95,7 +96,9 @@ pub fn parts_of(expr: &HirExpr, method_of: impl Fn(&HirExpr, &str) -> Method) ->
         _ => {}
     }
     parts.retain(|part| is_reader(part));
-    elements.retain(|part| is_reader(part) || matches!(part, HirExpr::NewInstance(..)));
+    elements.retain(|part| {
+        is_reader(part) || matches!(part, HirExpr::NewInstance(..) | HirExpr::ArrayLiteral(_))
+    });
     parts.extend(elements);
     parts
 }
@@ -105,11 +108,14 @@ pub fn parts_of_statement(
     statement: &HirStmt,
     method_of: impl Fn(&HirExpr, &str) -> Method,
 ) -> Vec<&HirExpr> {
-    let (target, value) = match statement {
-        HirStmt::Assign { target, value, .. } => (target, value),
+    let target = match statement {
+        HirStmt::Assign { target, .. } => target,
+        HirStmt::Expr(value @ (HirExpr::ArrayLiteral(_) | HirExpr::NewInstance(..))) => {
+            return vec![value];
+        }
         // Nothing uses the copy that the method returns.
         HirStmt::Expr(call @ HirExpr::MethodCall(_, method, _))
-            if (method == "pop"
+            if (matches!(method.as_str(), "pop" | "map" | "filter")
                 || returns_copy(method)
                 || adesh_runtime::weak_instance::is_upgrade(method))
                 && method_of(call, method) == Method::BuiltIn =>
@@ -124,9 +130,7 @@ pub fn parts_of_statement(
         HirExpr::MemberAccess(object, _) => parts.push(&**object),
         HirExpr::Index(container, _) => {
             parts.push(&**container);
-            if matches!(value, HirExpr::NewInstance(..)) {
-                parts.push(value);
-            }
+            // The store releases fresh values before branching to catch.
         }
         _ => {}
     }

@@ -29,7 +29,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
-const HELLO_SOURCE: &str = "print(\"phase12 cross link\");\n";
+// Exercise the runtime-backed print path. A literal-only top level program
+// can be emitted as a freestanding image without pulling in any archive.
+const HELLO_SOURCE: &str = "let message = \"phase12 cross link\"; print(message);\n";
 const HELLO_OUTPUT: &str = "phase12 cross link";
 
 const ELFCLASS64: u8 = 2;

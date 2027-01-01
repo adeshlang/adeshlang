@@ -5092,6 +5092,9 @@ pub extern "C" fn jit_set_index(arr_handle: u64, idx: i64, val_handle: u64) -> u
     };
     if let Err(message) = result {
         set_array_error(&message);
+    } else {
+        // A displaced element can run user code. Leave the table first.
+        destroy_unowned();
     }
     handle
 }
@@ -6026,7 +6029,11 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
                 let every = method_name == "every";
                 let mut found = None;
                 for (index, item) in items.into_iter().enumerate() {
-                    let result = callback.call(&[runtime_value_to_raw_or_handle(item.clone())]);
+                    let raw = match &item {
+                        RuntimeValue::Instance(instance) => instance.borrowed_handle(),
+                        _ => runtime_value_to_raw_or_handle(item.clone()),
+                    };
+                    let result = callback.call(&[raw]);
                     if jit_has_exception() != 0 {
                         return store_value(RuntimeValue::Null);
                     }
@@ -6043,7 +6050,11 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
             }
             let mut results = Vec::with_capacity(items.len());
             for item in items {
-                let result = callback.call(&[runtime_value_to_raw_or_handle(item.clone())]);
+                let raw = match &item {
+                    RuntimeValue::Instance(instance) => instance.borrowed_handle(),
+                    _ => runtime_value_to_raw_or_handle(item.clone()),
+                };
+                let result = callback.call(&[raw]);
                 if jit_has_exception() != 0 {
                     return store_value(RuntimeValue::Null);
                 }

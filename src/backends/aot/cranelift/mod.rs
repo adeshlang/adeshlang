@@ -724,6 +724,14 @@ impl CraneliftAotCompiler {
                 .map_err(|e| format!("Failed to set flag {}={}: {}", key, value, e))?;
         }
 
+        // Mach-O executables have a read-only __TEXT segment. Absolute code
+        // relocations would require dyld to write there when rebasing.
+        if triple.binary_format == target_lexicon::BinaryFormat::Macho {
+            settings
+                .set("is_pic", "true")
+                .map_err(|e| format!("Failed to enable Mach-O PIC: {}", e))?;
+        }
+
         let flags = settings::Flags::new(settings);
 
         isa::lookup(triple.clone())
@@ -1819,6 +1827,19 @@ mod tests {
     fn test_aot_compiler_creation() {
         let compiler = CraneliftAotCompiler::new();
         assert_eq!(compiler.options.opt_level, 2);
+    }
+
+    #[test]
+    fn test_macho_isa_uses_position_independent_code() {
+        let compiler = CraneliftAotCompiler::new();
+        let target = if cfg!(target_arch = "aarch64") {
+            "aarch64-apple-darwin"
+        } else {
+            "x86_64-apple-darwin"
+        };
+        let triple = target.parse().unwrap();
+        let isa = compiler.create_isa(&triple).unwrap();
+        assert!(isa.flags().is_pic(), "{target} must use PIC");
     }
 
     #[test]

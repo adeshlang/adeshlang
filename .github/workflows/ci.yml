@@ -359,6 +359,9 @@ jobs:
       - name: Build the host runtime
         run: cargo build -p adesh-runtime
 
+      - name: Cranelift AOT built-in unwind link and execution
+        run: cargo test --test cranelift_aot_builtin_unwind_test -- --test-threads=1
+
       - name: Concurrent shared field updates
         run: cargo test --lib concurrent_field_writes_preserve_both_updates
 
@@ -482,6 +485,9 @@ jobs:
 
       - name: Build the host runtime
         run: cargo build -p adesh-runtime
+
+      - name: Cranelift AOT built-in unwind link and execution
+        run: cargo test --test cranelift_aot_builtin_unwind_test -- --test-threads=1
 
       - name: Concurrent shared field updates
         run: cargo test --lib concurrent_field_writes_preserve_both_updates

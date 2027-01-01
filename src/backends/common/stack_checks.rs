@@ -90,7 +90,7 @@ pub fn insert(module: &mut HirModule) {
     };
     for function in &mut module.functions {
         let node = Node::Function(function.name.clone());
-        if !function.is_async && recursive.contains(&node) {
+        if recursive.contains(&node) {
             let name = function.name.clone();
             add_check(&mut function.body, None, &name);
         }
@@ -98,7 +98,7 @@ pub fn insert(module: &mut HirModule) {
     each_class(module, &mut |class| {
         let name = class.name.clone();
         let methods = class.methods.iter_mut().chain(&mut class.static_methods);
-        for method in methods.filter(|method| !method.is_async) {
+        for method in methods {
             if recursive.contains(&method_node(&name, &method.name)) {
                 let shown = if method.name == CONSTRUCTOR {
                     "constructor"
@@ -136,7 +136,7 @@ fn each_class(module: &mut HirModule, visit: &mut dyn FnMut(&mut HirClass)) {
 fn each_extension(module: &mut HirModule, visit: &mut dyn FnMut(&str, &mut Arc<Vec<HirStmt>>)) {
     for statement in &mut module.statements {
         if let HirStmt::Extend { methods, .. } = statement {
-            for method in methods.iter_mut().filter(|method| !method.is_async) {
+            for method in methods.iter_mut() {
                 visit(&method.name, &mut method.body);
             }
         }
@@ -201,15 +201,9 @@ impl Calls {
     }
 
     fn statement(&mut self, from: &Node, class: Option<&str>, statement: &mut HirStmt) {
-        if let HirStmt::FunctionDef {
-            name,
-            body,
-            is_async,
-            ..
-        } = statement
-        {
+        if let HirStmt::FunctionDef { name, body, .. } = statement {
             let name = name.clone();
-            self.closure(class, body, &name, *is_async);
+            self.closure(class, body, &name);
             return;
         }
         each_part(statement, &mut |part| match part {
@@ -220,28 +214,22 @@ impl Calls {
 
     /// The code of a closure belongs to [`Node::Value`]. One that calls values
     /// can be in a cycle without another function, and gets a check here.
-    fn closure(
-        &mut self,
-        class: Option<&str>,
-        body: &mut Arc<Vec<HirStmt>>,
-        name: &str,
-        is_async: bool,
-    ) {
+    fn closure(&mut self, class: Option<&str>, body: &mut Arc<Vec<HirStmt>>, name: &str) {
         // Look at this closure alone, then add what it calls to the others.
         let others = self.edges.remove(&Node::Value).unwrap_or_default();
         self.body(&Node::Value, class, body);
         let called = self.edges.entry(Node::Value).or_default();
         let calls_values = called.contains(&Node::Value);
         called.extend(others);
-        if calls_values && !is_async && !self.is_scan {
+        if calls_values && !self.is_scan {
             self.add_check(body, class, name, &|_| true);
         }
     }
 
     fn expression(&mut self, from: &Node, class: Option<&str>, expression: &mut HirExpr) {
         match expression {
-            HirExpr::Lambda(_, body, is_async) => {
-                self.closure(class, body, "a closure", *is_async);
+            HirExpr::Lambda(_, body, _) => {
+                self.closure(class, body, "a closure");
                 return;
             }
             // Not as the function that is called: that is handled below.
@@ -311,5 +299,37 @@ impl Calls {
                 return callers;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parsing::hir::HirFunction;
+
+    #[test]
+    fn recursive_async_entry_checks_the_worker_stack() {
+        let mut module = HirModule::new();
+        let call = HirExpr::Call(Box::new(HirExpr::LoadVar("again".into())), vec![], vec![]);
+        module.functions.push(HirFunction {
+            name: "again".into(),
+            params: vec![],
+            body: Arc::new(vec![HirStmt::Expr(call)]),
+            ret_type: None,
+            is_async: true,
+            decorators: vec![],
+            is_exported: false,
+            move_params: vec![],
+            is_test: false,
+            test_ignore: false,
+            test_expect_fail: false,
+            test_timeout: None,
+            is_unsafe: false,
+            generic: None,
+        });
+        insert(&mut module);
+        assert!(matches!(&module.functions[0].body[0],
+            HirStmt::Expr(HirExpr::Call(callee, _, _))
+            if matches!(callee.as_ref(), HirExpr::LoadVar(name) if name == CHECK_STACK)));
     }
 }

@@ -2215,7 +2215,10 @@ fn array_elements_raw(val: RuntimeValue) -> Vec<(u64, RuntimeValue)> {
     };
     data.into_iter()
         .map(|v| {
-            let raw = runtime_value_to_raw_or_handle(v.clone());
+            let raw = match &v {
+                RuntimeValue::Instance(instance) => instance.borrowed_handle(),
+                _ => runtime_value_to_raw_or_handle(v.clone()),
+            };
             (raw, v)
         })
         .collect()
@@ -2242,7 +2245,7 @@ pub unsafe extern "C" fn aot_array_for_each(target_handle: u64, cb_ptr: u64) -> 
     let val = unpack_aot_arg(target_handle);
     // Pass raw scalars (not boxed handles) so lambda params typed as Int/Bool
     // print and compare correctly.
-    for (raw, _) in array_elements_raw(val) {
+    for (raw, _owner) in array_elements_raw(val) {
         unsafe { invoke_closure_1(cb_ptr, raw) };
         if aot_has_exception() != 0 {
             return adesh_runtime::INDEX_ERROR_WORD;
@@ -2310,7 +2313,7 @@ pub unsafe extern "C" fn aot_array_map(target_handle: u64, cb_ptr: u64) -> u64 {
     }
     let val = unpack_aot_arg(target_handle);
     let mut out = Vec::new();
-    for (raw, _) in array_elements_raw(val) {
+    for (raw, _owner) in array_elements_raw(val) {
         let mapped = unsafe { invoke_closure_1(cb_ptr, raw) };
         if aot_has_exception() != 0 {
             return adesh_runtime::INDEX_ERROR_WORD;
@@ -2339,7 +2342,7 @@ pub unsafe extern "C" fn aot_array_reduce(
     }
     let val = unpack_aot_arg(target_handle);
     let mut acc = runtime_value_to_raw_or_handle(unpack_aot_arg(init_handle));
-    for (raw, _) in array_elements_raw(val) {
+    for (raw, _owner) in array_elements_raw(val) {
         acc = unsafe { invoke_closure_2(cb_ptr, acc, raw) };
         if aot_has_exception() != 0 {
             return adesh_runtime::INDEX_ERROR_WORD;
@@ -2404,6 +2407,8 @@ fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValu
             if let RuntimeValue::String(field) = index {
                 refresh_field_handle(container_handle, field, val);
             }
+            // The write is visible and the table lock has been released.
+            destroy_unowned();
             container_handle
         }
         Some(Err(message)) => raise_index_error(&message),

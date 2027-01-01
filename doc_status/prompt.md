@@ -1,8 +1,14 @@
 # Prompt: continue the native work on AdeshLang
 
-Read [the current handoff](docs/ENGINEERING_HANDOFF.md) first. Continue on
-`safety/p0-runtime-guarantees` in PR #115. Keep #114 as its base and leave
-both merges to the owner. Historical sequencing advice below is superseded.
+P1 update for PR #121 on `safety/p0-followup` is recorded in
+`ENGINEERING_HANDOFF.md`. Linux differential, ABI and loader checks passed.
+The new Cranelift AOT regression awaits Windows and both Mac CI runs. The
+type-overload and standalone WASM callback limitations retain documented,
+tested compile errors. Release certification remains pending.
+
+Read [the current handoff](ENGINEERING_HANDOFF.md) first. Current work is on
+`safety/p0-followup` in PR #121. The earlier PR #115 and #114 sequencing
+instructions below are historical. Leave merges to the owner.
 
 Give this file to an AI agent as its task. It says what to do next and how. It
 does not repeat the procedure, which is in `docs/NATIVE_QUALITY_GUIDE.md`.

@@ -1,7 +1,29 @@
 # AdeshLang engineering handoff
 
-Implementation checkpoint [97acc56f](https://github.com/adeshlang/adeshlang/commit/97acc56f).
-Continue on [#115](https://github.com/adeshlang/adeshlang/pull/115)
+## P1 checkpoint on PR #121
+
+The `safety/p0-followup` branch now runs the seeded backend parity test, both
+native differential tests, the dynamic ELF and TLS/unwind suites, and all nine
+cross-link tests on Linux x86-64. The cross-link fixture now prints a variable
+so it exercises the runtime archive even when literal output is freestanding.
+Cranelift AOT now selects dynamic system imports for hosted ELF and Mach-O
+executables. Its built-in linker executes a throw/catch regression on Linux.
+
+Standalone WASM rejects a function used as a callback with a named diagnostic
+and preserves an existing output file. Equal-arity type overloads in compiled
+classes reject with the documented duplicate-method error. Both boundaries
+have focused tests. Relocations with paired writes, overlap, TLS or loader
+metadata remain serial because their ordering affects correctness.
+
+The PR CI now runs the Cranelift AOT regression on Windows x64 and both Mac
+architectures. Results on those runners are pending. The local panic-abort
+script also remains pending because its separate build tree exceeded the
+available disk space. Release certification remains pending by policy.
+
+The following original handoff records implementation checkpoint
+[97acc56f](https://github.com/adeshlang/adeshlang/commit/97acc56f).
+Its branch sequencing was superseded by PR #121. It originally directed work
+on [#115](https://github.com/adeshlang/adeshlang/pull/115)
 (`safety/p0-runtime-guarantees`) targeting
 [#114](https://github.com/adeshlang/adeshlang/pull/114)
 (`integration/next-runtime-stabilization`). The owner controls merging.

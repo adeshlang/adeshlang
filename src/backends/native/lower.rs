@@ -5013,7 +5013,15 @@ impl<'a> FunctionLoweringContext<'a> {
             self.end_guards(guards);
             return out_reg;
         }
-        let target_handle = self.wrap_vreg_to_handle(target, target_reg);
+        // The fallback may be an ARC observer passed through an untyped
+        // parameter. Boxing the receiver as an integer loses its weak tag.
+        let target_handle = if args.is_empty()
+            && adesh_runtime::weak_instance::operation_for(method_name).is_some()
+        {
+            target_reg
+        } else {
+            self.wrap_vreg_to_handle(target, target_reg)
+        };
         let handles: Vec<VirtualRegister> = args
             .iter()
             .zip(values.iter())
@@ -12342,14 +12350,23 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                     Some(call @ HirExpr::MethodCall(_, method, _))
                         if (method == adesh_runtime::weak_instance::UPGRADE
-                            || (method == "pop"
+                            || (matches!(method.as_str(), "pop" | "map" | "filter")
                                 && self.method_in_jit(call, method)
                                     == instance_readers::Method::BuiltIn))
                             && self.uses_jit_values()
                             && !self.reassigned_names.contains(name)
                             && self.may_be_handle(inferred_ty.as_ref()) =>
                     {
-                        // The upgrade or removal made this variable an owner.
+                        // Upgrades, removals and fresh callback arrays transfer ownership.
+                        self.owned_slots.insert(off);
+                    }
+                    Some(expr)
+                        if self.uses_jit_values()
+                            && !self.reassigned_names.contains(name)
+                            && self.scope.kept_values.returns_fresh(expr, |callee| {
+                                self.is_value_name(callee) || self.global_for(callee).is_some()
+                            }) =>
+                    {
                         self.owned_slots.insert(off);
                     }
                     Some(expr) => self.own_untyped_slot(expr, inferred_ty.as_ref(), off),
@@ -12739,22 +12756,24 @@ impl<'a> FunctionLoweringContext<'a> {
                             Some(ty) => self.lower_element(value, &ty),
                             None => self.lower_to_handle(value),
                         };
-                        self.emit_call_with_args(
-                            "aot_set_index_i64",
-                            &[obj_reg, idx_reg, val_handle],
-                        );
-                        self.emit_index_error_check();
+                        let result = self
+                            .call_for_word("aot_set_index_i64", &[obj_reg, idx_reg, val_handle]);
+                        if self.uses_jit_values() && matches!(value, HirExpr::NewInstance(..)) {
+                            self.emit_call_with_args("aot_release_instance", &[val_handle]);
+                        }
+                        self.emit_index_error_check_of(result);
                     } else {
                         let index_handle = self.lower_to_handle(index_expr);
                         let val_handle = match self.array_elem_type(obj_expr) {
                             Some(ty) => self.lower_element(value, &ty),
                             None => self.lower_to_handle(value),
                         };
-                        self.emit_call_with_args(
-                            "aot_set_index",
-                            &[obj_reg, index_handle, val_handle],
-                        );
-                        self.emit_index_error_check();
+                        let result = self
+                            .call_for_word("aot_set_index", &[obj_reg, index_handle, val_handle]);
+                        if self.uses_jit_values() && matches!(value, HirExpr::NewInstance(..)) {
+                            self.emit_call_with_args("aot_release_instance", &[val_handle]);
+                        }
+                        self.emit_index_error_check_of(result);
                         self.release_copied(index_expr, index_handle);
                         self.release_copied(value, val_handle);
                     }
@@ -13246,11 +13265,20 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
                 // The loop owns the items; what they were made from is not
                 // needed any more.
-                let owner = counts_owners.then(|| {
-                    self.emit_call_with_args(
-                        "aot_release_replaced",
-                        &[raw_iter_handle, iter_handle],
-                    );
+                let jit_literal =
+                    self.uses_jit_values() && matches!(iter, HirExpr::ArrayLiteral(_));
+                let own_item = jit_literal
+                    && !self.local_vars.contains_key(var)
+                    && !self.kept_names.contains(var)
+                    && !self.reassigned_names.contains(var)
+                    && matches!(iter, HirExpr::ArrayLiteral(items) if !items.is_empty() && items.iter().all(|v| matches!(v,HirExpr::NewInstance(..))));
+                let owner = (counts_owners || jit_literal).then(|| {
+                    if counts_owners {
+                        self.emit_call_with_args(
+                            "aot_release_replaced",
+                            &[raw_iter_handle, iter_handle],
+                        );
+                    }
                     self.declare_hidden_owner(iter_handle)
                 });
                 let iter_slot = self.alloc_stack_slot(8);
@@ -13300,7 +13328,7 @@ impl<'a> FunctionLoweringContext<'a> {
                         dst: MachineOperand::StackSlot(off),
                         src: MachineOperand::Immediate(0),
                     });
-                    if counts_owners && elem_ty.is_none() {
+                    if (counts_owners || own_item) && elem_ty.is_none() {
                         self.owned_slots.insert(off);
                     }
                     self.declare_local(var, off, elem_ty);
@@ -13389,7 +13417,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.emit_call_with_args("aot_release_replaced", &[boxed, elem_reg]);
                 }
 
-                if counts_owners {
+                if counts_owners || own_item {
                     let var_ty = self.var_type(var);
                     self.emit_release_local(var_ty.as_ref(), slot);
                 }
