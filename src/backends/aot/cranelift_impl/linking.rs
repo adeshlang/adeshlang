@@ -233,6 +233,7 @@ fn link_with_llvm_toolchain(
                 link_with_lld_link(
                     options,
                     &lld_path,
+                    msvc_machine(target_triple)?,
                     obj_path,
                     runtime_obj,
                     output,
@@ -268,10 +269,22 @@ fn link_with_llvm_toolchain(
     }
 }
 
+fn msvc_machine(target: &Triple) -> Result<&'static str, String> {
+    use target_lexicon::Architecture;
+    match target.architecture {
+        Architecture::X86_64 => Ok("x64"),
+        Architecture::X86_32(_) => Ok("x86"),
+        Architecture::Aarch64(_) => Ok("arm64"),
+        Architecture::Arm(_) => Ok("arm"),
+        _ => Err(format!("Unsupported MSVC architecture for {target}")),
+    }
+}
+
 /// Link using lld-link (MSVC-compatible mode) for Windows MSVC targets
 fn link_with_lld_link(
     options: &AotOptions,
     lld_path: &Path,
+    machine: &str,
     obj_path: &Path,
     runtime_obj: &Path,
     output: &Path,
@@ -289,11 +302,11 @@ fn link_with_lld_link(
 
     // MSVC-style arguments
     cmd.arg("/NOLOGO");
-    cmd.arg("/MACHINE:X64");
+    cmd.arg(format!("/MACHINE:{machine}"));
     cmd.arg(format!("/OUT:{}", output.display()));
 
     // Fast-linking vs Release optimization flags
-    if options.fast_compile || options.opt_level <= 1 {
+    if options.fast_compile || options.opt_level == 0 {
         cmd.arg("/INCREMENTAL");
         cmd.arg("/OPT:NOREF,NOICF");
         if options.debug_info {
@@ -302,7 +315,11 @@ fn link_with_lld_link(
             cmd.arg("/DEBUG:NONE");
         }
     } else {
-        cmd.arg("/OPT:REF,ICF");
+        cmd.arg(if options.enable_dead_code_elimination {
+            "/OPT:REF,NOICF"
+        } else {
+            "/OPT:NOREF,NOICF"
+        });
         if options.enable_lto {
             cmd.arg("/LTCG");
         }
@@ -343,8 +360,14 @@ fn link_with_lld_link(
     cmd.arg("legacy_stdio_definitions.lib"); // For older stdio functions
 
     // Detect Windows SDK and MSVC installation paths
-    let sdk_paths = find_windows_sdk_paths();
-    let msvc_paths = find_msvc_lib_paths();
+    // Discovery caches x64 directories. Select the target sibling without
+    // mutating the cache or mixing import libraries across architectures.
+    let sdk_paths = find_windows_sdk_paths()
+        .map(|(um, ucrt)| (um.with_file_name(machine), ucrt.with_file_name(machine)))
+        .filter(|(um, ucrt)| um.is_dir() && ucrt.is_dir());
+    let msvc_paths = find_msvc_lib_paths()
+        .map(|path| path.with_file_name(machine))
+        .filter(|path| path.is_dir());
 
     // Add SDK library paths
     if let Some((um_path, ucrt_path)) = sdk_paths {
@@ -353,28 +376,20 @@ fn link_with_lld_link(
     } else if let Ok(sdk_lib) = std::env::var("WindowsSdkDir") {
         // Fallback to environment variables
         let sdk_version = std::env::var("WindowsSDKVersion").unwrap_or_default();
-        let lib_path = format!(
-            "{}Lib\\{}um\\x64",
-            sdk_lib,
-            sdk_version.trim_end_matches('\\')
-        );
-        cmd.arg(format!("/LIBPATH:{}", lib_path));
-
-        let ucrt_path = format!(
-            "{}Lib\\{}ucrt\\x64",
-            sdk_lib,
-            sdk_version.trim_end_matches('\\')
-        );
-        cmd.arg(format!("/LIBPATH:{}", ucrt_path));
+        let base = Path::new(&sdk_lib).join("Lib").join(sdk_version);
+        for kind in ["um", "ucrt"] {
+            cmd.arg(format!(
+                "/LIBPATH:{}",
+                base.join(kind).join(machine).display()
+            ));
+        }
     }
 
-    // Add MSVC library paths
     if let Some(msvc_path) = msvc_paths {
         cmd.arg(format!("/LIBPATH:{}", msvc_path.display()));
     } else if let Ok(vctools) = std::env::var("VCToolsInstallDir") {
-        // Fallback to environment variables
-        let lib_path = format!("{}lib\\x64", vctools);
-        cmd.arg(format!("/LIBPATH:{}", lib_path));
+        let lib_path = Path::new(&vctools).join("lib").join(machine);
+        cmd.arg(format!("/LIBPATH:{}", lib_path.display()));
     }
 
     // Extra linker args from options
@@ -410,6 +425,53 @@ fn link_with_lld_link(
     }
 }
 
+fn clang_link_profile(cmd: &mut Command, options: &AotOptions, target: &Triple, shared: bool) {
+    use target_lexicon::BinaryFormat;
+    let level = if options.fast_compile {
+        0
+    } else {
+        options.opt_level
+    };
+    cmd.arg(match level {
+        0 => "-O0",
+        1 => "-O1",
+        3 => "-O3",
+        4 => "-Os",
+        5 => "-Oz",
+        _ => "-O2",
+    });
+    if level != 0 {
+        if options.enable_dead_code_elimination {
+            match target.binary_format {
+                BinaryFormat::Macho => {
+                    cmd.arg("-Wl,-dead_strip");
+                }
+                BinaryFormat::Elf | BinaryFormat::Coff => {
+                    cmd.arg("-Wl,--gc-sections");
+                }
+                _ => {}
+            }
+        }
+        if options.enable_lto {
+            cmd.arg("-flto");
+        }
+        if !shared && !options.debug_info {
+            match target.binary_format {
+                BinaryFormat::Macho => {
+                    cmd.arg("-Wl,-x");
+                }
+                BinaryFormat::Elf | BinaryFormat::Coff => {
+                    cmd.arg("-s");
+                }
+                _ => {}
+            }
+        }
+    }
+    if options.debug_info {
+        cmd.arg("-g");
+    }
+}
+
 /// Link using clang with lld (GNU-compatible mode)
 fn link_with_clang_lld(
     options: &AotOptions,
@@ -437,34 +499,7 @@ fn link_with_clang_lld(
     // Output file
     cmd.arg("-o").arg(output);
 
-    // Optimization and dead-code flags
-    if options.fast_compile || options.opt_level <= 1 {
-        cmd.arg("-O0");
-        cmd.arg("-Wl,--no-gc-sections");
-    } else {
-        cmd.arg(format!("-O{}", options.opt_level));
-        cmd.arg("-ffunction-sections");
-        cmd.arg("-fdata-sections");
-        if matches!(
-            target_triple.operating_system,
-            target_lexicon::OperatingSystem::MacOSX { .. }
-                | target_lexicon::OperatingSystem::Darwin(_)
-        ) {
-            cmd.arg("-Wl,-dead_strip");
-        } else {
-            cmd.arg("-Wl,--gc-sections");
-        }
-        if options.enable_lto {
-            cmd.arg("-flto");
-        }
-        if !options.debug_info {
-            cmd.arg("-s");
-        }
-    }
-
-    if options.debug_info {
-        cmd.arg("-g");
-    }
+    clang_link_profile(&mut cmd, options, target_triple, is_dll);
 
     // Add shared library flag if needed
     if is_dll {
@@ -1730,21 +1765,14 @@ pub fn link_with_adesh_linker(
         config.dynamic = false;
         config.pie = false;
     }
-    let opt_level = match options.opt_level {
-        0 => adesh_linker::config::OptLevel::O0,
-        1 => adesh_linker::config::OptLevel::O1,
-        2 => adesh_linker::config::OptLevel::O2,
-        _ => adesh_linker::config::OptLevel::O3,
-    };
-    config.apply_optimization_level(opt_level);
+    config.shared = options.output_format == OutputFormat::SharedLib;
+    config.apply_compiler_profile(options.opt_level, options.debug_info);
     config.gc_sections &= options.enable_dead_code_elimination;
     config.lto = if options.enable_lto {
         adesh_linker::config::LtoMode::Thin
     } else {
         adesh_linker::config::LtoMode::Off
     };
-    config.strip_debug = !options.debug_info;
-    config.shared = options.output_format == OutputFormat::SharedLib;
     // `AotCompilationCache` already keeps the linked output.
     for dir in &options.lib_dirs {
         config
@@ -1768,6 +1796,54 @@ pub fn link_with_adesh_linker(
 #[cfg(test)]
 mod runtime_archive_tests {
     use super::*;
+
+    #[test]
+    fn external_link_profiles_respect_target_and_debug_flags() {
+        for (triple, machine) in [
+            ("i686-pc-windows-msvc", "x86"),
+            ("x86_64-pc-windows-msvc", "x64"),
+            ("aarch64-pc-windows-msvc", "arm64"),
+        ] {
+            assert_eq!(msvc_machine(&parse_triple(triple)).unwrap(), machine);
+        }
+        let linux = parse_triple("aarch64-unknown-linux-gnu");
+        let mac = parse_triple("aarch64-apple-darwin");
+        for (target, level, debug, shared, expected) in [
+            (&mac, 0, false, false, vec!["-O0"]),
+            (
+                &mac,
+                1,
+                false,
+                false,
+                vec!["-O1", "-Wl,-dead_strip", "-Wl,-x"],
+            ),
+            (
+                &linux,
+                2,
+                true,
+                false,
+                vec!["-O2", "-Wl,--gc-sections", "-g"],
+            ),
+            (&linux, 3, false, true, vec!["-O3", "-Wl,--gc-sections"]),
+            (
+                &linux,
+                4,
+                false,
+                false,
+                vec!["-Os", "-Wl,--gc-sections", "-s"],
+            ),
+            (&mac, 5, true, false, vec!["-Oz", "-Wl,-dead_strip", "-g"]),
+        ] {
+            let options = AotOptions {
+                opt_level: level,
+                debug_info: debug,
+                ..Default::default()
+            };
+            let mut cmd = Command::new("clang");
+            clang_link_profile(&mut cmd, &options, target, shared);
+            assert_eq!(cmd.get_args().collect::<Vec<_>>(), expected);
+        }
+    }
 
     const PROFILE_ORDER: [&str; 2] = ["debug", "release"];
 

@@ -688,8 +688,8 @@ impl CraneliftAotCompiler {
             match self.options.opt_level {
                 0 => "none",
                 1 => "speed",
-                2 => "speed_and_size", // Default: balanced
-                _ => "speed",          // 3+: maximum speed
+                2 | 4 | 5 => "speed_and_size", // Balanced and size profiles
+                _ => "speed",                  // 3+: maximum speed
             }
         };
         settings

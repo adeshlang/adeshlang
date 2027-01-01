@@ -53,3 +53,43 @@ fn literal_output_size_and_execution() {
         fs::remove_file(&exe).unwrap();
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_levels_reach_the_linker() {
+    use std::{fs, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("levels.adesh");
+    fs::write(&source, "fn main() { let x = 42; print(x); }").unwrap();
+    for (flag, debug, keep_symbols) in [
+        ("-O0", false, true),
+        ("-o1", false, false),
+        ("-O2", false, false),
+        ("--opt-level=3", false, false),
+        ("-O3", true, true),
+    ] {
+        for command in ["compile-aot", "build"] {
+            let exe = dir.path().join("levels");
+            let mut build = Command::new(env!("CARGO_BIN_EXE_adesh"));
+            build.arg(command).arg(&source);
+            if command == "build" {
+                build.arg("-o");
+            }
+            build.arg(&exe).arg(flag).arg("--no-cache");
+            if debug {
+                build.arg("-g");
+            }
+            let result = build.output().unwrap();
+            assert!(result.status.success(), "{command} {flag}: {result:?}");
+            let run = Command::new(&exe).output().unwrap();
+            assert!(run.status.success(), "{command} {flag}: {run:?}");
+            assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "42");
+            let bytes = fs::read(&exe).unwrap();
+            assert_eq!(
+                bytes.windows(8).any(|w| w == b".symtab\0"),
+                keep_symbols,
+                "{command} {flag} debug={debug}"
+            );
+        }
+    }
+}

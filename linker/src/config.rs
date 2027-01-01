@@ -184,6 +184,22 @@ impl LinkConfig {
         self.strip || self.strip_symbols
     }
 
+    /// Apply compiler profile defaults after selecting the output kind.
+    pub fn apply_compiler_profile(&mut self, level: u8, debug_info: bool) {
+        let level = match level {
+            0 => OptLevel::O0,
+            1 => OptLevel::O1,
+            2 => OptLevel::O2,
+            3 => OptLevel::O3,
+            4 => OptLevel::Os,
+            _ => OptLevel::Oz,
+        };
+        self.apply_optimization_level(level);
+        self.strip_debug = !debug_info;
+        self.strip_symbols = !debug_info && level != OptLevel::O0;
+        self.strip = self.strip_symbols && !self.shared;
+    }
+
     /// Apply the portable optimization policy for a requested level. Explicit
     /// CLI/API settings applied afterwards can still override these defaults.
     pub fn apply_optimization_level(&mut self, level: OptLevel) {

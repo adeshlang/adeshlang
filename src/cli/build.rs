@@ -500,13 +500,13 @@ pub fn parse_build_args(
             }
 
             // Optimization levels
-            "-O0" | "--opt=0" => config.opt_level = 0,
-            "-O1" | "--opt=1" => config.opt_level = 1,
-            "-O2" | "--opt=2" => config.opt_level = 2,
-            "-O3" | "--opt=3" | "--release" => config.opt_level = 3,
+            "-O0" | "-o0" | "--opt=0" => config.opt_level = 0,
+            "-O1" | "-o1" | "--opt=1" => config.opt_level = 1,
+            "-O2" | "-o2" | "--opt=2" => config.opt_level = 2,
+            "-O3" | "-o3" | "--opt=3" | "--release" => config.opt_level = 3,
             "-Os" | "--opt=s" | "--opt=Os" => config.opt_level = 4,
             "-Oz" | "--opt=z" | "--opt=Oz" => config.opt_level = 5,
-            "--opt-level" => {
+            "--opt" | "--opt-level" => {
                 let Some(level) = args.get(i + 1) else {
                     return Err("--opt-level requires a value".to_string());
                 };
@@ -886,9 +886,10 @@ pub fn resolve_project_targets(config: &AotBuildConfig) -> Result<Vec<AotBuildCo
 
 /// Execute the build command
 fn parse_build_opt_level(level: &str) -> Result<u8, String> {
+    let level = level.strip_prefix(['O', 'o']).unwrap_or(level);
     match level.to_ascii_lowercase().as_str() {
-        "os" | "s" => Ok(4),
-        "oz" | "z" => Ok(5),
+        "s" => Ok(4),
+        "z" => Ok(5),
         numeric => {
             let parsed = numeric
                 .parse::<u8>()
@@ -1397,24 +1398,9 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                 {
                     link_config.dynamic = true;
                 }
-                let opt_level = match config.opt_level {
-                    0 => adesh_linker::config::OptLevel::O0,
-                    1 => adesh_linker::config::OptLevel::O1,
-                    2 => adesh_linker::config::OptLevel::O2,
-                    3 => adesh_linker::config::OptLevel::O3,
-                    4 => adesh_linker::config::OptLevel::Os,
-                    _ => adesh_linker::config::OptLevel::Oz,
-                };
-                link_config.apply_optimization_level(opt_level);
+                link_config.apply_compiler_profile(config.opt_level, config.debug_info);
                 if config.lto {
                     link_config.lto = adesh_linker::config::LtoMode::Thin;
-                }
-                link_config.strip_debug = !config.debug_info;
-                if config.debug_info {
-                    link_config.strip = false;
-                    link_config.strip_symbols = false;
-                } else if config.opt_level > 0 && !link_config.shared {
-                    link_config.strip = true;
                 }
                 // `--strip` is parsed as a linker argument so it also works
                 // with the external linker bridge.  Apply it explicitly to
@@ -1829,10 +1815,10 @@ pub fn build_help_message() -> String {
                             (verify with: adesh gpu-check --external-linker)
 
 {}OPTIMIZATION:{}
-    -O0                     No optimization (fastest compile)
-    -O1                     Basic optimization
-    -O2                     Standard optimization
-    -O3, --release          Maximum speed optimization (default)
+    -O0, -o0                No optimization (fastest compile)
+    -O1, -o1                Basic optimization
+    -O2, -o2                Standard optimization
+    -O3, -o3, --release     Maximum speed optimization (default)
     -Os                     Optimize for smaller code
     -Oz                     Aggressive size optimization and symbol stripping
     --fast                  Lightning-fast compile (no optimization, dev mode)

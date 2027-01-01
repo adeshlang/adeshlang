@@ -61,19 +61,19 @@ impl BuildArgParser {
                 }
 
                 // Optimization level
-                "-O0" => {
+                "-O0" | "-o0" => {
                     config.opt_level = 0;
                     config.fast_compile = false;
                 }
-                "-O1" => {
+                "-O1" | "-o1" => {
                     config.opt_level = 1;
                     config.fast_compile = false;
                 }
-                "-O2" => {
+                "-O2" | "-o2" => {
                     config.opt_level = 2;
                     config.fast_compile = false;
                 }
-                "-O3" => {
+                "-O3" | "-o3" => {
                     config.opt_level = 3;
                     config.fast_compile = false;
                 }

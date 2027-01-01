@@ -840,7 +840,11 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
             }
 
             // Parse AOT options from command line
-            let mut aot_options = adeshlang::backends::cranelift_aot::AotOptions::default();
+            let mut aot_options = adeshlang::backends::cranelift_aot::AotOptions {
+                opt_level: parsed.config.opt_level as u8,
+                debug_info: parsed.config.debug,
+                ..Default::default()
+            };
             let mut _emit_assembly = false; // -S flag
             let mut emit_header = false;
             let mut _emit_header_path: Option<String> = None;
@@ -854,12 +858,15 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
             while i < parsed.program_args.len() {
                 let arg = &parsed.program_args[i];
                 match arg.as_str() {
-                    "--opt=0" | "-O0" => aot_options.opt_level = 0,
-                    "--opt=1" | "-O1" => aot_options.opt_level = 1,
-                    "--opt=2" | "-O2" => aot_options.opt_level = 2,
-                    "--opt=3" | "-O3" => aot_options.opt_level = 3,
-                    "--opt=s" | "-Os" => aot_options.opt_level = 4,
-                    "--opt=z" | "-Oz" => aot_options.opt_level = 5,
+                    "--release" | "--cranelift" | "--codegen=cranelift" => {}
+                    "--external-linker"
+                    | "--external-toolchain"
+                    | "--use-llvm"
+                    | "-fuse-ld=lld" => {
+                        aot_options
+                            .extra_linker_args
+                            .push("--external-linker".to_string());
+                    }
                     "--fast" => {
                         aot_options.fast_compile = true;
                         aot_options.opt_level = 0;
@@ -1011,6 +1018,10 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
                         adeshlang::cli::build::EmitType::Assembly
                     }
                 };
+                build_config.external_linker = aot_options
+                    .extra_linker_args
+                    .iter()
+                    .any(|arg| arg == "--external-linker");
                 build_config.debug_info = aot_options.debug_info;
                 build_config.fast_compile = aot_options.fast_compile;
                 build_config.incremental = aot_options.incremental;

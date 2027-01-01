@@ -79,6 +79,11 @@ impl ParsedArgs {
         }
 
         let mut config = RuntimeConfig::new();
+        // AOT historically defaults to O2, while the interpreter uses O1.
+        let compile_aot = args.get(1).is_some_and(|arg| arg == "compile-aot");
+        if compile_aot {
+            config.opt_level = OptLevel::O2;
+        }
         let mut command = String::new();
         let mut input_file: Option<String> = None;
         let mut output_file: Option<String> = None;
@@ -572,6 +577,7 @@ impl ParsedArgs {
                 "--nocapture" => {
                     config.test_nocapture = true;
                 }
+                "-g" if compile_aot => config.debug = true,
                 "--debug" => {
                     config.debug = true;
                 }
@@ -598,19 +604,23 @@ impl ParsedArgs {
                     config.debug = false;
                     program_args.push(arg.clone());
                 }
-                "--opt-level" if i + 1 < args.len() && !args[i + 1].starts_with("-") => {
+                "--opt" | "--opt-level" if i + 1 < args.len() && !args[i + 1].starts_with("-") => {
                     let level_str = &args[i + 1];
                     config.opt_level = OptLevel::from_str(level_str)
                         .ok_or_else(|| format!("Invalid optimization level: {}", level_str))?;
-                    program_args.push(arg.clone());
-                    program_args.push(args[i + 1].clone());
+                    if !compile_aot && arg == "--opt-level" {
+                        program_args.push(arg.clone());
+                        program_args.push(args[i + 1].clone());
+                    }
                     i += 1;
                 }
                 _ if arg.starts_with("--opt-level=") => {
                     let level_str = &arg["--opt-level=".len()..];
                     config.opt_level = OptLevel::from_str(level_str)
                         .ok_or_else(|| format!("Invalid optimization level: {}", level_str))?;
-                    program_args.push(arg.clone());
+                    if !compile_aot {
+                        program_args.push(arg.clone());
+                    }
                 }
                 "--jobs" if i + 1 < args.len() && !args[i + 1].starts_with("-") => {
                     program_args.push(arg.clone());
@@ -865,7 +875,8 @@ impl ParsedArgs {
                 _ if arg.starts_with("--indent") => {
                     // --indent is handled by format command
                 }
-                "--opt" | "--backend" | "--stack-size" | "--stack" | "--heap-size" | "--heap"
+                "--opt" => return Err("--opt requires a level".to_string()),
+                "--backend" | "--stack-size" | "--stack" | "--heap-size" | "--heap"
                 | "--timeout" | "--timeout-ms" => {
                     // Skip here, will be handled in second parsing loop (these take separate arguments)
                     i += 1; // Skip the value as well
@@ -896,12 +907,6 @@ impl ParsedArgs {
 
             // Look ahead for options that have values
             match arg.as_str() {
-                "--opt" if i + 1 < args.len() && !args[i + 1].starts_with("-") => {
-                    config.opt_level = OptLevel::from_str(&args[i + 1])
-                        .ok_or_else(|| format!("Invalid optimization level: {}", args[i + 1]))?;
-                    i += 2;
-                    continue;
-                }
                 "--backend" if i + 1 < args.len() && !args[i + 1].starts_with("-") => {
                     config.backend = ExecutionBackend::from_str(&args[i + 1])
                         .ok_or_else(|| format!("Invalid backend: {}", args[i + 1]))?;
