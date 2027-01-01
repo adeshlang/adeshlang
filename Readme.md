@@ -1,193 +1,228 @@
 <div align="center">
 
-# AdeshLang v0.4.0
+# Adesh
 
-**Easy Syntax. Fast Execution. Safe by Design. Type-Safe to the Core.**
+**The ease of a scripting language. The speed of native code. The safety of ownership.**
 
-[![Version](https://img.shields.io/badge/Version-v0.4.0%20(Releasing%20Soon)-orange.svg)](docs/README.md)
-[![Type Safety](https://img.shields.io/badge/Types-Static%20%26%20Type--Safe-brightgreen.svg)](docs/language/type-system-guide.md)
-[![Memory Safety](https://img.shields.io/badge/Execution-Zero%20GC%20%2B%20Safe-red.svg)](docs/language/memory-safety-guide.md)
-[![License](https://img.shields.io/badge/License-AdeshLang%20v2.0%20(MIT--compatible)-blue.svg)](LICENSE)
-[![Status](https://img.shields.io/badge/Native%20Toolchain-Experimental%20%2B%20Execution--tested-yellow.svg)](doc_status/CURRENT_STATE.md)
+[![Version](https://img.shields.io/badge/version-v0.4.0-orange)](https://github.com/adeshlang/adeshlang/releases)
+[![CI](https://github.com/adeshlang/adeshlang/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/adeshlang/adeshlang/actions/workflows/ci.yml)
+[![No garbage collector](https://img.shields.io/badge/garbage_collector-none-brightgreen)](docs/language/memory-safety-guide.md)
+[![No LLVM](https://img.shields.io/badge/LLVM%20%2F%20GCC-not_needed-blue)](docs/architecture/ARCHITECTURE.md)
+[![License](https://img.shields.io/badge/license-AdeshLang_v2.0-lightgrey)](LICENSE)
 
-*Easy Syntax • Fast Execution • Safe Execution • Strong Type Safety • Zero Garbage Collector • Native Async Runtime & Coroutine Compiler • Four Execution Runtimes • Self-Contained Native Toolchain (ADOB + `adeshlink`) • First-Class ARC • Modern Standard Library*
-
-[Documentation](docs/README.md) • [Runtimes](#the-four-execution-runtimes) • [Quick Start](#installation) • [Toolchain Status](doc_status/CURRENT_STATE.md) • [Contributing](CONTRIBUTING.md) • [Security](SECURITY.md) • [License](#license)
+[Get started](docs/getting-started.md) · [Tour](docs/tour.md) · [Why Adesh](docs/why-adesh.md) · [Documentation](docs/README.md) · [FAQ](docs/faq.md) · [Status](docs/status.md)
 
 </div>
 
----
+Adesh is a statically typed, general-purpose programming language. It reads like
+TypeScript, checks ownership and borrowing at compile time like Rust, and runs
+the same program four ways: interpreted, JIT-compiled, as a small native
+executable, or as WebAssembly.
 
-## Overview
+```adesh
+enum Shape {
+    Circle(radius),
+    Square(side)
+}
 
-AdeshLang is a modern, statically-typed programming language built around four core
-pillars:
+fn area(shape: Shape): f64 {
+    return match shape {
+        Circle(r) => 3.14159 * r * r,
+        Square(s) => s * s
+    };
+}
 
-- **Easy Syntax** — clean, readable, expression-oriented syntax that stays out of your way so you can build quickly without boilerplate.
-- **Fast Execution** — runs through a JIT compiler, a self-contained native AOT toolchain, and WebAssembly with zero garbage-collection pauses.
-- **Safe Execution** — compile-time ownership, borrowing, and lifetime checking, plus first-class ARC for shared ownership without runtime surprises.
-- **Type Safety** — strong static typing with inference, generics, sum types (`Option` / `Result`), and structured error handling to catch bugs before code runs.
+for (shape in [Shape.Circle(2.0), Shape.Square(3.0)]) {
+    print(`${shape.tag}: ${area(shape):.2f}`);
+}
+```
 
-It ships with **four execution runtimes** that share one front end — Interpreter,
-JIT, AOT, and WASM — and a **self-contained native toolchain** for AOT compilation:
-its own Machine IR code generator, ADOB object format, `adeshlink` linker, and
-native runtime. No LLVM, Clang, GCC, MSVC, or GNU Binutils is required to produce a
-native executable.
+```text output
+Circle: 12.57
+Square: 9.00
+```
 
-### The four execution runtimes
+```bash
+adesh run shapes.adesh              # start at once, in the interpreter
+adesh run --njit shapes.adesh       # the same program, compiled to machine code as it starts
+adesh build shapes.adesh -o shapes  # a native executable, with nothing else to install
+```
 
-Every runtime consumes the same AST → HIR pipeline, so a program that type-checks
-has one meaning regardless of how it is run. Select a runtime with
-`--backend=<name>` (or `--backend <name>`); the flag rejects any other value with
-`Invalid backend`.
+## Why Adesh
 
-| Runtime | Flag | What it does | Executed in CI |
-|---|---|---|---|
-| **Interpreter** | `--backend=interpreter` (default) | Tree-walking evaluation of HIR. Broadest language-feature coverage; also the only runtime that resolves `extern`/`$cImport` declarations through libffi. | Yes — all three OS jobs |
-| **JIT** | `--backend=njit` (aliases `native-jit`, `jit-native`) | Generates native code at run time with Cranelift. The fastest runtime path on compute benchmarks. | Yes — x86-64 (Cranelift PLT support is x86-64-only, so this runtime compiles out on Apple Silicon) |
-| **AOT** | `--backend=aot` / `--backend=native`, `adesh build` | Ahead-of-time compilation through the **bundled native codegen** (Machine IR → x86-64) and the **`adeshlink` linker** → ADOB → executable. No external toolchain involved. | Windows PE and Linux ELF: yes. Mach-O: emitted, **not** executed. |
-| **WASM** | `--backend=wasm`, `--target wasm32-unknown-wasi` | Emits WebAssembly (Phases 24–26: opt levels, SIMD/bulk/tail/atomics feature gates, `adesh wasm` tooling) with a real **WASI Preview 1** compiler ABI; `adeshlink` links it — including multi-object links and indirect calls through a linker-defined function table. | Yes — on two engines: V8 (Node) and Cranelift (`wasmtime`) |
-
-Feature coverage is not identical across the four; the per-feature matrix lives in
-[`docs/compiler-and-runtime/backends-guide.md`](docs/compiler-and-runtime/backends-guide.md) and the per-target matrix in
-[`doc_status/RUNTIME_MATRIX.md`](doc_status/RUNTIME_MATRIX.md).
-
-**The honest toolchain status:** the native AOT pipeline (source → HIR → Machine
-IR → x86-64 → ADOB → `adeshlink` → executable) is real and execution-verified on
-Windows x86-64 and Linux ELF, and the WASM runtime's produced modules are executed
-on two engines in CI. Mach-O artifacts are emitted with a full dyld
-bind/rebase structure but have **no execution verification yet**. AArch64 and
-RISC-V are emission-tested only — no CI runner executes their binaries. The
-GPU/NPU/TPU and quantum paths are container packaging: they wrap metadata or
-caller-supplied payloads, generate no device machine code from Adesh source, and
-call no device driver. See [`doc_status/CURRENT_STATE.md`](doc_status/CURRENT_STATE.md) — the canonical
-status document — and [`doc_status/TARGET_MATRIX.md`](doc_status/TARGET_MATRIX.md).
-
-## Features
-
-### Language
-- **Static typing with inference**, plus type aliases (including scalar aliases
-  and member types via the `type` keyword), structs, enums, classes and interfaces.
-- **Generics** over bare type parameters (`<T, U>`). Bounded parameters such as
-  `<T: Ord>` are **not** accepted by the parser.
-- **Zero-GC memory safety**: ownership, borrowing and lifetime checks at compile
-  time, with **first-class ARC** (`share`/`strong`/`weak`) for shared ownership.
-- **`Result` / `Option`**, structured error handling, `try`/`catch`, and a
-  diagnostics-code explainer via `adesh --explain`.
-- **First-class functions and closures**, `defer`, pattern matching, and
-  expression-oriented control flow.
-- **Async and concurrency**: `async`/`await`, tasks, threads and channels, plus
-  `parallel_for` / `parallel_reduce` backed by a work-stealing scheduler
-  ([`src/runtime/scheduler/`](src/runtime/scheduler/)).
-- **Modules** and a package ecosystem.
-
-### Toolchain
-- **Self-contained native toolchain**: Machine IR codegen, the **ADOB** object
-  format, the **`adeshlink`** linker and a native runtime — producing executables,
-  static archives and shared objects with zero external dependencies.
-- **Whole-program optimisation**: `--lto` runs the IR-level `LtoEngine` before the
-  linker's section pass; `--pgo` plus `adesh pgo merge` drive profile-guided
-  optimisation.
-- **Native inspection tools**: `adesh link`, `inspect`, `objdump`, `size`,
-  `symbols`, `relocations`, `sections`, `map` over ADOB/object inputs.
-- **Cross-target emission** for AArch64 and RISC-V (RV64GC), and container
-  packaging for accelerator/quantum payloads.
-
-### Standard library
-Standard library modules in [`src/stdlib/`](src/stdlib/): **HTTP**, **TLS**, **WebSocket**,
-**Crypto**, **Compression**, **Encoding**, **URL**, **Path**, **Process**, **IO**,
-**Env**, **Random**, **System**, and **Time**. Networking unifies OOP libraries and
-async `std:*` networking onto [`crates/adesh-runtime/src/net/`](crates/adesh-runtime/src/net/)
-with **HTTP/1.1**, **HTTP/2** (HPACK/ALPN), **HTTP/3** (QUIC sans-IO via `quinn-proto`),
-WebSocket, TLS, DNS, URL, and **ATP** (Adesh Transport Protocol). See
-[`docs/stdlib-and-networking/`](docs/stdlib-and-networking/) and
-[`examples/phase-21-networking/`](examples/phase-21-networking/).
-
-### Ecosystem & tooling
-- **`adl`** — the ADL package manager (`adl add`, `adl run`, `adl build`, `adl test`).
-- **`adesh editor`** — cross-platform TUI editor with syntax highlighting, fuzzy
-  command palette, file explorer, split buffers and LSP-backed completion.
-- **`als`** — language server with IDE integrations for VS Code, Neovim, Helix,
-  Emacs and Sublime ([`als-vscode/`](als-vscode/), [`als-neovim/`](als-neovim/),
-  [`als-helix/`](als-helix/), [`als-emacs/`](als-emacs/),
-  [`als-sublime/`](als-sublime/)).
-- **Built-in AI** — `adesh ai`, optional Adesh Intelligence plus the offline bundled model. Installers ship the official `.agents/` knowledge tree.
-- **Web editor** — the engine compiles to `wasm32-unknown-unknown` (`-p adesh-wasm`).
-- **Docker** images and Linux/Windows release packaging.
-
-## Documentation
-
-All documentation is organized under **[`docs/`](docs/README.md)**, and all project
-status, matrices, plans, audits, and continuation prompts live under
-**[`doc_status/`](doc_status/README.md)**:
-
-| Area | Links |
+| | |
 |---|---|
-| **Language** | [Language Reference](docs/language/language-reference.md) · [Type System](docs/language/type-system-guide.md) · [Memory Safety](docs/language/memory-safety-guide.md) · [OOP](docs/language/oop-guide.md) · [Async & Concurrency](docs/language/async-concurrency-guide.md) · [Error Codes](docs/language/error-codes.md) |
-| **Architecture** | [Toolchain Architecture](docs/architecture/ARCHITECTURE.md) · [ABI](docs/architecture/ABI.md) · [Runtime ABI](docs/architecture/RUNTIME_ABI.md) · [Object Format (ADOB)](docs/architecture/OBJECT_FORMAT.md) · [Async Design](docs/architecture/async/) · [Resources & Ownership](docs/architecture/resources/) |
-| **Compiler & Runtime** | [Backends Guide](docs/compiler-and-runtime/backends-guide.md) · [CodeGen](docs/compiler-and-runtime/CODEGEN.md) · [Linker](docs/compiler-and-runtime/LINKER.md) · [FFI](docs/compiler-and-runtime/ffi-guide.md) · [WASM](docs/compiler-and-runtime/WASM_STANDALONE.md) · [Native Quality Guide](docs/compiler-and-runtime/NATIVE_QUALITY_GUIDE.md) |
-| **Tooling** | [CLI Guide](docs/toolchain/cli-guide.md) · [Native Toolchain](docs/toolchain/ADESH_TOOLCHAIN.md) · [ADL Ecosystem](docs/toolchain/ECOSYSTEM_AND_ADL.md) · [Editor](docs/toolchain/EDITOR.md) · [Testing](docs/toolchain/testing-guide.md) · [ADI](docs/toolchain/ADI.md) · [AI Model](docs/toolchain/AI_MODEL_GUIDE.md) · [Docker](docs/toolchain/DOCKER_GUIDE.md) |
-| **Stdlib & Networking** | [Stdlib Guide](docs/stdlib-and-networking/stdlib-guide.md) · [Networking](docs/stdlib-and-networking/networking-guide.md) · [HTTP](docs/stdlib-and-networking/http-guide.md) · [ATP](docs/stdlib-and-networking/ATP.md) |
-| **Status & Planning** | [Current State](doc_status/CURRENT_STATE.md) · [Target Matrix](doc_status/TARGET_MATRIX.md) · [Runtime Matrix](doc_status/RUNTIME_MATRIX.md) · [Prompt / Next Work](doc_status/prompt.md) · [All Status Docs](doc_status/README.md) |
+| **Near the speed of optimized Rust** | Typed programs take 0.98 to 1.52 times as long as `rustc -O` in our eight benchmarks, and Adesh checks every addition for overflow while `rustc -O` does not. [Numbers](#fast) |
+| **Memory safety without a garbage collector** | Use after move, conflicting borrows and dangling references are compile errors. There are no collector pauses, and no lifetimes to write. |
+| **A complete toolchain of its own** | Code generator, object format, linker and runtime are part of Adesh. It builds executables without LLVM, GCC, Clang or MSVC. |
+| **Tiny executables** | `Hello, World!` is **244 bytes** on Linux x86-64 and 3 KB on Windows. |
+| **Errors instead of wrong numbers** | Integer overflow, a bad index and division by zero are errors that you can catch, also in optimized executables. |
+| **Everything in one download** | Language server, debugger, test runner, formatter, package manager, desktop IDE and terminal editor. |
 
-## Installation
+## Fast
 
-The installer bundles the `adesh` compiler CLI, the `adl` package manager, the `als`
-language server, the TUI editor, the standard library, and the native linker/runtime —
-no external compiler or linker toolchain required.
-Installers are currently produced for **Windows** (setup EXE + portable ZIP) and
-**Linux** (tarball), plus **Docker** containers.
+Time to run, on Linux x86-64 with the release compiler at `-O2`, median of 25 runs:
+
+| Benchmark | Adesh | `rustc -O` | Ratio |
+|---|---:|---:|---:|
+| bubble_sort | 3.76 ms | 3.85 ms | **0.98** |
+| matmul | 2.35 ms | 2.30 ms | **1.02** |
+| nbody | 2.33 ms | 2.16 ms | **1.08** |
+| calls | 10.27 ms | 9.51 ms | **1.08** |
+| string_scan | 1.81 ms | 1.65 ms | **1.10** |
+| struct_update | 4.09 ms | 3.68 ms | **1.11** |
+| binary_trees | 5.94 ms | 4.59 ms | **1.29** |
+| array_fill_sum | 7.75 ms | 5.09 ms | **1.52** |
+
+These are small, typed programs, measured on 2026-12-27. The sources are in
+[`examples/perf/native_core`](examples/perf/native_core), and the
+[performance guide](docs/compiler-and-runtime/performance-guide.md) says how to
+run them yourself and what they do not show. CI checks their instruction counts,
+so a change that makes them slower is noticed.
+
+## Safe
+
+Assigning a value moves it. The compiler knows who owns what, and says so:
+
+```adesh fails=MEM-E001
+let names = ["Ada", "Grace"];
+let team = names;
+print(names);
+```
 
 ```text
-adesh doctor                                  # verify the installation
-adesh gpu-check                               # native toolchain report (zero external deps)
-adesh toolchain --external install llvm       # OPTIONAL: external LLVM for --external-linker
-adesh ai status                               # ADI and bundled offline AI model
+error[MEM-E001]: use of moved value `names`
+  --> main.adesh:3:7
+   |
+ 3 | print(names);
+   |       ^~~~~ use of moved value `names`
+   |
+note: value `names` moved here
+  --> main.adesh:2:12
+   |
+ 2 | let team = names;
+   |            ^ value `names` moved here
 ```
 
-Select a runtime explicitly with `--backend`:
+Borrow with `&`. There is no `&mut` and there are no lifetime annotations: the
+compiler works out which borrows change a value. What cannot be known before the
+program runs is checked while it runs:
 
-```bash
-adesh run app.adesh                                  # Interpreter (default)
-adesh run --backend=njit app.adesh                   # JIT (Cranelift, native code at runtime)
-adesh build app.adesh -o app                         # AOT (bundled codegen + adeshlink)
-adesh build --target=wasm32-unknown-wasi app.adesh   # WASM (WASI Preview 1)
+```adesh
+let scores = [90, 85];
+try {
+    print(scores[7]);
+} catch (error) {
+    print("caught:", error);
+}
 ```
 
-### Docker Quickstart
-
-```bash
-docker build -t adeshlang:latest .
-docker run --rm -it adeshlang:latest                 # launch interactive REPL
-docker run --rm -v $(pwd):/workspace adeshlang:latest myscript.adesh
+```text output
+caught: index out of bounds
 ```
 
-Building from source:
+More in the [memory safety guide](docs/language/memory-safety-guide.md).
+
+## Pleasant to write
+
+Types are inferred, functions are values, and `async` is part of the language:
+
+```adesh
+class Account {
+    private balance: int = 0;
+
+    fn deposit(amount: int) {
+        if amount <= 0 { throw new Error("amount must be positive"); }
+        this.balance += amount;
+    }
+
+    fn total(): int { return this.balance; }
+}
+
+async fn fetch_bonus(years: int): int { return years * 100; }
+
+async fn main() {
+    let account = new Account();
+    account.deposit(await fetch_bonus(3));
+    print("total:", account.total());
+
+    try { account.deposit(-5); } catch (e) { print("refused:", e.message); }
+
+    let even_squares = [1, 2, 3, 4].filter((n) => n % 2 == 0).map((n) => n * n);
+    print(even_squares);
+}
+main();
+```
+
+```text output
+total: 300
+refused: amount must be positive
+[4, 16]
+```
+
+The [tour](docs/tour.md) shows the whole language in about ten minutes.
+
+## One language, four engines
+
+| Engine | Command | Use it for |
+|---|---|---|
+| Interpreter | `adesh run app.adesh` | Scripts, debugging, and every language feature and library |
+| JIT | `adesh run --njit` or `--adesh-njit` | Long calculations, without a build step |
+| Native executable | `adesh build app.adesh -o app` | Programs you ship |
+| WebAssembly | `adesh build --target=wasm32-unknown-wasi` | Browsers and sandboxes, for a subset of the language |
+
+All engines share one parser, type checker and ownership checker. Tests run
+random programs on them and compare the results. Where they still differ is
+listed under [status](docs/status.md).
+
+## Tools that come with it
+
+- **[Adesh Studio](adesh-studio/README.md)**: a desktop IDE with errors shown in
+  the line, a debugger, a test panel, all engines side by side, and a view of
+  every compiler stage.
+- **Editors**: [VS Code](als-vscode/README.md), [Neovim](als-neovim/README.md),
+  [Helix](als-helix/README.md), [Emacs](als-emacs/README.md) and
+  [Sublime Text](als-sublime/README.md), through the
+  [Adesh language server](als/README.md).
+- **Debugger**: breakpoints, stepping, watches and changing variables, in any
+  editor that speaks the Debug Adapter Protocol.
+- **Testing**: write `test fn` next to your code and run `adesh test`.
+- **Packages**: [`adl`](docs/toolchain/ADL_PACKAGE_AND_LOCK_GUIDE.md) with a lock file.
+- **Libraries**: HTTP, WebSocket, TLS, cryptography, compression, JSON, files,
+  time and more. See the [library guide](docs/stdlib-and-networking/stdlib-guide.md).
+- **AI, only if you want it**: [Adesh Intelligence](docs/toolchain/ADI.md) works
+  with your own key or a local model. Nothing else needs it.
+
+## Install
+
+Download an installer or archive for Windows, Linux or macOS from the
+[releases page](https://github.com/adeshlang/adeshlang/releases). To build the
+current version from source you need [Rust](https://rustup.rs) and a C compiler:
 
 ```bash
 git clone https://github.com/adeshlang/adeshlang.git
 cd adeshlang
-cargo build
+cargo build -p adesh-runtime
+cargo build --bin adesh
+./target/debug/adesh run examples/hello.adesh
 ```
 
-> **Development note:** repository development and validation use **debug builds**
-> (`cargo build`, `cargo test`). Release builds are created only when explicitly
-> requested.
+Next: [your first program](docs/getting-started.md).
 
-## Contributing
+## Where it stands
 
-We welcome contributions of all kinds — bug reports, features, documentation, and examples.
-Please read the **[Contributing Guide](CONTRIBUTING.md)** before submitting a pull request,
-and report security issues privately via **[SECURITY.md](SECURITY.md)**.
+Adesh is at **v0.4.0** and under active development. Programs run on Linux,
+Windows and macOS, and CI executes them on all three. Before 1.0 the language can
+still change. The [status page](docs/status.md) says plainly what works where and
+what does not yet. Every Adesh example in this README and in the documentation
+runs as part of the tests, so what you read here is what you get.
 
-> **Documentation policy:** every capability claim must reference an execution
-> test. A capability is "implemented" only when a produced artifact is
-> executed and asserted in CI; emitting bytes is "emission", not "support".
-> Status documents live in `doc_status/` and must stay consistent with
-> `doc_status/CURRENT_STATE.md`.
+## Take part
 
-## License
+Bug reports, examples, documentation and code are welcome: start with
+[CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as
+[SECURITY.md](SECURITY.md) describes. If you like where this is going, a star
+helps others find it.
 
-AdeshLang is released under the **AdeshLang License v2.0** (MIT-compatible).
-See [LICENSE](LICENSE) for full terms and [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) for
-third-party notices.
+Adesh is released under the [AdeshLang License v2.0](LICENSE), with
+[third-party notices](THIRD_PARTY_LICENSES).

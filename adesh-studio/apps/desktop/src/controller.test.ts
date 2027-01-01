@@ -36,6 +36,7 @@ function fixture() {
         server = { ...server, text: action.text, version: server.version + 1 };
         return { kind: 'document', document: { ...server } };
       }
+      case 'open_path': return { kind: 'document', document: { ...server, document_id: 'other', relative_path: action.relative_path, version: 1 } };
       case 'save': server = { ...server, saved_version: server.version }; return { kind: 'document', document: { ...server } };
       case 'connect_als': return { kind: 'language', info: { session_id: 'als', name: 'ALS', version: 'test', sync_kind: 1, capabilities: {} } };
       case 'hover':
@@ -261,4 +262,16 @@ it('returns null from extended ALS methods when server is disconnected', async (
   expect(await controller.prepareRename('doc', 0, 0)).toBeNull();
   expect(await controller.renameSymbol('doc', 0, 0, 'renamed')).toBeNull();
   expect(await controller.codeActions('doc', 0, 0, 0, 1)).toBeNull();
+});
+
+it('shows problems that arrived before their file was open', async () => {
+  const { controller, emit } = fixture();
+  await controller.initialize();
+  await controller.connectAls();
+  const problem = { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } }, severity: 1, message: 'no such name' };
+  const event = (version: number): StudioEvent => ({ kind: 'diagnostics', session_id: 'als', uri: 'file:///C:/Project/other.adesh', version, diagnostics: [problem] });
+  emit(event(1));
+  expect(get(controller.state).diagnostics).toEqual({});
+  await controller.openPath('other.adesh');
+  expect(get(controller.state).diagnostics.other?.[0]?.message).toBe('no such name');
 });

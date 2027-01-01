@@ -1,5 +1,7 @@
 # Phase 20 — Asynchronous I/O, Timers & Networking Architecture
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## 1. Platform I/O Reactors (`crates/adesh-runtime/src/async_rt/io.rs`)
 
 Each operating system uses its native nonblocking kernel readiness/completion API — **zero busy-waiting**, **zero thread-per-socket**, **zero Tokio**:

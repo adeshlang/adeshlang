@@ -249,6 +249,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Analysis,
     },
     CommandSpec {
+        name: "inspect-ir",
+        aliases: &[],
+        summary: "Export AST/HIR/CFG/MIR/VIR/LIR/MLIR without running",
+        group: Group::Analysis,
+    },
+    CommandSpec {
+        name: "debug-adapter",
+        aliases: &[],
+        summary: "Debug a program from an editor (Debug Adapter Protocol)",
+        group: Group::Analysis,
+    },
+    CommandSpec {
         name: "crypto",
         aliases: &[],
         summary: "Hashing, secure random bytes, certificate inspection",
@@ -617,6 +629,8 @@ pub fn help_for_command(command: &str, _subtopic: Option<&str>) -> Option<String
         "gpu-check" => gpu_check_help(),
         "adob" => adob_help(),
         "inspect" => inspect_help(),
+        "inspect-ir" => inspect_ir_help(),
+        "debug-adapter" => debug_adapter_help(),
         "crypto" => crypto_help(),
         "size" | "symbols" | "sections" | "relocations" | "map" => binary_tool_help(canonical),
         "self-test" => self_test_help(),
@@ -663,34 +677,18 @@ ARGS:
 
 EXECUTION BACKENDS:
     --interpreter, --interp      Standard interpreter (default, most compatible)
-    --jit-native                 Native JIT: machine code at runtime (10-232x faster)
+    --jit-native                 Native JIT: machine code at runtime (Cranelift)
     --native-jit, --njit         Aliases for --jit-native
     --adesh-jit, --adesh-njit    In-house Adesh Native JIT (Machine IR -> ADOB/W^X)
-    --safe                       Safe mode: no JIT, full GC safety
+    --safe                       Safe mode: no JIT
     --aot, --aot-native, --compile       Ahead-of-time native backend
     --wasm                       WebAssembly backend (Wasmtime)
     --backend=<name>             Select a backend by name
     --gpu                        MLIR GPU backend (debug builds, compile-only)
 
-PERFORMANCE (compute-heavy workloads):
-    Interpreter:   1.0x (baseline)
-    Native JIT:    10-232x faster (true native code execution)
-    AOT compile:   similar to Native JIT (ahead-of-time compilation)
-
-NATIVE JIT FEATURES:
-    - Compiles LIR to native machine code at runtime using Cranelift
-    - Executes via function pointers (zero interpretation overhead)
-    - 71% instruction coverage (46/65 LIR instructions)
-    - Full loop support (for, while, do-while)
-    - Full string support (print with strings works)
-    - Full memory management (malloc, free, pointers)
-    - All arithmetic, bitwise, and comparison operations
-    - Ownership and borrowing support (Arc operations)
-    - Production-ready for most workloads
-
-    Best for: loop-heavy algorithms, array processing, math-intensive code,
-    string operations, memory-intensive workloads, performance-critical paths,
-    and real-time systems (deterministic execution).
+CHOOSING A BACKEND:
+    The interpreter starts at once and has every feature. The JITs and
+    `adesh build` run typed, calculation-heavy code much faster.
 
 OPTIMIZATION:
     --opt O0..O3            Optimization level (Adesh JIT default: O1)
@@ -716,7 +714,7 @@ MEMORY (OWNERSHIP-BASED, NO GC):
 
     Adesh uses deterministic ownership; there is no garbage
     collector. Memory is managed by ownership/move semantics, borrowing
-    (&T, &mut T), explicit ARC via `share`, and region/arena allocation.
+    (&value), explicit ARC via `share`, and region/arena allocation.
 
 TYPE CHECKING & ANALYSIS:
     --type-check            Perform strict type checking (always on)
@@ -852,7 +850,7 @@ TEST FLAGS:
 BACKEND NAMES FOR --runtimes:
     interp      Standard interpreter (default, always available)
     jit         JIT (LIR compiler, fast startup)
-    njit        Native JIT (Cranelift machine code, 10-232x faster)
+    njit        Native JIT (Cranelift machine code)
     mixed       Hybrid interpreter + JIT for hot functions
     adaptive    Adaptive JIT with speculative optimization
     tiered      Tiered JIT (T0 -> T1 -> T2)
@@ -1427,6 +1425,57 @@ EXAMPLES:
     page("adob", "inspect and validate ADOB objects", body)
 }
 
+fn inspect_ir_help() -> String {
+    let body = r#"USAGE:
+    adesh inspect-ir --stage <STAGE> [--format json|text] <FILE.adesh>
+
+Lowers one source file to the requested stage and prints it. The program is
+never executed, unlike `adesh run --dump-*`.
+
+STAGES:
+    ast    Syntax tree
+    hir    High-level IR shared by the compiled engines
+    cfg    Control-flow graph of each function
+    mir    Ownership IR
+    vir    SSA value IR
+    lir    Low-level SSA IR
+    mlir   Multi-level IR
+
+EXAMPLES:
+    adesh inspect-ir --stage vir main.adesh
+    adesh inspect-ir --stage cfg --format json main.adesh"#;
+    page(
+        "inspect-ir",
+        "export an IR without running the program",
+        body,
+    )
+}
+
+fn debug_adapter_help() -> String {
+    let body = r#"USAGE:
+    adesh debug-adapter
+
+Speaks the Debug Adapter Protocol on stdin and stdout. An editor starts it, so
+there is nothing to type here. Adesh Studio and the VS Code extension need no
+setup. Use `adesh debug-adapter` as the command in nvim-dap, dape or Helix.
+
+The program runs with the interpreter, without input from the terminal.
+
+LAUNCH ARGUMENTS:
+    program        File to run (required)
+    args           Arguments of the program
+    cwd            Folder to run it in
+    env            Environment variables; null removes one
+    stopOnEntry    Stop at the first statement
+    noDebug        Run without stopping
+
+SUPPORTED:
+    Breakpoints with a condition, a hit count (5, >= 5, > 5, % 5) or a log
+    message such as `total = {total}`; step over, into and out; pause; stop at
+    uncaught or all errors; call stack, variables, watch and changing values."#;
+    page("debug-adapter", "debug a program from an editor", body)
+}
+
 fn inspect_help() -> String {
     let body = r#"USAGE:
     adesh inspect <FILE.adob|FILE.o|FILE.obj>
@@ -1635,7 +1684,7 @@ ADI COMMANDS:
     agent                 list|inspect|run|exec|validate|create|checkpoints|cancel
     project               analyze|understand|map|plan
     permissions           show|set
-    security scan         Deterministic source scan plus compiler diagnostics
+    security scan [PATH]  Deterministic source scan; `--json` for tools
     index                 update|search|deps|calls|status
     intel                 explain|ownership|ir|trace|async|backends|memory
                           ir stages include ssa, optimize, regalloc, and link
@@ -1834,60 +1883,40 @@ Every command also accepts `-h` / `--help`:
 }
 
 fn language_help() -> String {
-    let body = r#"TYPE SYSTEM:
-    Adesh has a strong, statically-typed type system:
-    - Explicit annotations: let x: i32 = 42
-    - Inference: let y = 42 (inferred as i32)
-    - Generics: fn max<T: Ord>(a: T, b: T) -> T
-    - Traits: trait Iterator { fn next(&mut self) -> Option<T> }
-    - Pattern matching with exhaustiveness checking
-    - Algebraic data types: enum Result<T, E> { Ok(T), Err(E) }
-    - Lifetimes: &'a T
-    - Fixed-width types: u8, u16, u32, u64, u128, i8-i128, f32, f64
-    - Nullable types: Option<T> (no null pointer exceptions)
-    - Error handling: Result<T, E> (no exceptions)
-    - Ownership and borrowing
+    let body = r#"TYPES (checked before the program starts):
+    let x: i32 = 42;                          written down
+    let y = 42;                               inferred
+    fn add(a: int, b: int): int { ... }       the return type follows `:`
+    fn first<T>(items: [T]): T { ... }        generics
+    struct Point { x: i32; y: i32; };         plain values
+    enum Shape { Circle(radius), Empty }      taken apart with `match`
+    interface Shape { fn area(): f64; }       `class Square implements Shape`
+    let name: string? = null;                 name?.length, name ?? "none"
+    Option<T>, Result<T, E>                   built in
+    i8 to i128, u8 to u128, f32, f64, int, bool, char, string, [T], (A, B)
 
-MEMORY MODEL (OWNERSHIP-BASED, NO GC):
-    Adesh uses deterministic ownership. There is no garbage
-    collector. Memory is managed through:
-    - Ownership (move semantics, deterministic drop)
-    - Borrowing (&T, &mut T)
-    - Explicit ARC (via the `share` keyword)
-    - Regions / arena allocation
-    - Embedded mode: heap + ARC disabled (stack + arena only)
+MEMORY (no garbage collector):
+    let b = a;                                moves `a`; numbers are copied
+    let view = &a;                            borrows; there is no `&mut`
+    share s = value;  strong t = s;           counted sharing
+    weak w = s;                               does not keep `s` alive
+    defer { ... }                             runs when the block is left
+    Integer overflow, bad indices and division by zero are errors.
 
-EXECUTION BACKENDS:
-    --interpreter            Standard interpreter (default)
-    --jit-native             Native JIT via Cranelift (10-232x faster)
-    --adesh-jit              In-house Adesh Native JIT (Machine IR -> ADOB/W^X)
-    --safe                   Safe mode: no JIT, full GC safety
-    --aot                    Ahead-of-time native backend
-    --wasm                   WebAssembly backend via Wasmtime
-    --gpu                    MLIR GPU backend (debug builds, compile-only)
+ERRORS:
+    try { ... } catch (e) { ... }             throw new Error("message")
 
-PERFORMANCE (compute-heavy workloads):
-    Interpreter:   1.0x (baseline)
-    Native JIT:    10-232x faster
-    AOT compile:   similar to Native JIT
+ENGINES:
+    adesh run app.adesh                       interpreter (default)
+    adesh run --njit app.adesh                machine code, with Cranelift
+    adesh run --adesh-njit app.adesh          machine code, with Adesh's generator
+    adesh build app.adesh -o app              native executable
+    adesh run --wasm app.adesh                WebAssembly, for a subset
 
-NATIVE JIT FEATURES:
-    - LIR compiled to native machine code at runtime (Cranelift)
-    - Function-pointer execution with zero interpretation overhead
-    - 71% instruction coverage (46/65 LIR instructions)
-    - Loops (for, while, do-while), strings, malloc/free and pointers
-    - Arithmetic, bitwise, and comparison operations
-    - Ownership/borrowing support (Arc operations)
-
-WHEN TO USE NATIVE JIT:
-    Loop-heavy algorithms, array processing, math-intensive code, string
-    operations, memory-intensive workloads, performance-critical code paths,
-    and real-time systems (deterministic execution).
-
-FFI:
-    See `adesh compile-aot --help` for C/C++ interop, type mappings, header
-    generation, and linking examples."#;
-    page("language", "type system, memory model, and backends", body)
+C:
+    extern "C" fn abs(n: i32) -> i32;
+    `adesh compile-aot --help` has more on C types and headers."#;
+    page("language", "types, memory, errors and engines", body)
 }
 
 /// Locate the bundled `skills/SKILLS.md` index file, if present.

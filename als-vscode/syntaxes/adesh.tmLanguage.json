@@ -3,29 +3,59 @@
   "name": "Adesh",
   "scopeName": "source.adesh",
   "patterns": [
-    { "include": "#comments" },
-    { "include": "#strings" },
-    { "include": "#numbers" },
-    { "include": "#ownership-keywords" },
-    { "include": "#arc-keywords" },
-    { "include": "#memory-keywords" },
-    { "include": "#unsafe-block" },
-    { "include": "#region-block" },
-    { "include": "#borrow-operators" },
-    { "include": "#keywords" },
-    { "include": "#operators" },
-    { "include": "#functions" },
-    { "include": "#classes" },
-    { "include": "#types" },
-    { "include": "#variables" },
-    { "include": "#constants" }
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#decorators"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#types-after"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#calls"
+    },
+    {
+      "include": "#members"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
   ],
   "repository": {
     "comments": {
       "patterns": [
         {
-          "name": "comment.line.double-slash.adesh",
-          "match": "//.*$"
+          "name": "comment.block.documentation.adesh",
+          "begin": "/\\*\\*(?!/)",
+          "end": "\\*/",
+          "patterns": [
+            {
+              "name": "storage.type.class.doc.adesh",
+              "match": "@\\w+"
+            }
+          ]
         },
         {
           "name": "comment.block.adesh",
@@ -33,20 +63,26 @@
           "end": "\\*/"
         },
         {
-          "name": "comment.block.documentation.adesh",
-          "begin": "/\\*\\*",
-          "end": "\\*/",
-          "patterns": [
-            {
-              "name": "keyword.other.documentation.adesh",
-              "match": "@(param|returns?|throws?|example|deprecated|since|see|author)\\b"
-            }
-          ]
+          "name": "comment.line.documentation.adesh",
+          "match": "///.*$"
+        },
+        {
+          "name": "comment.line.double-slash.adesh",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.line.number-sign.adesh",
+          "match": "#(?!\\[).*$"
         }
       ]
     },
     "strings": {
       "patterns": [
+        {
+          "name": "string.quoted.other.raw.adesh",
+          "begin": "\\b[rR](#*)\"",
+          "end": "\"\\1"
+        },
         {
           "name": "string.quoted.double.adesh",
           "begin": "\"",
@@ -54,28 +90,13 @@
           "patterns": [
             {
               "name": "constant.character.escape.adesh",
-              "match": "\\\\."
-            },
-            {
-              "name": "meta.embedded.expression.adesh",
-              "begin": "\\$\\{",
-              "end": "\\}",
-              "patterns": [
-                { "include": "$self" }
-              ]
+              "match": "\\\\(?:x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\}|u[0-9A-Fa-f]{4}|.)"
             }
           ]
         },
         {
           "name": "string.quoted.single.adesh",
-          "begin": "'",
-          "end": "'",
-          "patterns": [
-            {
-              "name": "constant.character.escape.adesh",
-              "match": "\\\\."
-            }
-          ]
+          "match": "'(?:\\\\(?:x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\}|.)|[^'\\\\])'"
         },
         {
           "name": "string.template.adesh",
@@ -84,17 +105,45 @@
           "patterns": [
             {
               "name": "constant.character.escape.adesh",
-              "match": "\\\\."
+              "match": "\\\\(?:x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\}|u[0-9A-Fa-f]{4}|.)"
             },
             {
-              "name": "meta.embedded.expression.adesh",
+              "name": "meta.embedded.adesh",
+              "contentName": "source.adesh",
               "begin": "\\$\\{",
               "end": "\\}",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.definition.template-expression.begin.adesh"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.definition.template-expression.end.adesh"
+                }
+              },
               "patterns": [
-                { "include": "$self" }
+                {
+                  "include": "#braces"
+                },
+                {
+                  "include": "$self"
+                }
               ]
             }
           ]
+        }
+      ]
+    },
+    "braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#braces"
+        },
+        {
+          "include": "$self"
         }
       ]
     },
@@ -102,244 +151,165 @@
       "patterns": [
         {
           "name": "constant.numeric.hex.adesh",
-          "match": "\\b0[xX][0-9a-fA-F_]+\\b"
+          "match": "\\b0[xX][0-9A-Fa-f_]+(?:[ui](?:8|16|32|64|128)|f(?:32|64)|n|j)?\\b"
         },
         {
           "name": "constant.numeric.binary.adesh",
-          "match": "\\b0[bB][01_]+\\b"
+          "match": "\\b0[bB][01_]+(?:[ui](?:8|16|32|64|128)|f(?:32|64)|n|j)?\\b"
         },
         {
           "name": "constant.numeric.octal.adesh",
-          "match": "\\b0[oO][0-7_]+\\b"
+          "match": "\\b0[oO][0-7_]+(?:[ui](?:8|16|32|64|128)|f(?:32|64)|n|j)?\\b"
         },
         {
-          "name": "constant.numeric.float.adesh",
-          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9_]+)?\\b"
-        },
-        {
-          "name": "constant.numeric.complex.adesh",
-          "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?j\\b"
-        },
-        {
-          "name": "constant.numeric.typed.adesh",
-          "match": "\\b[0-9][0-9_]*(u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|f32|f64)\\b"
-        },
-        {
-          "name": "constant.numeric.integer.adesh",
-          "match": "\\b[0-9][0-9_]*\\b"
+          "name": "constant.numeric.adesh",
+          "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9_]+)?(?:[ui](?:8|16|32|64|128)|f(?:32|64)|n|j)?\\b"
         }
       ]
     },
-    "ownership-keywords": {
+    "decorators": {
+      "match": "(@)([A-Za-z_]\\w*)",
+      "captures": {
+        "1": {
+          "name": "punctuation.decorator.adesh"
+        },
+        "2": {
+          "name": "entity.name.function.decorator.adesh"
+        }
+      }
+    },
+    "declarations": {
       "patterns": [
         {
-          "name": "keyword.other.ownership.adesh",
-          "match": "\\b(owned|borrowed|shared|unique|noalias|move|transfer|copy)\\b"
+          "match": "(?<!\\.)\\b(fn)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.adesh"
+            },
+            "2": {
+              "name": "entity.name.function.adesh"
+            }
+          }
         },
         {
-          "name": "keyword.control.borrow.adesh",
-          "match": "\\b(borrow|borrow_mut|endborrow)\\b"
+          "match": "(?<!\\.)\\b(decorator)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.decorator.adesh"
+            },
+            "2": {
+              "name": "entity.name.function.decorator.adesh"
+            }
+          }
         },
         {
-          "name": "keyword.control.drop.adesh",
-          "match": "\\b(drop|destroy)\\b"
+          "match": "(?<!\\.)\\b(class|struct|enum|interface|type)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.$1.adesh"
+            },
+            "2": {
+              "name": "entity.name.type.adesh"
+            }
+          }
+        },
+        {
+          "match": "(?<!\\.)\\b(extend)(?:\\s+(on))?\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.extend.adesh"
+            },
+            "2": {
+              "name": "storage.type.extend.adesh"
+            },
+            "3": {
+              "name": "entity.name.type.adesh"
+            }
+          }
+        },
+        {
+          "match": "(?<!\\.)\\b(extends|implements|new)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.adesh"
+            },
+            "2": {
+              "name": "entity.name.type.adesh"
+            }
+          }
+        },
+        {
+          "match": "(?<!\\.)\\b(region)\\s+([A-Za-z_]\\w*)(?=\\s*\\{)",
+          "captures": {
+            "1": {
+              "name": "storage.type.region.adesh"
+            },
+            "2": {
+              "name": "entity.name.section.adesh"
+            }
+          }
+        },
+        {
+          "match": "(?<!\\.)\\b(const)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.adesh"
+            },
+            "2": {
+              "name": "variable.other.constant.adesh"
+            }
+          }
         }
       ]
     },
-    "arc-keywords": {
-      "name": "keyword.other.arc.adesh",
-      "match": "\\b(share|strong|weak)\\b"
-    },
-    "memory-keywords": {
-      "patterns": [
-        {
-          "name": "keyword.other.memory.adesh",
-          "match": "\\b(alloc|free|alloc_typed|ptr_offset|ptr_read|ptr_write|heap|stack|region|arena)\\b"
+    "types-after": {
+      "match": "(?<=[\\w\\)])(\\??\\s*:|\\s*->)\\s*([A-Z]\\w*)",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.type.annotation.adesh"
         },
-        {
-          "name": "keyword.other.pointer.adesh",
-          "match": "\\b(ptr|deref|addr|sizeof|alignof|offsetof)\\b"
+        "2": {
+          "name": "entity.name.type.adesh"
         }
-      ]
-    },
-    "unsafe-block": {
-      "patterns": [
-        {
-          "name": "meta.unsafe.adesh",
-          "begin": "\\b(unsafe)\\s*\\{",
-          "beginCaptures": {
-            "1": { "name": "keyword.control.unsafe.adesh" }
-          },
-          "end": "\\}",
-          "patterns": [
-            { "include": "$self" }
-          ]
-        },
-        {
-          "name": "keyword.control.unsafe.adesh",
-          "match": "\\b(unsafe)\\b"
-        }
-      ]
-    },
-    "region-block": {
-      "patterns": [
-        {
-          "name": "meta.region.adesh",
-          "begin": "\\b(region)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*\\{",
-          "beginCaptures": {
-            "1": { "name": "keyword.control.region.adesh" },
-            "2": { "name": "entity.name.region.adesh" }
-          },
-          "end": "\\}",
-          "patterns": [
-            { "include": "$self" }
-          ]
-        }
-      ]
-    },
-    "borrow-operators": {
-      "patterns": [
-        {
-          "name": "keyword.operator.borrow.mutable.adesh",
-          "match": "&mut\\b"
-        },
-        {
-          "name": "keyword.operator.borrow.shared.adesh",
-          "match": "&(?!&)"
-        },
-        {
-          "name": "keyword.operator.dereference.adesh",
-          "match": "\\*(?=[a-zA-Z_])"
-        }
-      ]
+      }
     },
     "keywords": {
       "patterns": [
         {
           "name": "keyword.control.adesh",
-          "match": "\\b(if|else|elif|while|do|for|in|return|break|continue|try|catch|throw|delete|match|await|yield|defer|panic|unreachable|true|false|null|nil|none|None|this|super|self|Self)\\b"
+          "match": "(?<!\\.)\\b(return|if|else|elif|do|while|break|continue|jump|for|in|of|try|catch|throw|match|await|defer|spawn|import|export|from|as|default)\\b"
         },
         {
-          "name": "keyword.declaration.adesh",
-          "match": "\\b(let|const|test|fn|class|extend|enum|interface|struct|type|async|pub|mut|decorator|sealed)\\b"
-        },
-        {
-          "name": "keyword.other.adesh",
-          "match": "\\b(import|export|from|as|raw|new|extends|implements|static|abstract|where|is|typeof|sizeof|alignof|get|set|on)\\b"
+          "name": "storage.type.adesh",
+          "match": "(?<!\\.)\\b(let|const|fn|class|struct|enum|interface|type|decorator|test|extend|on|operator|constructor|get|set|region)\\b"
         },
         {
           "name": "storage.modifier.adesh",
-          "match": "\\b(public|private|protected|readonly|override|virtual|final|inline|extern|volatile)\\b"
+          "match": "(?<!\\.)\\b(abstract|sealed|static|readonly|private|protected|public|pub|extends|implements|extern|async|raw|thread_local|atomic|share|strong|weak)\\b"
         },
         {
-          "name": "keyword.control.loop-label.adesh",
-          "match": "'[a-zA-Z_][a-zA-Z0-9_]*:"
+          "name": "keyword.other.unsafe.adesh",
+          "match": "(?<!\\.)\\b(unsafe|alloc|free)\\b"
         },
         {
-          "name": "meta.decorator.adesh",
-          "match": "@[a-zA-Z_][a-zA-Z0-9_]*",
-          "captures": {
-            "0": { "name": "entity.name.function.decorator.adesh" }
-          }
-        }
-      ]
-    },
-    "operators": {
-      "patterns": [
-        {
-          "name": "keyword.operator.pipe.adesh",
-          "match": "\\|>"
+          "name": "keyword.operator.word.adesh",
+          "match": "(?<!\\.)\\b(and|or|not|instanceof|typeof|new)\\b"
         },
         {
-          "name": "keyword.operator.logical.adesh",
-          "match": "(&&|\\|\\||!)"
+          "name": "keyword.control.decorator-phase.adesh",
+          "match": "(?<!\\.)\\b(compile|runtime|typecheck|emit)(?=\\s*\\(\\s*\\w+\\s*\\)\\s*\\{)|\\b(require)(?=\\s+unsafe\\b)"
         },
         {
-          "name": "keyword.operator.assignment.adesh",
-          "match": "(=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|<<=|>>=)"
+          "name": "keyword.other.reserved.adesh",
+          "match": "(?<!\\.)\\b(vec|ignore|expect_fail)\\b"
         },
         {
-          "name": "keyword.operator.comparison.adesh",
-          "match": "(===|==|!=|<=|>=|<|>)"
+          "name": "variable.language.adesh",
+          "match": "(?<!\\.)\\b(this|self|super)\\b"
         },
         {
-          "name": "keyword.operator.arithmetic.adesh",
-          "match": "(\\+|-|\\*|/|%|\\^)"
-        },
-        {
-          "name": "keyword.operator.bitwise.adesh",
-          "match": "(&|\\||\\^|~|<<|>>)"
-        },
-        {
-          "name": "keyword.operator.range.adesh",
-          "match": "(\\.\\.|\\.\\.=)"
-        },
-        {
-          "name": "keyword.operator.optional.adesh",
-          "match": "(\\?\\.)"
-        },
-        {
-          "name": "keyword.operator.spread.adesh",
-          "match": "(\\.\\.\\.)"
-        },
-        {
-          "name": "keyword.operator.arrow.adesh",
-          "match": "(->|=>)"
-        }
-      ]
-    },
-    "functions": {
-      "patterns": [
-        {
-          "name": "support.function.builtin.adesh",
-          "match": "\\b(assert|assert_eq|assert_ne)\\b(?=\\s*\\()"
-        },
-        {
-          "name": "meta.function.definition.unsafe_fn.adesh",
-          "match": "\\b(unsafe)\\s+(fn)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*(<[^>]*>)?\\s*(?=\\()",
-          "captures": {
-            "1": { "name": "keyword.control.unsafe.adesh" },
-            "2": { "name": "keyword.declaration.adesh" },
-            "3": { "name": "entity.name.function.adesh" },
-            "4": { "name": "meta.generic.adesh" }
-          }
-        },
-        {
-          "name": "meta.function.definition.adesh",
-          "match": "\\b(fn)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*(<[^>]*>)?\\s*(?=\\()",
-          "captures": {
-            "1": { "name": "keyword.declaration.adesh" },
-            "2": { "name": "entity.name.function.adesh" },
-            "3": { "name": "meta.generic.adesh" }
-          }
-        },
-        {
-          "name": "meta.function.definition.unsafe.adesh",
-          "match": "\\b(fn)\\s+([a-zA-Z_][a-zA-Z0-9_]*)\\s*(<[^>]*>)?\\s*\\([^)]*\\)\\s*(->\\s*[^{]+)?\\s*(unsafe)\\s*(?=\\{)",
-          "captures": {
-            "1": { "name": "keyword.declaration.adesh" },
-            "2": { "name": "entity.name.function.adesh" },
-            "3": { "name": "meta.generic.adesh" },
-            "4": { "name": "entity.name.type.adesh" },
-            "5": { "name": "keyword.control.unsafe.adesh" }
-          }
-        },
-        {
-          "name": "entity.name.function.adesh",
-          "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()"
-        }
-      ]
-    },
-    "classes": {
-      "patterns": [
-        {
-          "name": "meta.class.definition.adesh",
-          "match": "\\b(class|interface|enum|struct)\\s+([A-Z][a-zA-Z0-9_]*)\\s*(<[^>]*>)?",
-          "captures": {
-            "1": { "name": "keyword.declaration.adesh" },
-            "2": { "name": "entity.name.type.class.adesh" },
-            "3": { "name": "meta.generic.adesh" }
-          }
+          "name": "constant.language.adesh",
+          "match": "(?<!\\.)\\b(true|false|null)\\b"
         }
       ]
     },
@@ -347,47 +317,120 @@
       "patterns": [
         {
           "name": "support.type.primitive.adesh",
-          "match": "\\b(int|i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|f32|f64|float|double|bool|string|str|char|tuple|set|object|map|complex|void|any|never|unknown)\\b"
-        },
-        {
-          "name": "keyword.operator.type.union.adesh",
-          "match": "\\|"
-        },
-        {
-          "name": "support.type.pointer.adesh",
-          "match": "\\*[a-zA-Z_][a-zA-Z0-9_]*"
-        },
-        {
-          "name": "entity.name.type.adesh",
-          "match": "\\b[A-Z][a-zA-Z0-9_]*\\b"
+          "match": "(?<!\\.)\\b(int|uint|Int|i8|i16|i32|i64|i128|u8|u16|u32|u64|u128|f32|f64|float|number|bigint|bool|string|char|complex|void|any|never|tuple|object)\\b(?!\\s*:)"
         }
       ]
     },
-    "variables": {
+    "calls": {
       "patterns": [
         {
-          "name": "variable.language.adesh",
-          "match": "\\b(this|super|self|Self)\\b"
+          "name": "entity.name.type.adesh",
+          "match": "\\b[A-Z]\\w*(?=\\s*(?:\\.|\\{\\s*\\w+\\s*:|\\())"
         },
         {
-          "name": "variable.other.adesh",
-          "match": "\\b[a-z_][a-zA-Z0-9_]*\\b"
+          "name": "entity.name.function.adesh",
+          "match": "\\b[A-Za-z_]\\w*(?=\\s*(?:<[\\w,\\s]+>)?\\()"
+        }
+      ]
+    },
+    "members": {
+      "patterns": [
+        {
+          "match": "(\\?\\.|(?<!\\.)\\.)(proceed)(?=\\s*\\()",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.adesh"
+            },
+            "2": {
+              "name": "keyword.control.decorator-phase.adesh"
+            }
+          }
+        },
+        {
+          "match": "(\\?\\.|(?<!\\.)\\.)([A-Za-z_]\\w*)(?=\\s*(?:<[\\w,\\s]+>)?\\()",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.adesh"
+            },
+            "2": {
+              "name": "entity.name.function.member.adesh"
+            }
+          }
+        },
+        {
+          "match": "(\\?\\.|(?<!\\.)\\.)([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.adesh"
+            },
+            "2": {
+              "name": "variable.other.property.adesh"
+            }
+          }
         }
       ]
     },
     "constants": {
+      "name": "variable.other.constant.adesh",
+      "match": "\\b[A-Z][A-Z0-9_]+\\b"
+    },
+    "operators": {
       "patterns": [
         {
-          "name": "constant.language.adesh",
-          "match": "\\b(true|false|null|nil|none|None)\\b"
+          "name": "keyword.operator.spread.adesh",
+          "match": "\\.\\.\\."
         },
         {
-          "name": "support.constant.adesh",
-          "match": "\\b(Math|time|console|fs|io)\\b"
+          "name": "keyword.operator.range.adesh",
+          "match": "\\.\\.=?"
         },
         {
-          "name": "constant.other.caps.adesh",
-          "match": "\\b[A-Z][A-Z0-9_]+\\b"
+          "name": "storage.type.function.arrow.adesh",
+          "match": "=>|->"
+        },
+        {
+          "name": "keyword.operator.comparison.adesh",
+          "match": "===|!==|==|!=|<=|>=|<(?!<)|>(?!>)"
+        },
+        {
+          "name": "keyword.operator.assignment.compound.adesh",
+          "match": "(?:\\*\\*|<<|>>|\\?\\?|&&|\\|\\||[+\\-*/%&|^])="
+        },
+        {
+          "name": "keyword.operator.logical.adesh",
+          "match": "&&|\\|\\||\\?\\?|!"
+        },
+        {
+          "name": "keyword.operator.increment.adesh",
+          "match": "\\+\\+|--"
+        },
+        {
+          "name": "keyword.operator.arithmetic.adesh",
+          "match": "\\*\\*|~/|[+\\-*/%]"
+        },
+        {
+          "name": "keyword.operator.bitwise.adesh",
+          "match": "<<|>>|[&|^~]"
+        },
+        {
+          "name": "keyword.operator.assignment.adesh",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.ternary.adesh",
+          "match": "[?:]"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.terminator.statement.adesh",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.separator.comma.adesh",
+          "match": ","
         }
       ]
     }

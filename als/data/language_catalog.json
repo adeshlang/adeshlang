@@ -1,0 +1,7522 @@
+{
+  "keywords": [
+    "type",
+    "abstract",
+    "sealed",
+    "interface",
+    "implements",
+    "struct",
+    "enum",
+    "let",
+    "const",
+    "fn",
+    "return",
+    "if",
+    "else",
+    "elif",
+    "do",
+    "while",
+    "break",
+    "continue",
+    "jump",
+    "extend",
+    "extends",
+    "extern",
+    "private",
+    "protected",
+    "public",
+    "pub",
+    "super",
+    "on",
+    "for",
+    "in",
+    "of",
+    "true",
+    "false",
+    "null",
+    "and",
+    "or",
+    "not",
+    "instanceof",
+    "typeof",
+    "class",
+    "new",
+    "this",
+    "self",
+    "uint",
+    "int",
+    "Int",
+    "static",
+    "constructor",
+    "get",
+    "set",
+    "operator",
+    "import",
+    "as",
+    "export",
+    "from",
+    "default",
+    "try",
+    "catch",
+    "throw",
+    "async",
+    "await",
+    "spawn",
+    "match",
+    "decorator",
+    "readonly",
+    "thread_local",
+    "atomic",
+    "raw",
+    "vec",
+    "region",
+    "defer",
+    "unsafe",
+    "share",
+    "strong",
+    "weak",
+    "alloc",
+    "free",
+    "compile",
+    "runtime",
+    "typecheck",
+    "emit",
+    "require",
+    "proceed",
+    "test",
+    "ignore",
+    "expect_fail"
+  ],
+  "decorators": {
+    "benchmark": "Measure and report execution time",
+    "deprecated": "Mark function as deprecated with optional message",
+    "memoize": "Memoize function results (automatic caching)",
+    "no_extend": "Prevent extending the marked type with extend blocks",
+    "retry": "Add automatic retry logic to function",
+    "timeout": "Add automatic timeout protection to function",
+    "trace": "Trace function calls with arguments and return values"
+  },
+  "array_methods": [
+    "append",
+    "capacity",
+    "clear",
+    "concat",
+    "contains",
+    "count",
+    "distinct",
+    "every",
+    "extend",
+    "filter",
+    "find",
+    "findIndex",
+    "first",
+    "flat",
+    "forEach",
+    "includes",
+    "index",
+    "indexOf",
+    "insert",
+    "join",
+    "last",
+    "lastIndexOf",
+    "len",
+    "length",
+    "map",
+    "max",
+    "metadata_size",
+    "min",
+    "pop",
+    "push",
+    "reduce",
+    "remove",
+    "reverse",
+    "set_index",
+    "shift",
+    "slice",
+    "some",
+    "sort",
+    "sum",
+    "toSet",
+    "toString",
+    "toTuple",
+    "unshift"
+  ],
+  "string_methods": [
+    "capitalize",
+    "charAt",
+    "chars",
+    "contains",
+    "endsWith",
+    "includes",
+    "index",
+    "indexOf",
+    "isAlphabetic",
+    "isAlphanumeric",
+    "isAscii",
+    "isEmpty",
+    "isNumeric",
+    "is_alphabetic",
+    "is_alphanumeric",
+    "is_ascii",
+    "is_empty",
+    "is_numeric",
+    "join",
+    "lastIndexOf",
+    "len",
+    "length",
+    "lines",
+    "padEnd",
+    "padStart",
+    "repeat",
+    "replace",
+    "reverse",
+    "slice",
+    "split",
+    "startsWith",
+    "substr",
+    "substring",
+    "toLowerCase",
+    "toString",
+    "toUpperCase",
+    "trim",
+    "trimEnd",
+    "trimStart"
+  ],
+  "globals": {
+    "Array": {
+      "kind": "function"
+    },
+    "Collections": {
+      "kind": "function",
+      "doc": "Collections standard library namespace"
+    },
+    "Date": {
+      "kind": "function",
+      "doc": "Construct a Date-like object"
+    },
+    "Dict": {
+      "kind": "function"
+    },
+    "Env": {
+      "kind": "function",
+      "doc": "Env namespace for environment helpers"
+    },
+    "Err": {
+      "kind": "function"
+    },
+    "Error": {
+      "kind": "class",
+      "doc": "Create error instance"
+    },
+    "File": {
+      "kind": "function",
+      "doc": "File namespace with RAII-managed open/release"
+    },
+    "IoError": {
+      "kind": "class"
+    },
+    "JSON": {
+      "kind": "module",
+      "members": {
+        "array": {
+          "kind": "function"
+        },
+        "decode": {
+          "kind": "function"
+        },
+        "encode": {
+          "kind": "function"
+        },
+        "from": {
+          "kind": "function"
+        },
+        "isValid": {
+          "kind": "function"
+        },
+        "minify": {
+          "kind": "function"
+        },
+        "object": {
+          "kind": "function"
+        },
+        "parse": {
+          "kind": "function"
+        },
+        "parseBytes": {
+          "kind": "function"
+        },
+        "parseFile": {
+          "kind": "function"
+        },
+        "pretty": {
+          "kind": "function"
+        },
+        "stringify": {
+          "kind": "function"
+        },
+        "stringifyBytes": {
+          "kind": "function"
+        },
+        "stringifyCompact": {
+          "kind": "function"
+        },
+        "stringifyFile": {
+          "kind": "function"
+        },
+        "stringifyPretty": {
+          "kind": "function"
+        },
+        "tryParse": {
+          "kind": "function"
+        }
+      }
+    },
+    "LexicalError": {
+      "kind": "class"
+    },
+    "List": {
+      "kind": "function"
+    },
+    "Map": {
+      "kind": "function"
+    },
+    "None": {
+      "kind": "function"
+    },
+    "Ok": {
+      "kind": "function"
+    },
+    "Option": {
+      "kind": "enum"
+    },
+    "ParseError": {
+      "kind": "class"
+    },
+    "Path": {
+      "kind": "function",
+      "doc": "Path namespace for string path helpers"
+    },
+    "Process": {
+      "kind": "function",
+      "doc": "Process namespace for identity helpers"
+    },
+    "Promise": {
+      "kind": "function",
+      "doc": "Construct a Promise from executor"
+    },
+    "Regex": {
+      "kind": "function",
+      "doc": "Regex namespace for regular expressions"
+    },
+    "Result": {
+      "kind": "enum"
+    },
+    "RuntimeError": {
+      "kind": "class"
+    },
+    "STD": {
+      "kind": "module",
+      "members": {
+        "bit_clear": {
+          "kind": "function"
+        },
+        "bit_count": {
+          "kind": "function"
+        },
+        "bit_extract": {
+          "kind": "function"
+        },
+        "bit_insert": {
+          "kind": "function"
+        },
+        "bit_mask": {
+          "kind": "function"
+        },
+        "bit_mask_at": {
+          "kind": "function"
+        },
+        "bit_set": {
+          "kind": "function"
+        },
+        "bit_test": {
+          "kind": "function"
+        },
+        "bit_toggle": {
+          "kind": "function"
+        },
+        "bit_width": {
+          "kind": "function"
+        },
+        "byte_swap": {
+          "kind": "function"
+        },
+        "leading_ones": {
+          "kind": "function"
+        },
+        "leading_zeros": {
+          "kind": "function"
+        },
+        "reverse_bits": {
+          "kind": "function"
+        },
+        "rotate_left": {
+          "kind": "function"
+        },
+        "rotate_right": {
+          "kind": "function"
+        },
+        "trailing_ones": {
+          "kind": "function"
+        },
+        "trailing_zeros": {
+          "kind": "function"
+        }
+      }
+    },
+    "Set": {
+      "kind": "function"
+    },
+    "Some": {
+      "kind": "function"
+    },
+    "Std": {
+      "kind": "module",
+      "members": {
+        "bit_clear": {
+          "kind": "function"
+        },
+        "bit_count": {
+          "kind": "function"
+        },
+        "bit_extract": {
+          "kind": "function"
+        },
+        "bit_insert": {
+          "kind": "function"
+        },
+        "bit_mask": {
+          "kind": "function"
+        },
+        "bit_mask_at": {
+          "kind": "function"
+        },
+        "bit_set": {
+          "kind": "function"
+        },
+        "bit_test": {
+          "kind": "function"
+        },
+        "bit_toggle": {
+          "kind": "function"
+        },
+        "bit_width": {
+          "kind": "function"
+        },
+        "byte_swap": {
+          "kind": "function"
+        },
+        "leading_ones": {
+          "kind": "function"
+        },
+        "leading_zeros": {
+          "kind": "function"
+        },
+        "reverse_bits": {
+          "kind": "function"
+        },
+        "rotate_left": {
+          "kind": "function"
+        },
+        "rotate_right": {
+          "kind": "function"
+        },
+        "trailing_ones": {
+          "kind": "function"
+        },
+        "trailing_zeros": {
+          "kind": "function"
+        }
+      }
+    },
+    "Time": {
+      "kind": "function",
+      "doc": "Time namespace for wall/monotonic clocks"
+    },
+    "Tuple": {
+      "kind": "function"
+    },
+    "TypeError": {
+      "kind": "class"
+    },
+    "UserError": {
+      "kind": "class"
+    },
+    "alloc": {
+      "kind": "function",
+      "doc": "Classification of value allocation kind"
+    },
+    "arc_clone": {
+      "kind": "function"
+    },
+    "arc_drop": {
+      "kind": "function"
+    },
+    "arc_get": {
+      "kind": "function"
+    },
+    "arc_new": {
+      "kind": "function"
+    },
+    "arc_set": {
+      "kind": "function"
+    },
+    "arc_strong_count": {
+      "kind": "function"
+    },
+    "arc_weak_count": {
+      "kind": "function"
+    },
+    "arg": {
+      "kind": "function"
+    },
+    "argGet": {
+      "kind": "function",
+      "doc": "Get flag value with default"
+    },
+    "argHas": {
+      "kind": "function",
+      "doc": "Check if flag present"
+    },
+    "argc": {
+      "kind": "function"
+    },
+    "args": {
+      "kind": "function",
+      "doc": "Raw argv as array"
+    },
+    "argsCount": {
+      "kind": "function",
+      "doc": "Argument count"
+    },
+    "argsIndexOf": {
+      "kind": "function",
+      "doc": "Find index of arg"
+    },
+    "argsJoin": {
+      "kind": "function",
+      "doc": "Join argv with separator"
+    },
+    "argsSlice": {
+      "kind": "function",
+      "doc": "Slice argv from index"
+    },
+    "argv": {
+      "kind": "function"
+    },
+    "assert": {
+      "kind": "function"
+    },
+    "assert_eq": {
+      "kind": "function"
+    },
+    "assert_ne": {
+      "kind": "function"
+    },
+    "assume_valid": {
+      "kind": "function"
+    },
+    "atp_connect": {
+      "kind": "function",
+      "doc": "Connect to an ATP server"
+    },
+    "atp_default_config": {
+      "kind": "function",
+      "doc": "Get default ATP config"
+    },
+    "atp_generate_identity_key": {
+      "kind": "function",
+      "doc": "Generate Ed25519 identity key"
+    },
+    "atp_get_public_key": {
+      "kind": "function",
+      "doc": "Get Ed25519 public key from private key"
+    },
+    "atp_listen": {
+      "kind": "function",
+      "doc": "Listen for ATP connections"
+    },
+    "benchmark": {
+      "kind": "function",
+      "doc": "Measure and report execution time"
+    },
+    "bool": {
+      "kind": "function"
+    },
+    "boolean": {
+      "kind": "value"
+    },
+    "borrow_immut": {
+      "kind": "function"
+    },
+    "borrow_mut": {
+      "kind": "function"
+    },
+    "borrow_release": {
+      "kind": "function"
+    },
+    "capacity": {
+      "kind": "function",
+      "doc": "Get capacity of a dynamic array"
+    },
+    "char": {
+      "kind": "value"
+    },
+    "clearInterval": {
+      "kind": "function",
+      "doc": "Cancel interval by id"
+    },
+    "clearTimeout": {
+      "kind": "function",
+      "doc": "Cancel timeout by id"
+    },
+    "clock": {
+      "kind": "function",
+      "doc": "High-resolution monotonic time in seconds"
+    },
+    "complex": {
+      "kind": "function",
+      "doc": "Construct complex number"
+    },
+    "concat": {
+      "kind": "function"
+    },
+    "delay": {
+      "kind": "function",
+      "doc": "Resolve after ms"
+    },
+    "deprecated": {
+      "kind": "function",
+      "doc": "Mark function as deprecated with optional message"
+    },
+    "dns_discover": {
+      "kind": "function",
+      "doc": "Discover services using DNS SRV lookup"
+    },
+    "dns_query": {
+      "kind": "function",
+      "doc": "Query DNS records for a hostname and type"
+    },
+    "dns_resolve": {
+      "kind": "function",
+      "doc": "Resolve a hostname to list of IP addresses"
+    },
+    "dns_reverse_lookup": {
+      "kind": "function",
+      "doc": "Perform reverse DNS lookup for an IP address"
+    },
+    "env": {
+      "kind": "function",
+      "doc": "Get environment variable"
+    },
+    "envAll": {
+      "kind": "function",
+      "doc": "Get all environment variables"
+    },
+    "envClear": {
+      "kind": "function",
+      "doc": "Clear runtime environment variables"
+    },
+    "envCommandLine": {
+      "kind": "function",
+      "doc": "Full command line string"
+    },
+    "envCount": {
+      "kind": "function",
+      "doc": "Count environment variables"
+    },
+    "envFileGet": {
+      "kind": "function",
+      "doc": "Get key from .env file"
+    },
+    "envFilter": {
+      "kind": "function",
+      "doc": "Filter environment variables by prefix"
+    },
+    "envFromFile": {
+      "kind": "function",
+      "doc": "Read .env file to object"
+    },
+    "envGet": {
+      "kind": "function",
+      "doc": "Get environment variable with default"
+    },
+    "envGetMany": {
+      "kind": "function",
+      "doc": "Get multiple environment variables"
+    },
+    "envHas": {
+      "kind": "function",
+      "doc": "Check environment variable presence"
+    },
+    "envPlatformInfo": {
+      "kind": "function",
+      "doc": "Get platform and OS metadata"
+    },
+    "envRemove": {
+      "kind": "function",
+      "doc": "Remove environment variable"
+    },
+    "envRuntimeAll": {
+      "kind": "function",
+      "doc": "Get runtime env object"
+    },
+    "envRuntimeGet": {
+      "kind": "function",
+      "doc": "Get runtime env variable"
+    },
+    "envRuntimeHas": {
+      "kind": "function",
+      "doc": "Check runtime env presence"
+    },
+    "envRuntimeLoad": {
+      "kind": "function",
+      "doc": "Load runtime env from object or file"
+    },
+    "envSet": {
+      "kind": "function",
+      "doc": "Set environment variable"
+    },
+    "envSetCurrentDir": {
+      "kind": "function",
+      "doc": "Set current working directory"
+    },
+    "envSetIfAbsent": {
+      "kind": "function",
+      "doc": "Set environment variable only if absent"
+    },
+    "envSystemInfo": {
+      "kind": "function",
+      "doc": "Comprehensive system information"
+    },
+    "envUserDir": {
+      "kind": "function",
+      "doc": "Get platform user directory"
+    },
+    "envUserInfo": {
+      "kind": "function",
+      "doc": "Current user details"
+    },
+    "eprint": {
+      "kind": "function",
+      "doc": "Print values to stderr"
+    },
+    "error": {
+      "kind": "class",
+      "doc": "Create error instance (alias)"
+    },
+    "execName": {
+      "kind": "function",
+      "doc": "Executable name"
+    },
+    "fileOpen": {
+      "kind": "function",
+      "doc": "Open a managed file descriptor with RAII __owner token"
+    },
+    "fileRelease": {
+      "kind": "function",
+      "doc": "Release/close a managed file descriptor"
+    },
+    "filter": {
+      "kind": "function",
+      "doc": "Filter array elements by predicate"
+    },
+    "first": {
+      "kind": "function"
+    },
+    "float": {
+      "kind": "function"
+    },
+    "free": {
+      "kind": "function"
+    },
+    "hasKey": {
+      "kind": "function",
+      "doc": "Check whether an object contains a key"
+    },
+    "input": {
+      "kind": "function"
+    },
+    "insert": {
+      "kind": "function"
+    },
+    "int": {
+      "kind": "function"
+    },
+    "io_bytes_concat": {
+      "kind": "function",
+      "doc": "Concatenate two byte arrays"
+    },
+    "io_pack_number": {
+      "kind": "function",
+      "doc": "Pack primitive number into byte array"
+    },
+    "io_slice_bytes": {
+      "kind": "function",
+      "doc": "Slice a byte array"
+    },
+    "io_stderr_write": {
+      "kind": "function",
+      "doc": "Write string to stderr"
+    },
+    "io_stdin_readchar": {
+      "kind": "function",
+      "doc": "Read character from stdin"
+    },
+    "io_stdin_readline": {
+      "kind": "function",
+      "doc": "Read line from stdin"
+    },
+    "io_stdout_write": {
+      "kind": "function",
+      "doc": "Write string to stdout"
+    },
+    "io_unpack_number": {
+      "kind": "function",
+      "doc": "Unpack primitive number from byte array"
+    },
+    "io_utf8_decode": {
+      "kind": "function",
+      "doc": "Decode byte array to UTF-8 string"
+    },
+    "io_utf8_encode": {
+      "kind": "function",
+      "doc": "Encode string to byte array"
+    },
+    "json_parse": {
+      "kind": "function",
+      "doc": "Parse JSON string into value"
+    },
+    "json_stringify": {
+      "kind": "function",
+      "doc": "Stringify value to JSON"
+    },
+    "last": {
+      "kind": "function"
+    },
+    "len": {
+      "kind": "function",
+      "doc": "Length of arrays, tuples, sets, strings, objects"
+    },
+    "makeChannel": {
+      "kind": "function"
+    },
+    "makeSet": {
+      "kind": "function",
+      "doc": "Construct set from array (alias)"
+    },
+    "map": {
+      "kind": "function",
+      "doc": "Map over array elements"
+    },
+    "memoize": {
+      "kind": "function",
+      "doc": "Memoize function results (automatic caching)"
+    },
+    "metadata_size": {
+      "kind": "function",
+      "doc": "Get metadata overhead of an array in bytes"
+    },
+    "net_interfaces": {
+      "kind": "function",
+      "doc": "Enumerate network interfaces"
+    },
+    "net_ip_parse": {
+      "kind": "function",
+      "doc": "Parse IP address string into IPAddress object"
+    },
+    "net_resolve": {
+      "kind": "function",
+      "doc": "Resolve hostname to list of IP addresses"
+    },
+    "net_socket_address_parse": {
+      "kind": "function",
+      "doc": "Parse formatted string into SocketAddress object"
+    },
+    "net_tcp_connect": {
+      "kind": "function",
+      "doc": "Connect to a TCP host and port"
+    },
+    "net_tcp_listen": {
+      "kind": "function",
+      "doc": "Listen for TCP connections on a host and port"
+    },
+    "net_udp_bind": {
+      "kind": "function",
+      "doc": "Bind a UDP socket on a host and port"
+    },
+    "no_extend": {
+      "kind": "function",
+      "doc": "Prevent extending the marked type with extend blocks"
+    },
+    "number": {
+      "kind": "value"
+    },
+    "parseArgs": {
+      "kind": "function",
+      "doc": "Parse argv into flags and positionals"
+    },
+    "parseFloat": {
+      "kind": "function"
+    },
+    "parseInt": {
+      "kind": "function"
+    },
+    "path_canonicalize": {
+      "kind": "function",
+      "doc": "Canonicalize path using filesystem"
+    },
+    "path_current": {
+      "kind": "function",
+      "doc": "Get current working directory"
+    },
+    "path_executable": {
+      "kind": "function",
+      "doc": "Get current executable path"
+    },
+    "path_home": {
+      "kind": "function",
+      "doc": "Get user home directory"
+    },
+    "path_is_windows": {
+      "kind": "function",
+      "doc": "Check if OS is Windows"
+    },
+    "path_sep": {
+      "kind": "function",
+      "doc": "Get main path separator"
+    },
+    "path_temp": {
+      "kind": "function",
+      "doc": "Get system temporary directory"
+    },
+    "pop": {
+      "kind": "function"
+    },
+    "print": {
+      "kind": "function",
+      "doc": "Print values to stdout with optional formatting"
+    },
+    "println": {
+      "kind": "function",
+      "doc": "Print values to stdout with newline"
+    },
+    "processCreateGroup": {
+      "kind": "function",
+      "doc": "Create process group"
+    },
+    "processExec": {
+      "kind": "function",
+      "doc": "Execute command"
+    },
+    "processGetInfo": {
+      "kind": "function",
+      "doc": "Get process info metrics"
+    },
+    "processGetTree": {
+      "kind": "function",
+      "doc": "Get process tree PIDs"
+    },
+    "processKill": {
+      "kind": "function",
+      "doc": "Kill a process"
+    },
+    "processKillGroup": {
+      "kind": "function",
+      "doc": "Kill process group"
+    },
+    "processReadBytes": {
+      "kind": "function",
+      "doc": "Read exact bytes from process stream"
+    },
+    "processReadLine": {
+      "kind": "function",
+      "doc": "Read line from process stdout/stderr"
+    },
+    "processReadStderr": {
+      "kind": "function",
+      "doc": "Read stderr bytes"
+    },
+    "processReadStdout": {
+      "kind": "function",
+      "doc": "Read stdout bytes"
+    },
+    "processRelease": {
+      "kind": "function",
+      "doc": "Release/abandon a process handle and reap the child"
+    },
+    "processRunGraph": {
+      "kind": "function",
+      "doc": "Run process graph DAG"
+    },
+    "processRunPipeline": {
+      "kind": "function",
+      "doc": "Run process pipeline"
+    },
+    "processSetLimits": {
+      "kind": "function",
+      "doc": "Set process resource limits"
+    },
+    "processSpawn": {
+      "kind": "function",
+      "doc": "Spawn a child process"
+    },
+    "processTerminate": {
+      "kind": "function",
+      "doc": "Terminate a process"
+    },
+    "processWait": {
+      "kind": "function",
+      "doc": "Wait for process completion"
+    },
+    "processWaitTimeout": {
+      "kind": "function",
+      "doc": "Wait with timeout"
+    },
+    "processWriteLine": {
+      "kind": "function",
+      "doc": "Write line to process stdin"
+    },
+    "processWriteStdin": {
+      "kind": "function",
+      "doc": "Write to process stdin"
+    },
+    "push": {
+      "kind": "function"
+    },
+    "range": {
+      "kind": "function"
+    },
+    "read_file": {
+      "kind": "function",
+      "doc": "Read file contents as string"
+    },
+    "reduce": {
+      "kind": "function",
+      "doc": "Reduce array elements"
+    },
+    "region_begin": {
+      "kind": "function"
+    },
+    "region_end": {
+      "kind": "function"
+    },
+    "remove": {
+      "kind": "function"
+    },
+    "retry": {
+      "kind": "function",
+      "doc": "Add automatic retry logic to function"
+    },
+    "reverse": {
+      "kind": "function"
+    },
+    "set": {
+      "kind": "function",
+      "doc": "Construct set from array"
+    },
+    "setInterval": {
+      "kind": "function",
+      "doc": "Schedule repeating callback"
+    },
+    "setTimeout": {
+      "kind": "function",
+      "doc": "Schedule callback after ms"
+    },
+    "sizeof": {
+      "kind": "function"
+    },
+    "sleep": {
+      "kind": "function",
+      "doc": "Sleep for ms then resolve"
+    },
+    "std": {
+      "kind": "module",
+      "members": {
+        "bit_clear": {
+          "kind": "function"
+        },
+        "bit_count": {
+          "kind": "function"
+        },
+        "bit_extract": {
+          "kind": "function"
+        },
+        "bit_insert": {
+          "kind": "function"
+        },
+        "bit_mask": {
+          "kind": "function"
+        },
+        "bit_mask_at": {
+          "kind": "function"
+        },
+        "bit_set": {
+          "kind": "function"
+        },
+        "bit_test": {
+          "kind": "function"
+        },
+        "bit_toggle": {
+          "kind": "function"
+        },
+        "bit_width": {
+          "kind": "function"
+        },
+        "byte_swap": {
+          "kind": "function"
+        },
+        "leading_ones": {
+          "kind": "function"
+        },
+        "leading_zeros": {
+          "kind": "function"
+        },
+        "reverse_bits": {
+          "kind": "function"
+        },
+        "rotate_left": {
+          "kind": "function"
+        },
+        "rotate_right": {
+          "kind": "function"
+        },
+        "trailing_ones": {
+          "kind": "function"
+        },
+        "trailing_zeros": {
+          "kind": "function"
+        }
+      }
+    },
+    "str": {
+      "kind": "function"
+    },
+    "string": {
+      "kind": "function"
+    },
+    "timeout": {
+      "kind": "function",
+      "doc": "Add automatic timeout protection to function"
+    },
+    "trace": {
+      "kind": "function",
+      "doc": "Trace function calls with arguments and return values"
+    },
+    "tuple": {
+      "kind": "function",
+      "doc": "Construct tuple from array"
+    },
+    "type": {
+      "kind": "function",
+      "doc": "Return type name of value"
+    },
+    "value_drop": {
+      "kind": "function"
+    },
+    "with_layout": {
+      "kind": "function"
+    }
+  },
+  "modules": {
+    "ATP": {
+      "kind": "module",
+      "members": {
+        "DeliveryType": {
+          "kind": "module",
+          "members": {
+            "Closed": {
+              "kind": "value"
+            },
+            "Connected": {
+              "kind": "value"
+            },
+            "Datagram": {
+              "kind": "value"
+            },
+            "Message": {
+              "kind": "value"
+            },
+            "StreamClosed": {
+              "kind": "value"
+            },
+            "StreamReset": {
+              "kind": "value"
+            }
+          }
+        },
+        "Priority": {
+          "kind": "module",
+          "members": {
+            "Critical": {
+              "kind": "value"
+            },
+            "High": {
+              "kind": "value"
+            },
+            "Low": {
+              "kind": "value"
+            },
+            "Medium": {
+              "kind": "value"
+            }
+          }
+        },
+        "connect": {
+          "kind": "function"
+        },
+        "defaultConfig": {
+          "kind": "function"
+        },
+        "generateIdentityKey": {
+          "kind": "function"
+        },
+        "getPublicKey": {
+          "kind": "function"
+        },
+        "listen": {
+          "kind": "function"
+        }
+      }
+    },
+    "Collections": {
+      "kind": "module",
+      "members": {
+        "BTreeMap": {
+          "kind": "function"
+        },
+        "BTreeSet": {
+          "kind": "function"
+        },
+        "BinaryHeap": {
+          "kind": "function"
+        },
+        "BitSet": {
+          "kind": "function"
+        },
+        "HashMap": {
+          "kind": "function"
+        },
+        "HashSet": {
+          "kind": "function"
+        },
+        "OrderedMap": {
+          "kind": "function"
+        },
+        "OrderedSet": {
+          "kind": "function"
+        },
+        "PriorityQueue": {
+          "kind": "function"
+        },
+        "Queue": {
+          "kind": "function"
+        },
+        "RingBuffer": {
+          "kind": "function"
+        },
+        "Slice": {
+          "kind": "function"
+        },
+        "Stack": {
+          "kind": "function"
+        },
+        "Vec": {
+          "kind": "function"
+        },
+        "VecDeque": {
+          "kind": "function"
+        }
+      }
+    },
+    "Compression": {
+      "kind": "module",
+      "members": {
+        "adler32": {
+          "kind": "function",
+          "doc": "Compute Adler32 checksum"
+        },
+        "auto": {
+          "kind": "function"
+        },
+        "brotli": {
+          "kind": "function",
+          "doc": "Compress data using Brotli"
+        },
+        "compress": {
+          "kind": "function",
+          "doc": "Compress data using specified codec"
+        },
+        "compressAdaptive": {
+          "kind": "function",
+          "doc": "Adaptive payload classification & compression"
+        },
+        "compressBound": {
+          "kind": "function",
+          "doc": "Estimate upper bound for compressed output size"
+        },
+        "compressFile": {
+          "kind": "function",
+          "doc": "Stream compress file from disk to disk"
+        },
+        "compressFileAtomic": {
+          "kind": "function",
+          "doc": "Atomic stream compress file"
+        },
+        "compressGzip": {
+          "kind": "function"
+        },
+        "crc32": {
+          "kind": "function",
+          "doc": "Compute CRC32 checksum"
+        },
+        "crc32c": {
+          "kind": "function",
+          "doc": "Compute CRC32C checksum"
+        },
+        "createSeekable": {
+          "kind": "function",
+          "doc": "Create seekable indexed chunked compressed archive"
+        },
+        "createTar": {
+          "kind": "function",
+          "doc": "Create TAR archive from files"
+        },
+        "createZip": {
+          "kind": "function",
+          "doc": "Create ZIP archive from files"
+        },
+        "createZipFile": {
+          "kind": "function",
+          "doc": "Create ZIP file archive directly from disk files"
+        },
+        "decompress": {
+          "kind": "function",
+          "doc": "Decompress data using specified codec"
+        },
+        "decompressAuto": {
+          "kind": "function",
+          "doc": "Auto-detect magic header and decompress"
+        },
+        "decompressFile": {
+          "kind": "function",
+          "doc": "Stream decompress file from disk to disk"
+        },
+        "deflate": {
+          "kind": "function",
+          "doc": "Compress data using DEFLATE"
+        },
+        "detect": {
+          "kind": "function",
+          "doc": "Magic-byte compression format detection"
+        },
+        "entropyEstimate": {
+          "kind": "function",
+          "doc": "Estimate Shannon entropy (bits per byte)"
+        },
+        "extractTar": {
+          "kind": "function",
+          "doc": "Extract TAR archive with security safeguards"
+        },
+        "extractZip": {
+          "kind": "function",
+          "doc": "Extract ZIP archive with security safeguards"
+        },
+        "extractZipFile": {
+          "kind": "function",
+          "doc": "Extract ZIP file from disk with security safeguards"
+        },
+        "gunzip": {
+          "kind": "function",
+          "doc": "Decompress GZIP data"
+        },
+        "gzip": {
+          "kind": "function",
+          "doc": "Compress data using GZIP"
+        },
+        "inflate": {
+          "kind": "function",
+          "doc": "Decompress DEFLATE data"
+        },
+        "lz4": {
+          "kind": "function",
+          "doc": "Compress data using LZ4"
+        },
+        "parallelCompress": {
+          "kind": "function",
+          "doc": "Multi-threaded parallel chunk compression"
+        },
+        "parallelDecompress": {
+          "kind": "function",
+          "doc": "Multi-threaded parallel chunk decompression"
+        },
+        "readSeekableChunk": {
+          "kind": "function",
+          "doc": "Read chunk from seekable compressed archive"
+        },
+        "unbrotli": {
+          "kind": "function",
+          "doc": "Decompress Brotli data"
+        },
+        "unlz4": {
+          "kind": "function",
+          "doc": "Decompress LZ4 data"
+        },
+        "unxz": {
+          "kind": "function",
+          "doc": "Decompress XZ data"
+        },
+        "unzlib": {
+          "kind": "function",
+          "doc": "Decompress ZLIB data"
+        },
+        "unzstd": {
+          "kind": "function",
+          "doc": "Decompress Zstd data"
+        },
+        "xxhash64": {
+          "kind": "function",
+          "doc": "Compute XXHash64 checksum"
+        },
+        "xz": {
+          "kind": "function",
+          "doc": "Compress data using XZ"
+        },
+        "zlib": {
+          "kind": "function",
+          "doc": "Compress data using ZLIB"
+        },
+        "zstd": {
+          "kind": "function",
+          "doc": "Compress data using Zstd"
+        }
+      }
+    },
+    "Crypto": {
+      "kind": "module",
+      "members": {
+        "blake3": {
+          "kind": "function",
+          "doc": "Compute BLAKE3 digest"
+        },
+        "constantTimeEquals": {
+          "kind": "function",
+          "doc": "Constant-time equality comparison"
+        },
+        "contentId": {
+          "kind": "function",
+          "doc": "Compute content-addressable identifier"
+        },
+        "decodeBase64": {
+          "kind": "function",
+          "doc": "Decode base64 string to bytes"
+        },
+        "decodeHex": {
+          "kind": "function",
+          "doc": "Decode hex string to bytes"
+        },
+        "decryptAead": {
+          "kind": "function",
+          "doc": "Authenticated decryption (AEAD)"
+        },
+        "decryptFile": {
+          "kind": "function",
+          "doc": "Decrypt file payload"
+        },
+        "ed25519Generate": {
+          "kind": "function",
+          "doc": "Generate Ed25519 keypair"
+        },
+        "ed25519Sign": {
+          "kind": "function",
+          "doc": "Sign message with Ed25519"
+        },
+        "ed25519Verify": {
+          "kind": "function",
+          "doc": "Verify Ed25519 signature"
+        },
+        "encodeBase64": {
+          "kind": "function",
+          "doc": "Encode bytes to base64 string"
+        },
+        "encodeHex": {
+          "kind": "function",
+          "doc": "Encode bytes to hex string"
+        },
+        "encryptAead": {
+          "kind": "function",
+          "doc": "Authenticated encryption (AEAD)"
+        },
+        "encryptFile": {
+          "kind": "function",
+          "doc": "Encrypt file payload"
+        },
+        "generateSelfSignedCert": {
+          "kind": "function"
+        },
+        "hash": {
+          "kind": "function",
+          "doc": "Compute cryptographic hash digest"
+        },
+        "hashFile": {
+          "kind": "function",
+          "doc": "Compute hash digest of file"
+        },
+        "hkdfDerive": {
+          "kind": "function",
+          "doc": "Derive key using HKDF"
+        },
+        "hmac": {
+          "kind": "function",
+          "doc": "Compute HMAC authentication tag"
+        },
+        "hmacVerify": {
+          "kind": "function",
+          "doc": "Constant-time verify HMAC tag"
+        },
+        "jwkThumbprint": {
+          "kind": "function",
+          "doc": "Compute RFC 7638 JWK thumbprint"
+        },
+        "parseCert": {
+          "kind": "function",
+          "doc": "Parse X.509 PEM Certificate"
+        },
+        "passwordHash": {
+          "kind": "function",
+          "doc": "Hash password using Argon2id"
+        },
+        "passwordVerify": {
+          "kind": "function",
+          "doc": "Verify Argon2id password hash"
+        },
+        "randomBytes": {
+          "kind": "function"
+        },
+        "randomInt": {
+          "kind": "function"
+        },
+        "randomUuid": {
+          "kind": "function"
+        },
+        "seal": {
+          "kind": "function",
+          "doc": "Seal plaintext with random nonce"
+        },
+        "secureRandomBytes": {
+          "kind": "function",
+          "doc": "Generate cryptographically secure random bytes from OS entropy"
+        },
+        "sha1": {
+          "kind": "function"
+        },
+        "sha256": {
+          "kind": "function",
+          "doc": "Compute SHA-256 digest"
+        },
+        "sha512": {
+          "kind": "function",
+          "doc": "Compute SHA-512 digest"
+        },
+        "signJwt": {
+          "kind": "function",
+          "doc": "Sign JWT with HS256"
+        },
+        "uuid": {
+          "kind": "function"
+        },
+        "verifyJwt": {
+          "kind": "function",
+          "doc": "Safely verify JWT with algorithm whitelist"
+        },
+        "x25519Exchange": {
+          "kind": "function",
+          "doc": "Perform X25519 Diffie-Hellman"
+        },
+        "x25519Generate": {
+          "kind": "function",
+          "doc": "Generate X25519 keypair"
+        }
+      }
+    },
+    "DNS": {
+      "kind": "module",
+      "members": {
+        "Type": {
+          "kind": "module",
+          "members": {
+            "A": {
+              "kind": "value"
+            },
+            "AAAA": {
+              "kind": "value"
+            },
+            "ANY": {
+              "kind": "value"
+            },
+            "CAA": {
+              "kind": "value"
+            },
+            "CNAME": {
+              "kind": "value"
+            },
+            "DNSKEY": {
+              "kind": "value"
+            },
+            "DS": {
+              "kind": "value"
+            },
+            "HTTPS": {
+              "kind": "value"
+            },
+            "MX": {
+              "kind": "value"
+            },
+            "NS": {
+              "kind": "value"
+            },
+            "NSEC": {
+              "kind": "value"
+            },
+            "PTR": {
+              "kind": "value"
+            },
+            "RRSIG": {
+              "kind": "value"
+            },
+            "SOA": {
+              "kind": "value"
+            },
+            "SRV": {
+              "kind": "value"
+            },
+            "TXT": {
+              "kind": "value"
+            }
+          }
+        },
+        "happyEyeballs": {
+          "kind": "function"
+        },
+        "lookup": {
+          "kind": "function"
+        },
+        "query": {
+          "kind": "function"
+        },
+        "resolve": {
+          "kind": "function"
+        },
+        "reverseLookup": {
+          "kind": "function"
+        },
+        "verifyDnssec": {
+          "kind": "function"
+        }
+      }
+    },
+    "Encoding": {
+      "kind": "module",
+      "members": {
+        "addBom": {
+          "kind": "function",
+          "doc": "Prepend Byte Order Mark to byte slice"
+        },
+        "asciiDecode": {
+          "kind": "function",
+          "doc": "Decode ASCII bytes to string (strict)"
+        },
+        "asciiEncode": {
+          "kind": "function",
+          "doc": "Encode string to ASCII bytes (strict)"
+        },
+        "base64Decode": {
+          "kind": "function",
+          "doc": "Decode Base64 string to bytes"
+        },
+        "base64Encode": {
+          "kind": "function",
+          "doc": "Encode bytes to Base64 string"
+        },
+        "base64UrlDecode": {
+          "kind": "function",
+          "doc": "Decode Base64URL string to bytes"
+        },
+        "base64UrlEncode": {
+          "kind": "function",
+          "doc": "Encode bytes to Base64URL string"
+        },
+        "bytesToF32BE": {
+          "kind": "function",
+          "doc": "BE bytes to f32"
+        },
+        "bytesToF32LE": {
+          "kind": "function",
+          "doc": "LE bytes to f32"
+        },
+        "bytesToF64BE": {
+          "kind": "function",
+          "doc": "BE bytes to f64"
+        },
+        "bytesToF64LE": {
+          "kind": "function",
+          "doc": "LE bytes to f64"
+        },
+        "bytesToI16BE": {
+          "kind": "function",
+          "doc": "BE bytes to i16"
+        },
+        "bytesToI16LE": {
+          "kind": "function",
+          "doc": "LE bytes to i16"
+        },
+        "bytesToI32BE": {
+          "kind": "function",
+          "doc": "BE bytes to i32"
+        },
+        "bytesToI32LE": {
+          "kind": "function",
+          "doc": "LE bytes to i32"
+        },
+        "bytesToI64BE": {
+          "kind": "function",
+          "doc": "BE bytes to i64"
+        },
+        "bytesToI64LE": {
+          "kind": "function",
+          "doc": "LE bytes to i64"
+        },
+        "bytesToU16BE": {
+          "kind": "function",
+          "doc": "BE bytes to u16"
+        },
+        "bytesToU16LE": {
+          "kind": "function",
+          "doc": "LE bytes to u16"
+        },
+        "bytesToU32BE": {
+          "kind": "function",
+          "doc": "BE bytes to u32"
+        },
+        "bytesToU32LE": {
+          "kind": "function",
+          "doc": "LE bytes to u32"
+        },
+        "bytesToU64BE": {
+          "kind": "function",
+          "doc": "BE bytes to u64"
+        },
+        "bytesToU64LE": {
+          "kind": "function",
+          "doc": "LE bytes to u64"
+        },
+        "createBinaryReader": {
+          "kind": "function",
+          "doc": "Create BinaryReader object"
+        },
+        "createBinaryWriter": {
+          "kind": "function",
+          "doc": "Create BinaryWriter object"
+        },
+        "detectBom": {
+          "kind": "function",
+          "doc": "Detect Byte Order Mark in byte slice"
+        },
+        "f32ToBytesBE": {
+          "kind": "function",
+          "doc": "f32 to BE bytes"
+        },
+        "f32ToBytesLE": {
+          "kind": "function",
+          "doc": "f32 to LE bytes"
+        },
+        "f64ToBytesBE": {
+          "kind": "function",
+          "doc": "f64 to BE bytes"
+        },
+        "f64ToBytesLE": {
+          "kind": "function",
+          "doc": "f64 to LE bytes"
+        },
+        "formDecode": {
+          "kind": "function",
+          "doc": "Form URL decode string"
+        },
+        "formEncode": {
+          "kind": "function",
+          "doc": "Form URL encode string"
+        },
+        "hexDecode": {
+          "kind": "function",
+          "doc": "Decode hex string to bytes"
+        },
+        "hexEncode": {
+          "kind": "function",
+          "doc": "Encode bytes to lowercase hex string"
+        },
+        "hexEncodeUpper": {
+          "kind": "function",
+          "doc": "Encode bytes to uppercase hex string"
+        },
+        "i16ToBytesBE": {
+          "kind": "function",
+          "doc": "i16 to BE bytes"
+        },
+        "i16ToBytesLE": {
+          "kind": "function",
+          "doc": "i16 to LE bytes"
+        },
+        "i32ToBytesBE": {
+          "kind": "function",
+          "doc": "i32 to BE bytes"
+        },
+        "i32ToBytesLE": {
+          "kind": "function",
+          "doc": "i32 to LE bytes"
+        },
+        "i64ToBytesBE": {
+          "kind": "function",
+          "doc": "i64 to BE bytes"
+        },
+        "i64ToBytesLE": {
+          "kind": "function",
+          "doc": "i64 to LE bytes"
+        },
+        "isAscii": {
+          "kind": "function",
+          "doc": "Check if string or bytes are ASCII"
+        },
+        "isValidUtf8": {
+          "kind": "function",
+          "doc": "Check if byte slice is valid UTF-8"
+        },
+        "percentDecode": {
+          "kind": "function",
+          "doc": "Percent decode string"
+        },
+        "percentEncode": {
+          "kind": "function",
+          "doc": "Percent encode string (RFC 3986)"
+        },
+        "readU16BE": {
+          "kind": "function",
+          "doc": "Read u16 BE from buffer at offset"
+        },
+        "readU16LE": {
+          "kind": "function",
+          "doc": "Read u16 LE from buffer at offset"
+        },
+        "readU32BE": {
+          "kind": "function",
+          "doc": "Read u32 BE from buffer at offset"
+        },
+        "readU32LE": {
+          "kind": "function",
+          "doc": "Read u32 LE from buffer at offset"
+        },
+        "readU64BE": {
+          "kind": "function",
+          "doc": "Read u64 BE from buffer at offset"
+        },
+        "readU64LE": {
+          "kind": "function",
+          "doc": "Read u64 LE from buffer at offset"
+        },
+        "removeBom": {
+          "kind": "function",
+          "doc": "Strip Byte Order Mark from byte slice"
+        },
+        "signedVarIntDecode": {
+          "kind": "function",
+          "doc": "Signed VarInt decode"
+        },
+        "signedVarIntEncode": {
+          "kind": "function",
+          "doc": "Signed VarInt encode"
+        },
+        "sleb128Decode": {
+          "kind": "function",
+          "doc": "Decode SLEB128"
+        },
+        "sleb128Encode": {
+          "kind": "function",
+          "doc": "Encode SLEB128"
+        },
+        "u16ToBytesBE": {
+          "kind": "function",
+          "doc": "u16 to BE bytes"
+        },
+        "u16ToBytesLE": {
+          "kind": "function",
+          "doc": "u16 to LE bytes"
+        },
+        "u32ToBytesBE": {
+          "kind": "function",
+          "doc": "u32 to BE bytes"
+        },
+        "u32ToBytesLE": {
+          "kind": "function",
+          "doc": "u32 to LE bytes"
+        },
+        "u64ToBytesBE": {
+          "kind": "function",
+          "doc": "u64 to BE bytes"
+        },
+        "u64ToBytesLE": {
+          "kind": "function",
+          "doc": "u64 to LE bytes"
+        },
+        "uleb128Decode": {
+          "kind": "function",
+          "doc": "Decode ULEB128"
+        },
+        "uleb128Encode": {
+          "kind": "function",
+          "doc": "Encode ULEB128"
+        },
+        "urlDecodeComponent": {
+          "kind": "function",
+          "doc": "URL decode component"
+        },
+        "urlEncodeComponent": {
+          "kind": "function",
+          "doc": "URL encode component"
+        },
+        "utf16BEDecode": {
+          "kind": "function",
+          "doc": "Decode UTF-16 BE bytes to string"
+        },
+        "utf16BEEncode": {
+          "kind": "function",
+          "doc": "Encode string to UTF-16 BE bytes"
+        },
+        "utf16Decode": {
+          "kind": "function",
+          "doc": "Decode UTF-16 bytes to string"
+        },
+        "utf16Encode": {
+          "kind": "function",
+          "doc": "Encode string to UTF-16 bytes (LE)"
+        },
+        "utf16LEDecode": {
+          "kind": "function",
+          "doc": "Decode UTF-16 LE bytes to string"
+        },
+        "utf16LEEncode": {
+          "kind": "function",
+          "doc": "Encode string to UTF-16 LE bytes"
+        },
+        "utf32BEDecode": {
+          "kind": "function",
+          "doc": "Decode UTF-32 BE bytes to string"
+        },
+        "utf32BEEncode": {
+          "kind": "function",
+          "doc": "Encode string to UTF-32 BE bytes"
+        },
+        "utf32Decode": {
+          "kind": "function",
+          "doc": "Decode UTF-32 bytes to string"
+        },
+        "utf32Encode": {
+          "kind": "function",
+          "doc": "Encode string to UTF-32 bytes (LE)"
+        },
+        "utf32LEDecode": {
+          "kind": "function",
+          "doc": "Decode UTF-32 LE bytes to string"
+        },
+        "utf32LEEncode": {
+          "kind": "function",
+          "doc": "Encode string to UTF-32 LE bytes"
+        },
+        "utf8Decode": {
+          "kind": "function",
+          "doc": "Decode UTF-8 bytes to string (strict)"
+        },
+        "utf8DecodeLossy": {
+          "kind": "function",
+          "doc": "Decode UTF-8 bytes to string (lossy)"
+        },
+        "utf8Encode": {
+          "kind": "function",
+          "doc": "Encode string to UTF-8 bytes"
+        },
+        "validateUtf8": {
+          "kind": "function",
+          "doc": "Validate UTF-8 with detailed error info"
+        },
+        "varIntDecode": {
+          "kind": "function",
+          "doc": "Decode unsigned VarInt bytes to u64"
+        },
+        "varIntEncode": {
+          "kind": "function",
+          "doc": "Encode unsigned u64 to VarInt bytes"
+        },
+        "zigzagDecode": {
+          "kind": "function",
+          "doc": "ZigZag decode u64 to i64"
+        },
+        "zigzagEncode": {
+          "kind": "function",
+          "doc": "ZigZag encode i64 to u64"
+        }
+      }
+    },
+    "Env": {
+      "kind": "module",
+      "members": {
+        "Env": {
+          "kind": "class",
+          "members": {
+            "_argGet": {
+              "kind": "function",
+              "params": [
+                "name: string",
+                "default_val?"
+              ]
+            },
+            "_argHas": {
+              "kind": "function",
+              "params": [
+                "name: string"
+              ],
+              "returns": "boolean"
+            },
+            "_argc": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "_argsCount": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "_argv": {
+              "kind": "function",
+              "params": [],
+              "returns": "array"
+            },
+            "_env": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ]
+            },
+            "_envFileGet": {
+              "kind": "function",
+              "params": [
+                "key: string",
+                "default_val?",
+                "path?"
+              ]
+            },
+            "_envFromFile": {
+              "kind": "function",
+              "params": [
+                "path?"
+              ],
+              "returns": "object"
+            },
+            "_envRuntimeAll": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "_envRuntimeGet": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ]
+            },
+            "_envRuntimeHas": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ],
+              "returns": "boolean"
+            },
+            "_envRuntimeLoad": {
+              "kind": "function",
+              "params": [
+                "objectOrPath",
+                "overwrite?"
+              ],
+              "returns": "int"
+            },
+            "_execName": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "_parseArgs": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "arch": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "architecture": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "arg": {
+              "kind": "function",
+              "params": [
+                "index: int"
+              ]
+            },
+            "argGet": {
+              "kind": "function",
+              "params": [
+                "name: string",
+                "default_val?"
+              ]
+            },
+            "argHas": {
+              "kind": "function",
+              "params": [
+                "name: string"
+              ],
+              "returns": "boolean"
+            },
+            "argc": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "args": {
+              "kind": "function",
+              "params": [],
+              "returns": "array"
+            },
+            "argsCount": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "argsIndexOf": {
+              "kind": "function",
+              "params": [
+                "value: string"
+              ],
+              "returns": "int"
+            },
+            "argsJoin": {
+              "kind": "function",
+              "params": [
+                "sep?"
+              ],
+              "returns": "string"
+            },
+            "argsSlice": {
+              "kind": "function",
+              "params": [
+                "start: int"
+              ],
+              "returns": "array"
+            },
+            "argumentCount": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "arguments": {
+              "kind": "function",
+              "params": [],
+              "returns": "array"
+            },
+            "argv": {
+              "kind": "function",
+              "params": [],
+              "returns": "array"
+            },
+            "clear": {
+              "kind": "function",
+              "params": []
+            },
+            "commandLine": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "compilerVersion": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "contains": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ],
+              "returns": "boolean"
+            },
+            "count": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "cpuCount": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "currentDir": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "currentDirectory": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "desktop": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "documents": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "downloads": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "endianness": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "env": {
+              "kind": "function",
+              "params": [
+                "key: string",
+                "default_val?"
+              ]
+            },
+            "envFileGet": {
+              "kind": "function",
+              "params": [
+                "key: string",
+                "default_val?",
+                "path?"
+              ]
+            },
+            "envFromFile": {
+              "kind": "function",
+              "params": [
+                "path?"
+              ],
+              "returns": "object"
+            },
+            "envRuntimeAll": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "envRuntimeGet": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ]
+            },
+            "envRuntimeHas": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ],
+              "returns": "boolean"
+            },
+            "envRuntimeLoad": {
+              "kind": "function",
+              "params": [
+                "objectOrPath",
+                "overwrite?"
+              ],
+              "returns": "int"
+            },
+            "environ": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "eol": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "execName": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "executable": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "executableDirectory": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "executableName": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "exists": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ],
+              "returns": "boolean"
+            },
+            "fileSeparator": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "filter": {
+              "kind": "function",
+              "params": [
+                "prefix: string"
+              ],
+              "returns": "object"
+            },
+            "filterKeys": {
+              "kind": "function",
+              "params": [
+                "prefix: string"
+              ],
+              "returns": "array"
+            },
+            "freeMemory": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "fromFile": {
+              "kind": "function",
+              "params": [
+                "path?"
+              ],
+              "returns": "object"
+            },
+            "get": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ],
+              "returns": "string"
+            },
+            "getFromFile": {
+              "kind": "function",
+              "params": [
+                "key: string",
+                "default_val?",
+                "path?"
+              ],
+              "returns": "string"
+            },
+            "getMany": {
+              "kind": "function",
+              "params": [
+                "keys: array"
+              ],
+              "returns": "object"
+            },
+            "getOrDefault": {
+              "kind": "function",
+              "params": [
+                "key: string",
+                "default_val?"
+              ],
+              "returns": "string"
+            },
+            "has": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ],
+              "returns": "boolean"
+            },
+            "home": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "hostname": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "isLinux": {
+              "kind": "function",
+              "params": [],
+              "returns": "boolean"
+            },
+            "isMacOS": {
+              "kind": "function",
+              "params": [],
+              "returns": "boolean"
+            },
+            "isMacos": {
+              "kind": "function",
+              "params": [],
+              "returns": "boolean"
+            },
+            "isUnix": {
+              "kind": "function",
+              "params": [],
+              "returns": "boolean"
+            },
+            "isWasm": {
+              "kind": "function",
+              "params": [],
+              "returns": "boolean"
+            },
+            "isWindows": {
+              "kind": "function",
+              "params": [],
+              "returns": "boolean"
+            },
+            "keys": {
+              "kind": "function",
+              "params": [],
+              "returns": "array"
+            },
+            "languageVersion": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "lineSeparator": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "load": {
+              "kind": "function",
+              "params": [
+                "path?",
+                "overwrite?"
+              ],
+              "returns": "int"
+            },
+            "loadAverage": {
+              "kind": "function",
+              "params": [],
+              "returns": "array"
+            },
+            "loadFromFile": {
+              "kind": "function",
+              "params": [
+                "path?",
+                "overwrite?"
+              ],
+              "returns": "int"
+            },
+            "machineId": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "memoryUsage": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "music": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "os": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "osDescription": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "osFamily": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "osRelease": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "osType": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "osVersion": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "pagesize": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "parentProcessId": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "parseArgs": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "pathListSeparator": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "pathSeparator": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "pictures": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "platform": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "processId": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "processTitle": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "public": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "remove": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ]
+            },
+            "runtimeGet": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ],
+              "returns": "string"
+            },
+            "runtimeHas": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ],
+              "returns": "boolean"
+            },
+            "runtimeLoad": {
+              "kind": "function",
+              "params": [
+                "objectOrPath",
+                "overwrite?"
+              ],
+              "returns": "int"
+            },
+            "runtimeVariables": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "runtimeVersion": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "set": {
+              "kind": "function",
+              "params": [
+                "key: string",
+                "value: string"
+              ]
+            },
+            "setCurrentDirectory": {
+              "kind": "function",
+              "params": [
+                "path_val"
+              ]
+            },
+            "setIfAbsent": {
+              "kind": "function",
+              "params": [
+                "key: string",
+                "value: string"
+              ],
+              "returns": "boolean"
+            },
+            "shell": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "systemInfo": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "systemUptime": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "tempDirectory": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "toObject": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "totalMemory": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "unset": {
+              "kind": "function",
+              "params": [
+                "key: string"
+              ]
+            },
+            "uptime": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "usedMemory": {
+              "kind": "function",
+              "params": [],
+              "returns": "int"
+            },
+            "userCacheDirectory": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "userConfigDirectory": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "userId": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "userInfo": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "username": {
+              "kind": "function",
+              "params": [],
+              "returns": "string"
+            },
+            "values": {
+              "kind": "function",
+              "params": [],
+              "returns": "array"
+            },
+            "variables": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "version": {
+              "kind": "function",
+              "params": [],
+              "returns": "object"
+            },
+            "videos": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            }
+          }
+        },
+        "get": {
+          "kind": "function",
+          "doc": "Get environment variable with default"
+        },
+        "has": {
+          "kind": "function",
+          "doc": "Check environment variable presence"
+        }
+      }
+    },
+    "HTTP": {
+      "kind": "module",
+      "members": {
+        "AsyncClient": {
+          "kind": "function"
+        },
+        "AsyncClientBuilder": {
+          "kind": "function"
+        },
+        "CircuitBreaker": {
+          "kind": "function"
+        },
+        "Client": {
+          "kind": "function"
+        },
+        "ClientBuilder": {
+          "kind": "function"
+        },
+        "ClientProfile": {
+          "kind": "module",
+          "members": {
+            "Api": {
+              "kind": "value"
+            },
+            "Browser": {
+              "kind": "value"
+            },
+            "Default": {
+              "kind": "value"
+            },
+            "Strict": {
+              "kind": "value"
+            }
+          }
+        },
+        "CookieJar": {
+          "kind": "function"
+        },
+        "HttpVersion": {
+          "kind": "module",
+          "members": {
+            "HTTP_1_0": {
+              "kind": "value"
+            },
+            "HTTP_1_1": {
+              "kind": "value"
+            },
+            "HTTP_2": {
+              "kind": "value"
+            },
+            "HTTP_3": {
+              "kind": "value"
+            }
+          }
+        },
+        "HttpVersionPolicy": {
+          "kind": "module",
+          "members": {
+            "auto": {
+              "kind": "value"
+            },
+            "http1Only": {
+              "kind": "value"
+            },
+            "http2Only": {
+              "kind": "value"
+            },
+            "http3Only": {
+              "kind": "value"
+            },
+            "http3Preferred": {
+              "kind": "value"
+            }
+          }
+        },
+        "LoadBalancer": {
+          "kind": "function"
+        },
+        "Method": {
+          "kind": "module",
+          "members": {
+            "DELETE": {
+              "kind": "value"
+            },
+            "GET": {
+              "kind": "value"
+            },
+            "HEAD": {
+              "kind": "value"
+            },
+            "OPTIONS": {
+              "kind": "value"
+            },
+            "PATCH": {
+              "kind": "value"
+            },
+            "POST": {
+              "kind": "value"
+            },
+            "PUT": {
+              "kind": "value"
+            }
+          }
+        },
+        "MockClient": {
+          "kind": "function"
+        },
+        "RateLimiter": {
+          "kind": "function"
+        },
+        "Request": {
+          "kind": "function"
+        },
+        "Response": {
+          "kind": "function"
+        },
+        "ResponseCache": {
+          "kind": "function"
+        },
+        "Router": {
+          "kind": "function"
+        },
+        "Server": {
+          "kind": "function"
+        },
+        "ServerConfig": {
+          "kind": "function"
+        },
+        "Status": {
+          "kind": "module",
+          "members": {
+            "ACCEPTED": {
+              "kind": "value"
+            },
+            "BAD_GATEWAY": {
+              "kind": "value"
+            },
+            "BAD_REQUEST": {
+              "kind": "value"
+            },
+            "CONFLICT": {
+              "kind": "value"
+            },
+            "CREATED": {
+              "kind": "value"
+            },
+            "FORBIDDEN": {
+              "kind": "value"
+            },
+            "FOUND": {
+              "kind": "value"
+            },
+            "INTERNAL_SERVER_ERROR": {
+              "kind": "value"
+            },
+            "METHOD_NOT_ALLOWED": {
+              "kind": "value"
+            },
+            "MOVED_PERMANENTLY": {
+              "kind": "value"
+            },
+            "NOT_FOUND": {
+              "kind": "value"
+            },
+            "NO_CONTENT": {
+              "kind": "value"
+            },
+            "OK": {
+              "kind": "value"
+            },
+            "SERVICE_UNAVAILABLE": {
+              "kind": "value"
+            },
+            "TOO_MANY_REQUESTS": {
+              "kind": "value"
+            },
+            "UNAUTHORIZED": {
+              "kind": "value"
+            }
+          }
+        },
+        "TestClient": {
+          "kind": "function"
+        },
+        "capabilities": {
+          "kind": "module",
+          "members": {
+            "http1": {
+              "kind": "value"
+            },
+            "http2": {
+              "kind": "value"
+            },
+            "http3": {
+              "kind": "value"
+            },
+            "http3Alpn": {
+              "kind": "value"
+            },
+            "http3QpackStaticOnly": {
+              "kind": "value"
+            }
+          }
+        },
+        "delete": {
+          "kind": "function"
+        },
+        "fetch": {
+          "kind": "function"
+        },
+        "get": {
+          "kind": "function",
+          "doc": "Send HTTP GET request"
+        },
+        "h3Alpn": {
+          "kind": "function"
+        },
+        "h3Request": {
+          "kind": "function"
+        },
+        "h3_alpn": {
+          "kind": "function"
+        },
+        "h3_request": {
+          "kind": "function"
+        },
+        "head": {
+          "kind": "function"
+        },
+        "patch": {
+          "kind": "function"
+        },
+        "post": {
+          "kind": "function",
+          "doc": "Send HTTP POST request"
+        },
+        "put": {
+          "kind": "function"
+        },
+        "request": {
+          "kind": "function"
+        },
+        "serve": {
+          "kind": "function"
+        }
+      }
+    },
+    "IO": {
+      "kind": "module",
+      "members": {
+        "BinaryReader": {
+          "kind": "class"
+        },
+        "BinaryWriter": {
+          "kind": "class"
+        },
+        "BufferedReader": {
+          "kind": "class"
+        },
+        "BufferedWriter": {
+          "kind": "class"
+        },
+        "ByteBuffer": {
+          "kind": "class"
+        },
+        "CountingReader": {
+          "kind": "class"
+        },
+        "CountingWriter": {
+          "kind": "class"
+        },
+        "IO": {
+          "kind": "class",
+          "members": {
+            "binaryReader": {
+              "kind": "function",
+              "params": [
+                "reader",
+                "endian"
+              ]
+            },
+            "binaryWriter": {
+              "kind": "function",
+              "params": [
+                "writer",
+                "endian"
+              ]
+            },
+            "bufferedReader": {
+              "kind": "function",
+              "params": [
+                "reader",
+                "cap"
+              ]
+            },
+            "bufferedWriter": {
+              "kind": "function",
+              "params": [
+                "writer",
+                "cap"
+              ]
+            },
+            "byteBuffer": {
+              "kind": "function",
+              "params": [
+                "cap"
+              ]
+            },
+            "concat": {
+              "kind": "function",
+              "params": [
+                "readers"
+              ]
+            },
+            "copy": {
+              "kind": "function",
+              "params": [
+                "src",
+                "dst"
+              ]
+            },
+            "countingReader": {
+              "kind": "function",
+              "params": [
+                "reader"
+              ]
+            },
+            "countingWriter": {
+              "kind": "function",
+              "params": [
+                "writer"
+              ]
+            },
+            "eprint": {
+              "kind": "function",
+              "params": [
+                "val"
+              ]
+            },
+            "eprintln": {
+              "kind": "function",
+              "params": [
+                "val"
+              ]
+            },
+            "limit": {
+              "kind": "function",
+              "params": [
+                "reader",
+                "n"
+              ]
+            },
+            "memoryReader": {
+              "kind": "function",
+              "params": [
+                "data"
+              ]
+            },
+            "memoryWriter": {
+              "kind": "function",
+              "params": []
+            },
+            "pipe": {
+              "kind": "function",
+              "params": []
+            },
+            "print": {
+              "kind": "function",
+              "params": [
+                "val"
+              ]
+            },
+            "println": {
+              "kind": "function",
+              "params": [
+                "val"
+              ]
+            },
+            "readChar": {
+              "kind": "function",
+              "params": []
+            },
+            "readLine": {
+              "kind": "function",
+              "params": []
+            },
+            "repeat": {
+              "kind": "function",
+              "params": [
+                "byteVal",
+                "count"
+              ]
+            },
+            "stderr": {
+              "kind": "function",
+              "params": []
+            },
+            "stdin": {
+              "kind": "function",
+              "params": []
+            },
+            "stdout": {
+              "kind": "function",
+              "params": []
+            },
+            "stringBuffer": {
+              "kind": "function",
+              "params": []
+            },
+            "teeReader": {
+              "kind": "function",
+              "params": [
+                "reader",
+                "writer"
+              ]
+            }
+          }
+        },
+        "IOError": {
+          "kind": "class"
+        },
+        "IOResult": {
+          "kind": "class",
+          "members": {
+            "err": {
+              "kind": "function",
+              "params": [
+                "kind",
+                "msg"
+              ]
+            },
+            "ok": {
+              "kind": "function",
+              "params": [
+                "val"
+              ]
+            }
+          }
+        },
+        "LimitedReader": {
+          "kind": "class"
+        },
+        "MemoryReader": {
+          "kind": "class"
+        },
+        "MemoryWriter": {
+          "kind": "class"
+        },
+        "NullReader": {
+          "kind": "class"
+        },
+        "NullWriter": {
+          "kind": "class"
+        },
+        "Pipe": {
+          "kind": "class"
+        },
+        "ReadWriter": {
+          "kind": "class"
+        },
+        "Reader": {
+          "kind": "class"
+        },
+        "SeekableStream": {
+          "kind": "class"
+        },
+        "StderrWriter": {
+          "kind": "class"
+        },
+        "StdinReader": {
+          "kind": "class"
+        },
+        "StdoutWriter": {
+          "kind": "class"
+        },
+        "StringBuffer": {
+          "kind": "class"
+        },
+        "TeeReader": {
+          "kind": "class"
+        },
+        "TeeWriter": {
+          "kind": "class"
+        },
+        "TextReader": {
+          "kind": "class"
+        },
+        "TextWriter": {
+          "kind": "class"
+        },
+        "Writer": {
+          "kind": "class"
+        },
+        "_readLineFn": {
+          "kind": "function",
+          "params": [
+            "bytes",
+            "pos"
+          ]
+        },
+        "chain": {
+          "kind": "function",
+          "params": [
+            "readers"
+          ]
+        },
+        "concat": {
+          "kind": "function",
+          "params": [
+            "readers"
+          ]
+        },
+        "copy": {
+          "kind": "function",
+          "params": [
+            "src",
+            "dst"
+          ]
+        },
+        "copyN": {
+          "kind": "function",
+          "params": [
+            "src",
+            "dst",
+            "n"
+          ]
+        },
+        "discard": {
+          "kind": "function",
+          "params": [
+            "reader"
+          ]
+        },
+        "limit": {
+          "kind": "function",
+          "params": [
+            "reader",
+            "n"
+          ]
+        },
+        "pipe": {
+          "kind": "function",
+          "params": []
+        },
+        "repeat": {
+          "kind": "function",
+          "params": [
+            "byteVal",
+            "count"
+          ]
+        },
+        "slurpReader": {
+          "kind": "function",
+          "params": [
+            "reader"
+          ]
+        },
+        "tee": {
+          "kind": "function",
+          "params": [
+            "reader",
+            "writer"
+          ]
+        }
+      }
+    },
+    "JSON": {
+      "kind": "module",
+      "members": {
+        "array": {
+          "kind": "function",
+          "doc": "Create a new empty JSON array"
+        },
+        "decode": {
+          "kind": "function",
+          "doc": "Decode JSON string to value"
+        },
+        "encode": {
+          "kind": "function",
+          "doc": "Encode value to JSON string"
+        },
+        "from": {
+          "kind": "function",
+          "doc": "Convert value/collection to JSON value"
+        },
+        "isValid": {
+          "kind": "function",
+          "doc": "Check if string is valid JSON"
+        },
+        "minify": {
+          "kind": "function",
+          "doc": "Minify JSON text string"
+        },
+        "object": {
+          "kind": "function",
+          "doc": "Create a new empty JSON object"
+        },
+        "parse": {
+          "kind": "function",
+          "doc": "Parse JSON text into value"
+        },
+        "parseBytes": {
+          "kind": "function",
+          "doc": "Parse JSON from UTF-8 bytes"
+        },
+        "parseFile": {
+          "kind": "function",
+          "doc": "Parse JSON from file path"
+        },
+        "pretty": {
+          "kind": "function",
+          "doc": "Format JSON text string with pretty printing"
+        },
+        "stringify": {
+          "kind": "function",
+          "doc": "Serialize value to compact JSON string"
+        },
+        "stringifyBytes": {
+          "kind": "function",
+          "doc": "Serialize value to JSON UTF-8 bytes"
+        },
+        "stringifyCompact": {
+          "kind": "function",
+          "doc": "Serialize value to compact JSON string"
+        },
+        "stringifyFile": {
+          "kind": "function",
+          "doc": "Serialize value to JSON and write to file"
+        },
+        "stringifyPretty": {
+          "kind": "function",
+          "doc": "Serialize value to pretty-printed JSON string"
+        },
+        "tryParse": {
+          "kind": "function",
+          "doc": "Safely parse JSON text without throwing"
+        }
+      }
+    },
+    "Math": {
+      "kind": "module",
+      "members": {
+        "E": {
+          "kind": "value",
+          "doc": "Euler's number"
+        },
+        "LN10": {
+          "kind": "value",
+          "doc": "Natural log of 10"
+        },
+        "LN2": {
+          "kind": "value",
+          "doc": "Natural log of 2"
+        },
+        "PI": {
+          "kind": "value",
+          "doc": "Pi constant"
+        },
+        "SQRT1_2": {
+          "kind": "value",
+          "doc": "1/sqrt(2) constant"
+        },
+        "SQRT2": {
+          "kind": "value",
+          "doc": "Square root of 2"
+        },
+        "TAU": {
+          "kind": "value",
+          "doc": "Tau constant"
+        },
+        "abs": {
+          "kind": "function",
+          "doc": "Absolute value"
+        },
+        "acos": {
+          "kind": "function",
+          "doc": "Arccosine"
+        },
+        "acosh": {
+          "kind": "function",
+          "doc": "acosh"
+        },
+        "asin": {
+          "kind": "function",
+          "doc": "Arcsine"
+        },
+        "asinh": {
+          "kind": "function",
+          "doc": "asinh"
+        },
+        "atan": {
+          "kind": "function",
+          "doc": "Arctangent"
+        },
+        "atan2": {
+          "kind": "function",
+          "doc": "atan2(y, x)"
+        },
+        "atanh": {
+          "kind": "function",
+          "doc": "atanh"
+        },
+        "cbrt": {
+          "kind": "function",
+          "doc": "cbrt"
+        },
+        "ceil": {
+          "kind": "function",
+          "doc": "Ceil"
+        },
+        "clamp": {
+          "kind": "function",
+          "doc": "clamp"
+        },
+        "comb": {
+          "kind": "function",
+          "doc": "comb"
+        },
+        "copysign": {
+          "kind": "function",
+          "doc": "copysign"
+        },
+        "cos": {
+          "kind": "function",
+          "doc": "Cosine"
+        },
+        "cosh": {
+          "kind": "function",
+          "doc": "cosh"
+        },
+        "degToRad": {
+          "kind": "function",
+          "doc": "degToRad"
+        },
+        "degrees": {
+          "kind": "function",
+          "doc": "degrees"
+        },
+        "dist": {
+          "kind": "function",
+          "doc": "dist"
+        },
+        "e": {
+          "kind": "value",
+          "doc": "Euler's number"
+        },
+        "erf": {
+          "kind": "function",
+          "doc": "erf"
+        },
+        "erfc": {
+          "kind": "function",
+          "doc": "erfc"
+        },
+        "exp": {
+          "kind": "function",
+          "doc": "e^x"
+        },
+        "exp2": {
+          "kind": "function",
+          "doc": "exp2"
+        },
+        "expm1": {
+          "kind": "function",
+          "doc": "expm1"
+        },
+        "fabs": {
+          "kind": "function",
+          "doc": "Float absolute value"
+        },
+        "factorial": {
+          "kind": "function",
+          "doc": "factorial"
+        },
+        "floor": {
+          "kind": "function",
+          "doc": "Floor"
+        },
+        "fma": {
+          "kind": "function",
+          "doc": "fma"
+        },
+        "fmod": {
+          "kind": "function",
+          "doc": "fmod"
+        },
+        "formatDecimal": {
+          "kind": "function",
+          "doc": "formatDecimal"
+        },
+        "frexp": {
+          "kind": "function",
+          "doc": "frexp"
+        },
+        "fsum": {
+          "kind": "function",
+          "doc": "fsum"
+        },
+        "gamma": {
+          "kind": "function",
+          "doc": "gamma"
+        },
+        "gcd": {
+          "kind": "function",
+          "doc": "gcd"
+        },
+        "hypot": {
+          "kind": "function",
+          "doc": "hypot"
+        },
+        "inf": {
+          "kind": "value",
+          "doc": "Infinity"
+        },
+        "isFinite": {
+          "kind": "function"
+        },
+        "isInf": {
+          "kind": "function"
+        },
+        "isNaN": {
+          "kind": "function"
+        },
+        "isclose": {
+          "kind": "function",
+          "doc": "isclose"
+        },
+        "isfinite": {
+          "kind": "function",
+          "doc": "isfinite"
+        },
+        "isinf": {
+          "kind": "function",
+          "doc": "isinf"
+        },
+        "isnan": {
+          "kind": "function",
+          "doc": "isnan"
+        },
+        "isqrt": {
+          "kind": "function",
+          "doc": "isqrt"
+        },
+        "lcm": {
+          "kind": "function",
+          "doc": "lcm"
+        },
+        "ldexp": {
+          "kind": "function",
+          "doc": "ldexp"
+        },
+        "lerp": {
+          "kind": "function",
+          "doc": "lerp"
+        },
+        "lgamma": {
+          "kind": "function",
+          "doc": "lgamma"
+        },
+        "log": {
+          "kind": "function",
+          "doc": "logarithm"
+        },
+        "log10": {
+          "kind": "function",
+          "doc": "log base 10"
+        },
+        "log1p": {
+          "kind": "function",
+          "doc": "log1p"
+        },
+        "log2": {
+          "kind": "function",
+          "doc": "log base 2"
+        },
+        "max": {
+          "kind": "function",
+          "doc": "Maximum"
+        },
+        "min": {
+          "kind": "function",
+          "doc": "Minimum"
+        },
+        "modf": {
+          "kind": "function",
+          "doc": "modf"
+        },
+        "nan": {
+          "kind": "value",
+          "doc": "NaN"
+        },
+        "nextafter": {
+          "kind": "function",
+          "doc": "nextafter"
+        },
+        "perm": {
+          "kind": "function",
+          "doc": "perm"
+        },
+        "pi": {
+          "kind": "value",
+          "doc": "Pi constant"
+        },
+        "pow": {
+          "kind": "function",
+          "doc": "Power"
+        },
+        "prod": {
+          "kind": "function",
+          "doc": "prod"
+        },
+        "radToDeg": {
+          "kind": "function",
+          "doc": "radToDeg"
+        },
+        "radians": {
+          "kind": "function",
+          "doc": "radians"
+        },
+        "random": {
+          "kind": "function",
+          "doc": "Random number"
+        },
+        "randomInt": {
+          "kind": "function",
+          "doc": "Random integer"
+        },
+        "randomRange": {
+          "kind": "function",
+          "doc": "Random range"
+        },
+        "remainder": {
+          "kind": "function",
+          "doc": "remainder"
+        },
+        "round": {
+          "kind": "function",
+          "doc": "Round"
+        },
+        "seed": {
+          "kind": "function",
+          "doc": "Seed RNG"
+        },
+        "sign": {
+          "kind": "function",
+          "doc": "sign"
+        },
+        "sin": {
+          "kind": "function",
+          "doc": "Sine"
+        },
+        "sinh": {
+          "kind": "function",
+          "doc": "sinh"
+        },
+        "sqrt": {
+          "kind": "function",
+          "doc": "Square root"
+        },
+        "sumprod": {
+          "kind": "function",
+          "doc": "sumprod"
+        },
+        "tan": {
+          "kind": "function",
+          "doc": "Tangent"
+        },
+        "tanh": {
+          "kind": "function",
+          "doc": "tanh"
+        },
+        "tau": {
+          "kind": "value",
+          "doc": "Tau constant"
+        },
+        "trunc": {
+          "kind": "function",
+          "doc": "truncate"
+        },
+        "ulp": {
+          "kind": "function",
+          "doc": "ulp"
+        }
+      }
+    },
+    "Net": {
+      "kind": "module",
+      "members": {
+        "CIDR": {
+          "kind": "function"
+        },
+        "CidrBlock": {
+          "kind": "function"
+        },
+        "IPAddress": {
+          "kind": "function"
+        },
+        "NetworkPolicy": {
+          "kind": "function"
+        },
+        "SocketAddress": {
+          "kind": "function"
+        },
+        "TcpListener": {
+          "kind": "function"
+        },
+        "TcpStream": {
+          "kind": "function"
+        },
+        "UdpSocket": {
+          "kind": "function"
+        },
+        "interfaces": {
+          "kind": "function"
+        },
+        "parseIP": {
+          "kind": "function"
+        }
+      }
+    },
+    "Parallel": {
+      "kind": "module",
+      "members": {
+        "all": {
+          "kind": "function"
+        },
+        "any": {
+          "kind": "function"
+        },
+        "batch": {
+          "kind": "function"
+        },
+        "chunk": {
+          "kind": "function"
+        },
+        "dot": {
+          "kind": "function"
+        },
+        "filter": {
+          "kind": "function"
+        },
+        "find": {
+          "kind": "function"
+        },
+        "findIndex": {
+          "kind": "function"
+        },
+        "flatMap": {
+          "kind": "function"
+        },
+        "flat_map": {
+          "kind": "function"
+        },
+        "for": {
+          "kind": "function"
+        },
+        "forEach": {
+          "kind": "function"
+        },
+        "for_each": {
+          "kind": "function"
+        },
+        "join": {
+          "kind": "function"
+        },
+        "map": {
+          "kind": "function"
+        },
+        "max": {
+          "kind": "function"
+        },
+        "mean": {
+          "kind": "function"
+        },
+        "min": {
+          "kind": "function"
+        },
+        "num_workers": {
+          "kind": "function"
+        },
+        "product": {
+          "kind": "function"
+        },
+        "reduce": {
+          "kind": "function"
+        },
+        "scope": {
+          "kind": "function"
+        },
+        "setWorkers": {
+          "kind": "function"
+        },
+        "sort": {
+          "kind": "function"
+        },
+        "sortBy": {
+          "kind": "function"
+        },
+        "sum": {
+          "kind": "function"
+        },
+        "workers": {
+          "kind": "function"
+        },
+        "zipWith": {
+          "kind": "function"
+        }
+      }
+    },
+    "Path": {
+      "kind": "module",
+      "members": {
+        "AbsolutePath": {
+          "kind": "class"
+        },
+        "Path": {
+          "kind": "class",
+          "members": {
+            "basename": {
+              "kind": "function",
+              "params": [
+                "p: string"
+              ],
+              "returns": "string"
+            },
+            "current": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "dirname": {
+              "kind": "function",
+              "params": [
+                "p: string"
+              ],
+              "returns": "string"
+            },
+            "empty": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "executable": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "extname": {
+              "kind": "function",
+              "params": [
+                "p: string"
+              ],
+              "returns": "string"
+            },
+            "fromString": {
+              "kind": "function",
+              "params": [
+                "s: string"
+              ],
+              "returns": "Path"
+            },
+            "home": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            },
+            "isAbsolute": {
+              "kind": "function",
+              "params": [
+                "p: string"
+              ],
+              "returns": "boolean"
+            },
+            "join": {
+              "kind": "function",
+              "params": [
+                "p1",
+                "p2",
+                "p3?",
+                "p4?"
+              ],
+              "returns": "Path"
+            },
+            "new": {
+              "kind": "function",
+              "params": [
+                "raw_val"
+              ],
+              "returns": "Path"
+            },
+            "normalize": {
+              "kind": "function",
+              "params": [
+                "p: string"
+              ],
+              "returns": "string"
+            },
+            "temp": {
+              "kind": "function",
+              "params": [],
+              "returns": "Path"
+            }
+          }
+        },
+        "PathBuilder": {
+          "kind": "class"
+        },
+        "PathComponent": {
+          "kind": "class"
+        },
+        "PathError": {
+          "kind": "class"
+        },
+        "PathIterator": {
+          "kind": "class"
+        },
+        "Prefix": {
+          "kind": "class"
+        },
+        "RelativePath": {
+          "kind": "class"
+        },
+        "Root": {
+          "kind": "class"
+        },
+        "basename": {
+          "kind": "function",
+          "doc": "Basename of a path"
+        },
+        "current": {
+          "kind": "function",
+          "params": [],
+          "returns": "Path"
+        },
+        "dirname": {
+          "kind": "function",
+          "doc": "Directory name of a path"
+        },
+        "empty": {
+          "kind": "function",
+          "params": [],
+          "returns": "Path"
+        },
+        "executable": {
+          "kind": "function",
+          "params": [],
+          "returns": "Path"
+        },
+        "extname": {
+          "kind": "function",
+          "doc": "Extension of a path"
+        },
+        "fromString": {
+          "kind": "function",
+          "params": [
+            "s: string"
+          ],
+          "returns": "Path"
+        },
+        "home": {
+          "kind": "function",
+          "params": [],
+          "returns": "Path"
+        },
+        "isAbsolute": {
+          "kind": "function",
+          "doc": "Whether a path is absolute"
+        },
+        "join": {
+          "kind": "function",
+          "params": [
+            "p1",
+            "p2",
+            "p3?",
+            "p4?"
+          ],
+          "returns": "Path",
+          "doc": "Join path segments"
+        },
+        "new": {
+          "kind": "function",
+          "params": [
+            "raw_val"
+          ],
+          "returns": "Path"
+        },
+        "normalize": {
+          "kind": "function",
+          "doc": "Normalize a path"
+        },
+        "resolve": {
+          "kind": "function",
+          "doc": "Resolve path segments"
+        },
+        "temp": {
+          "kind": "function",
+          "params": [],
+          "returns": "Path"
+        }
+      }
+    },
+    "Process": {
+      "kind": "module",
+      "members": {
+        "ChildProcess": {
+          "kind": "class"
+        },
+        "CommandResult": {
+          "kind": "class"
+        },
+        "ExitStatus": {
+          "kind": "class"
+        },
+        "Process": {
+          "kind": "class",
+          "members": {
+            "builder": {
+              "kind": "function",
+              "params": [
+                "cmd: string"
+              ]
+            },
+            "exec": {
+              "kind": "function",
+              "params": [
+                "cmd: string",
+                "args?"
+              ]
+            },
+            "executable": {
+              "kind": "function",
+              "params": []
+            },
+            "graph": {
+              "kind": "function",
+              "params": []
+            },
+            "group": {
+              "kind": "function",
+              "params": []
+            },
+            "info": {
+              "kind": "function",
+              "params": []
+            },
+            "parentId": {
+              "kind": "function",
+              "params": []
+            },
+            "pid": {
+              "kind": "function",
+              "params": []
+            },
+            "pipe": {
+              "kind": "function",
+              "params": []
+            },
+            "pipeline": {
+              "kind": "function",
+              "params": [
+                "specs",
+                "timeout?"
+              ]
+            },
+            "pool": {
+              "kind": "function",
+              "params": [
+                "workerCount?"
+              ]
+            },
+            "processId": {
+              "kind": "function",
+              "params": []
+            },
+            "pty": {
+              "kind": "function",
+              "params": [
+                "cmd: string",
+                "args?"
+              ]
+            },
+            "run": {
+              "kind": "function",
+              "params": [
+                "cmd: string",
+                "args?"
+              ]
+            },
+            "shell": {
+              "kind": "function",
+              "params": [
+                "commandString: string"
+              ]
+            },
+            "spawn": {
+              "kind": "function",
+              "params": [
+                "cmd: string",
+                "args?"
+              ]
+            }
+          }
+        },
+        "ProcessBuilder": {
+          "kind": "class"
+        },
+        "ProcessError": {
+          "kind": "class"
+        },
+        "ProcessGraph": {
+          "kind": "class"
+        },
+        "ProcessGroup": {
+          "kind": "class"
+        },
+        "ProcessHandle": {
+          "kind": "class"
+        },
+        "ProcessInfo": {
+          "kind": "class"
+        },
+        "ProcessPipe": {
+          "kind": "class"
+        },
+        "ProcessPool": {
+          "kind": "class",
+          "members": {
+            "new": {
+              "kind": "function",
+              "params": [
+                "workerCount?"
+              ]
+            }
+          }
+        },
+        "ProcessStream": {
+          "kind": "class"
+        },
+        "Signal": {
+          "kind": "class",
+          "members": {
+            "CONT": {
+              "kind": "function",
+              "params": [],
+              "returns": "Signal"
+            },
+            "HUP": {
+              "kind": "function",
+              "params": [],
+              "returns": "Signal"
+            },
+            "INT": {
+              "kind": "function",
+              "params": [],
+              "returns": "Signal"
+            },
+            "KILL": {
+              "kind": "function",
+              "params": [],
+              "returns": "Signal"
+            },
+            "QUIT": {
+              "kind": "function",
+              "params": [],
+              "returns": "Signal"
+            },
+            "STOP": {
+              "kind": "function",
+              "params": [],
+              "returns": "Signal"
+            },
+            "TERM": {
+              "kind": "function",
+              "params": [],
+              "returns": "Signal"
+            },
+            "USR1": {
+              "kind": "function",
+              "params": [],
+              "returns": "Signal"
+            },
+            "USR2": {
+              "kind": "function",
+              "params": [],
+              "returns": "Signal"
+            }
+          }
+        },
+        "Stdio": {
+          "kind": "class",
+          "members": {
+            "FILE": {
+              "kind": "function",
+              "params": []
+            },
+            "INHERIT": {
+              "kind": "function",
+              "params": []
+            },
+            "NULL": {
+              "kind": "function",
+              "params": []
+            },
+            "PIPE": {
+              "kind": "function",
+              "params": []
+            },
+            "file": {
+              "kind": "function",
+              "params": [
+                "path"
+              ],
+              "returns": "Stdio"
+            },
+            "inherit": {
+              "kind": "function",
+              "params": [],
+              "returns": "Stdio"
+            },
+            "nullStream": {
+              "kind": "function",
+              "params": [],
+              "returns": "Stdio"
+            },
+            "pipe": {
+              "kind": "function",
+              "params": [],
+              "returns": "Stdio"
+            }
+          }
+        },
+        "exec": {
+          "kind": "function",
+          "doc": "Alias for Process.run"
+        },
+        "pid": {
+          "kind": "function",
+          "doc": "Current process id"
+        },
+        "processId": {
+          "kind": "function",
+          "doc": "Current process id"
+        },
+        "run": {
+          "kind": "function",
+          "doc": "Run a command and capture stdout/stderr"
+        }
+      }
+    },
+    "Random": {
+      "kind": "module",
+      "members": {
+        "Exponential": {
+          "kind": "function"
+        },
+        "Normal": {
+          "kind": "function"
+        },
+        "Rng": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            },
+            "seed": {
+              "kind": "function"
+            }
+          }
+        },
+        "Uniform": {
+          "kind": "function"
+        },
+        "alphanumeric": {
+          "kind": "function",
+          "doc": "Generate random alphanumeric string"
+        },
+        "ascii": {
+          "kind": "function",
+          "doc": "Generate random printable ASCII string"
+        },
+        "base64Token": {
+          "kind": "function",
+          "doc": "Generate random base64 token string"
+        },
+        "bernoulli": {
+          "kind": "function",
+          "doc": "Generate Bernoulli boolean with given probability p"
+        },
+        "binomial": {
+          "kind": "function",
+          "doc": "Sample from Binomial distribution Binomial(trials, p)"
+        },
+        "bool": {
+          "kind": "function",
+          "doc": "Generate random boolean with 50% probability"
+        },
+        "byte": {
+          "kind": "function",
+          "doc": "Generate single random byte [0..255]"
+        },
+        "bytes": {
+          "kind": "function",
+          "doc": "Generate array of random bytes"
+        },
+        "char": {
+          "kind": "function",
+          "doc": "Generate random valid Unicode scalar character"
+        },
+        "charFrom": {
+          "kind": "function",
+          "doc": "Generate random character from string charset"
+        },
+        "choice": {
+          "kind": "function",
+          "doc": "Select random element from collection"
+        },
+        "exponential": {
+          "kind": "function",
+          "doc": "Sample from Exponential distribution Exp(lambda)"
+        },
+        "f32": {
+          "kind": "function",
+          "doc": "Generate uniform f32 float in range [0.0, 1.0)"
+        },
+        "f64": {
+          "kind": "function",
+          "doc": "Generate uniform f64 float in range [0.0, 1.0)"
+        },
+        "fillBytes": {
+          "kind": "function",
+          "doc": "Fill existing mutable byte array with random bytes"
+        },
+        "fillFloats": {
+          "kind": "function",
+          "doc": "Fill array with random floats"
+        },
+        "fillInts": {
+          "kind": "function",
+          "doc": "Fill array with random integers"
+        },
+        "float": {
+          "kind": "function",
+          "doc": "Generate random float in range [0.0, 1.0) or [min, max)"
+        },
+        "floatInclusive": {
+          "kind": "function",
+          "doc": "Generate random float in range [min, max]"
+        },
+        "floatRange": {
+          "kind": "function",
+          "doc": "Generate random float in range [min, max)"
+        },
+        "gamma": {
+          "kind": "function",
+          "doc": "Sample from Gamma distribution Gamma(alpha, beta)"
+        },
+        "geometric": {
+          "kind": "function",
+          "doc": "Sample from Geometric distribution Geometric(p)"
+        },
+        "hex": {
+          "kind": "function",
+          "doc": "Generate random hex string"
+        },
+        "hexToken": {
+          "kind": "function",
+          "doc": "Generate random hex token string"
+        },
+        "i128": {
+          "kind": "function",
+          "doc": "Generate full-range i128 random integer"
+        },
+        "i16": {
+          "kind": "function",
+          "doc": "Generate full-range i16 random integer"
+        },
+        "i32": {
+          "kind": "function",
+          "doc": "Generate full-range i32 random integer"
+        },
+        "i64": {
+          "kind": "function",
+          "doc": "Generate full-range i64 random integer"
+        },
+        "i8": {
+          "kind": "function",
+          "doc": "Generate full-range i8 random integer"
+        },
+        "int": {
+          "kind": "function",
+          "doc": "Generate random integer in range [min, max)"
+        },
+        "intExclusive": {
+          "kind": "function",
+          "doc": "Generate random integer in exclusive range (min, max)"
+        },
+        "intInclusive": {
+          "kind": "function",
+          "doc": "Generate random integer in inclusive range [min, max]"
+        },
+        "logNormal": {
+          "kind": "function",
+          "doc": "Sample from LogNormal distribution LogNormal(mean, stdDev)"
+        },
+        "normal": {
+          "kind": "function",
+          "doc": "Sample from Gaussian Normal distribution N(mean, stdDev)"
+        },
+        "poisson": {
+          "kind": "function",
+          "doc": "Sample from Poisson distribution Poisson(lambda)"
+        },
+        "reservoirSample": {
+          "kind": "function",
+          "doc": "Stream sampling k elements in O(k) memory"
+        },
+        "sample": {
+          "kind": "function",
+          "doc": "Sample k elements without replacement"
+        },
+        "sampleWithReplacement": {
+          "kind": "function",
+          "doc": "Sample k elements with replacement"
+        },
+        "secureBytes": {
+          "kind": "function",
+          "doc": "Generate cryptographically secure random bytes from OS entropy"
+        },
+        "seed": {
+          "kind": "function",
+          "doc": "Create a new deterministic seeded Rng instance"
+        },
+        "shuffle": {
+          "kind": "function",
+          "doc": "Perform Fisher-Yates shuffle on array"
+        },
+        "shuffled": {
+          "kind": "function",
+          "doc": "Return a new shuffled copy of array"
+        },
+        "string": {
+          "kind": "function",
+          "doc": "Generate random alphanumeric string"
+        },
+        "stringFrom": {
+          "kind": "function",
+          "doc": "Generate random string from custom charset"
+        },
+        "token": {
+          "kind": "function",
+          "doc": "Generate random URL-safe token string"
+        },
+        "u128": {
+          "kind": "function",
+          "doc": "Generate full-range u128 random integer"
+        },
+        "u16": {
+          "kind": "function",
+          "doc": "Generate full-range u16 random integer"
+        },
+        "u32": {
+          "kind": "function",
+          "doc": "Generate full-range u32 random integer"
+        },
+        "u64": {
+          "kind": "function",
+          "doc": "Generate full-range u64 random integer"
+        },
+        "u8": {
+          "kind": "function",
+          "doc": "Generate full-range u8 random integer"
+        },
+        "uniform": {
+          "kind": "function",
+          "doc": "Sample from continuous Uniform distribution U(min, max)"
+        },
+        "uuid": {
+          "kind": "function",
+          "doc": "Generate RFC 4122 v4 UUID string"
+        },
+        "uuid4": {
+          "kind": "function",
+          "doc": "Generate RFC 4122 v4 UUID string"
+        },
+        "uuidString": {
+          "kind": "function",
+          "doc": "Generate RFC 4122 v4 UUID string"
+        },
+        "weightedChoice": {
+          "kind": "function",
+          "doc": "Choose element based on weight array or pair list"
+        }
+      }
+    },
+    "Regex": {
+      "kind": "module",
+      "members": {
+        "CASE_INSENSITIVE": {
+          "kind": "value"
+        },
+        "DOT_ALL": {
+          "kind": "value"
+        },
+        "DotAll": {
+          "kind": "value"
+        },
+        "EXTENDED": {
+          "kind": "value"
+        },
+        "Extended": {
+          "kind": "value"
+        },
+        "IgnoreCase": {
+          "kind": "value"
+        },
+        "MULTILINE": {
+          "kind": "value"
+        },
+        "Multiline": {
+          "kind": "value"
+        },
+        "UNICODE": {
+          "kind": "value"
+        },
+        "Unicode": {
+          "kind": "value"
+        },
+        "compile": {
+          "kind": "function"
+        },
+        "escape": {
+          "kind": "function"
+        },
+        "new": {
+          "kind": "function"
+        }
+      }
+    },
+    "Simd": {
+      "kind": "module",
+      "members": {
+        "abs": {
+          "kind": "function"
+        },
+        "add": {
+          "kind": "function"
+        },
+        "concat": {
+          "kind": "function"
+        },
+        "div": {
+          "kind": "function"
+        },
+        "dot": {
+          "kind": "function"
+        },
+        "fusedMulAdd": {
+          "kind": "function"
+        },
+        "fusedSqrtMulAdd": {
+          "kind": "function"
+        },
+        "max": {
+          "kind": "function"
+        },
+        "mean": {
+          "kind": "function"
+        },
+        "min": {
+          "kind": "function"
+        },
+        "mul": {
+          "kind": "function"
+        },
+        "sqrt": {
+          "kind": "function"
+        },
+        "sub": {
+          "kind": "function"
+        },
+        "sum": {
+          "kind": "function"
+        },
+        "vector": {
+          "kind": "function"
+        },
+        "workers": {
+          "kind": "function"
+        }
+      }
+    },
+    "TLS": {
+      "kind": "module",
+      "members": {
+        "Certificate": {
+          "kind": "function"
+        },
+        "SecurityPolicy": {
+          "kind": "function"
+        },
+        "Server": {
+          "kind": "function",
+          "doc": "Create production TLS Server listener wrapper over Net.tcpListen"
+        },
+        "TrustStore": {
+          "kind": "function"
+        },
+        "alpn": {
+          "kind": "function",
+          "doc": "Get negotiated ALPN protocol"
+        },
+        "bindServer": {
+          "kind": "function",
+          "doc": "Wrap socket connection into TLS Server stream"
+        },
+        "close": {
+          "kind": "function",
+          "doc": "Gracefully close TLS connection"
+        },
+        "connect": {
+          "kind": "function",
+          "doc": "Establish secure TLS connection to host and port"
+        },
+        "connectWithOptions": {
+          "kind": "function",
+          "doc": "Establish secure TLS connection with custom options (ALPN, custom CA, verify flags)"
+        },
+        "generateSelfSigned": {
+          "kind": "function"
+        },
+        "listen": {
+          "kind": "function"
+        },
+        "listenFiles": {
+          "kind": "function"
+        },
+        "listenPem": {
+          "kind": "function"
+        },
+        "peerCertificates": {
+          "kind": "function",
+          "doc": "Get peer certificate chain DER byte arrays"
+        },
+        "read": {
+          "kind": "function",
+          "doc": "Read data bytes from TLS connection"
+        },
+        "readBytes": {
+          "kind": "function",
+          "doc": "Read raw binary data bytes array from TLS connection"
+        },
+        "readText": {
+          "kind": "function",
+          "doc": "Read UTF-8 text string from TLS connection"
+        },
+        "trace": {
+          "kind": "function",
+          "doc": "Get diagnostic trace events of TLS connection"
+        },
+        "version": {
+          "kind": "function",
+          "doc": "Get negotiated TLS protocol version"
+        },
+        "wrap": {
+          "kind": "function",
+          "doc": "Wrap existing socket handle into TLS stream (STARTTLS)"
+        },
+        "write": {
+          "kind": "function",
+          "doc": "Write data bytes to TLS connection"
+        },
+        "writeBytes": {
+          "kind": "function",
+          "doc": "Write binary byte array to TLS connection"
+        },
+        "writeText": {
+          "kind": "function",
+          "doc": "Write UTF-8 text string to TLS connection"
+        }
+      }
+    },
+    "Time": {
+      "kind": "module",
+      "members": {
+        "Date": {
+          "kind": "class"
+        },
+        "DateTime": {
+          "kind": "class"
+        },
+        "Duration": {
+          "kind": "class",
+          "members": {
+            "days": {
+              "kind": "function",
+              "params": [
+                "d"
+              ],
+              "returns": "Duration"
+            },
+            "fromNanos": {
+              "kind": "function",
+              "params": [
+                "ns"
+              ],
+              "returns": "Duration"
+            },
+            "hours": {
+              "kind": "function",
+              "params": [
+                "h"
+              ],
+              "returns": "Duration"
+            },
+            "microseconds": {
+              "kind": "function",
+              "params": [
+                "us"
+              ],
+              "returns": "Duration"
+            },
+            "milliseconds": {
+              "kind": "function",
+              "params": [
+                "ms"
+              ],
+              "returns": "Duration"
+            },
+            "minutes": {
+              "kind": "function",
+              "params": [
+                "m"
+              ],
+              "returns": "Duration"
+            },
+            "nanoseconds": {
+              "kind": "function",
+              "params": [
+                "ns"
+              ],
+              "returns": "Duration"
+            },
+            "seconds": {
+              "kind": "function",
+              "params": [
+                "s"
+              ],
+              "returns": "Duration"
+            }
+          }
+        },
+        "Instant": {
+          "kind": "class"
+        },
+        "InstantNow": {
+          "kind": "function",
+          "params": [],
+          "returns": "Instant"
+        },
+        "Interval": {
+          "kind": "class"
+        },
+        "Measurement": {
+          "kind": "class"
+        },
+        "Month": {
+          "kind": "class"
+        },
+        "OffsetDateTime": {
+          "kind": "class"
+        },
+        "ParseTimeError": {
+          "kind": "class"
+        },
+        "Period": {
+          "kind": "class"
+        },
+        "Stopwatch": {
+          "kind": "class"
+        },
+        "SystemTime": {
+          "kind": "class"
+        },
+        "TimeError": {
+          "kind": "class"
+        },
+        "TimeOfDay": {
+          "kind": "class"
+        },
+        "TimeZone": {
+          "kind": "class"
+        },
+        "Timer": {
+          "kind": "class"
+        },
+        "UtcDateTime": {
+          "kind": "class"
+        },
+        "UtcOffset": {
+          "kind": "class"
+        },
+        "Weekday": {
+          "kind": "class"
+        },
+        "ZonedDateTime": {
+          "kind": "class"
+        },
+        "dateCreate": {
+          "kind": "function",
+          "params": [
+            "year: i32",
+            "month: i32",
+            "day: i32"
+          ],
+          "returns": "Date"
+        },
+        "dateParse": {
+          "kind": "function",
+          "params": [
+            "s: string"
+          ],
+          "returns": "Date"
+        },
+        "dateTime": {
+          "kind": "function",
+          "params": [
+            "d: Date",
+            "t: TimeOfDay"
+          ],
+          "returns": "DateTime"
+        },
+        "dateTimeCreate": {
+          "kind": "function",
+          "params": [
+            "year: i32",
+            "month: i32",
+            "day: i32",
+            "hour: i32",
+            "minute: i32",
+            "second: i32",
+            "nanosecond: i32"
+          ],
+          "returns": "DateTime"
+        },
+        "dateTimeNow": {
+          "kind": "function",
+          "params": [],
+          "returns": "DateTime"
+        },
+        "dateTimeParse": {
+          "kind": "function",
+          "params": [
+            "s: string",
+            "pattern: string"
+          ],
+          "returns": "DateTime"
+        },
+        "dateToday": {
+          "kind": "function",
+          "params": [],
+          "returns": "Date"
+        },
+        "dateTodayUtc": {
+          "kind": "function",
+          "params": [],
+          "returns": "Date"
+        },
+        "dateYmd": {
+          "kind": "function",
+          "params": [
+            "year: i32",
+            "month: i32",
+            "day: i32"
+          ],
+          "returns": "Date"
+        },
+        "durationDays": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "Duration"
+        },
+        "durationHours": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "Duration"
+        },
+        "durationMicroseconds": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "Duration"
+        },
+        "durationMilliseconds": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "Duration"
+        },
+        "durationMillisecondsF64": {
+          "kind": "function",
+          "params": [
+            "value: f64"
+          ],
+          "returns": "Duration"
+        },
+        "durationMinutes": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "Duration"
+        },
+        "durationNanoseconds": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "Duration"
+        },
+        "durationSeconds": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "Duration"
+        },
+        "durationSecondsF64": {
+          "kind": "function",
+          "params": [
+            "value: f64"
+          ],
+          "returns": "Duration"
+        },
+        "durationWeeks": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "Duration"
+        },
+        "durationZero": {
+          "kind": "function",
+          "params": [],
+          "returns": "Duration"
+        },
+        "epochMillis": {
+          "kind": "function",
+          "params": [],
+          "returns": "f64",
+          "doc": "Unix epoch milliseconds"
+        },
+        "instantNow": {
+          "kind": "function",
+          "params": [],
+          "returns": "Instant"
+        },
+        "isoString": {
+          "kind": "function",
+          "params": [],
+          "returns": "string"
+        },
+        "monthFromInt": {
+          "kind": "function",
+          "params": [
+            "m: i32"
+          ],
+          "returns": "Month"
+        },
+        "now": {
+          "kind": "function",
+          "params": [],
+          "returns": "DateTime"
+        },
+        "now_ms": {
+          "kind": "function",
+          "params": [],
+          "returns": "f64",
+          "doc": "Unix epoch milliseconds"
+        },
+        "offsetDateTimeFromUtc": {
+          "kind": "function",
+          "params": [
+            "utc: UtcDateTime",
+            "offset: UtcOffset"
+          ],
+          "returns": "OffsetDateTime"
+        },
+        "offsetDateTimeNow": {
+          "kind": "function",
+          "params": [
+            "offset: UtcOffset"
+          ],
+          "returns": "OffsetDateTime"
+        },
+        "offsetDateTimeParse": {
+          "kind": "function",
+          "params": [
+            "s: string"
+          ],
+          "returns": "OffsetDateTime"
+        },
+        "period": {
+          "kind": "function",
+          "params": [
+            "y: i32",
+            "m: i32",
+            "d: i32"
+          ],
+          "returns": "Period"
+        },
+        "periodBetween": {
+          "kind": "function",
+          "params": [
+            "startDate: Date",
+            "endDate: Date"
+          ],
+          "returns": "Period"
+        },
+        "periodCreate": {
+          "kind": "function",
+          "params": [
+            "years: i32",
+            "months: i32",
+            "days: i32"
+          ],
+          "returns": "Period"
+        },
+        "periodDays": {
+          "kind": "function",
+          "params": [
+            "d: i32"
+          ],
+          "returns": "Period"
+        },
+        "periodMonths": {
+          "kind": "function",
+          "params": [
+            "m: i32"
+          ],
+          "returns": "Period"
+        },
+        "periodYears": {
+          "kind": "function",
+          "params": [
+            "y: i32"
+          ],
+          "returns": "Period"
+        },
+        "sleep": {
+          "kind": "function",
+          "params": [
+            "ms"
+          ]
+        },
+        "sleepMs": {
+          "kind": "function",
+          "params": [
+            "ms"
+          ]
+        },
+        "stopwatch": {
+          "kind": "function",
+          "params": [],
+          "returns": "Stopwatch"
+        },
+        "stopwatchCreate": {
+          "kind": "function",
+          "params": [],
+          "returns": "Stopwatch"
+        },
+        "stopwatchStartNew": {
+          "kind": "function",
+          "params": [],
+          "returns": "Stopwatch"
+        },
+        "systemTimeEpoch": {
+          "kind": "function",
+          "params": [],
+          "returns": "SystemTime"
+        },
+        "systemTimeFromUnixMicroseconds": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "SystemTime"
+        },
+        "systemTimeFromUnixMilliseconds": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "SystemTime"
+        },
+        "systemTimeFromUnixNanoseconds": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "SystemTime"
+        },
+        "systemTimeFromUnixSeconds": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "SystemTime"
+        },
+        "systemTimeNow": {
+          "kind": "function",
+          "params": [],
+          "returns": "SystemTime"
+        },
+        "timeInterval": {
+          "kind": "function",
+          "params": [
+            "duration: Duration"
+          ],
+          "returns": "Interval"
+        },
+        "timeMeasure": {
+          "kind": "function",
+          "params": [
+            "callback: function"
+          ],
+          "returns": "Measurement"
+        },
+        "timeNow": {
+          "kind": "function",
+          "params": [],
+          "returns": "TimeOfDay"
+        },
+        "timeNowUtc": {
+          "kind": "function",
+          "params": [],
+          "returns": "TimeOfDay"
+        },
+        "timeOfDay": {
+          "kind": "function",
+          "params": [
+            "h: i32",
+            "m: i32",
+            "s: i32",
+            "ns: i32"
+          ],
+          "returns": "TimeOfDay"
+        },
+        "timeOfDayCreate": {
+          "kind": "function",
+          "params": [
+            "hour: i32",
+            "minute: i32",
+            "second: i32",
+            "nanosecond: i32"
+          ],
+          "returns": "TimeOfDay"
+        },
+        "timeOfDayParse": {
+          "kind": "function",
+          "params": [
+            "s: string"
+          ],
+          "returns": "TimeOfDay"
+        },
+        "timeSleep": {
+          "kind": "function",
+          "params": [
+            "duration: Duration"
+          ]
+        },
+        "timeZone": {
+          "kind": "function",
+          "params": [
+            "name: string"
+          ],
+          "returns": "TimeZone"
+        },
+        "timeZoneLocal": {
+          "kind": "function",
+          "params": [],
+          "returns": "TimeZone"
+        },
+        "timeZoneOf": {
+          "kind": "function",
+          "params": [
+            "name: string"
+          ],
+          "returns": "TimeZone"
+        },
+        "timeZoneUtc": {
+          "kind": "function",
+          "params": [],
+          "returns": "TimeZone"
+        },
+        "timerAfter": {
+          "kind": "function",
+          "params": [
+            "duration: Duration"
+          ],
+          "returns": "Timer"
+        },
+        "timerAt": {
+          "kind": "function",
+          "params": [
+            "instant: Instant"
+          ],
+          "returns": "Timer"
+        },
+        "utcDateTimeFromNanos": {
+          "kind": "function",
+          "params": [
+            "nanos: bigint"
+          ],
+          "returns": "UtcDateTime"
+        },
+        "utcDateTimeFromUnixSeconds": {
+          "kind": "function",
+          "params": [
+            "value: bigint"
+          ],
+          "returns": "UtcDateTime"
+        },
+        "utcDateTimeNow": {
+          "kind": "function",
+          "params": [],
+          "returns": "UtcDateTime"
+        },
+        "utcDateTimeParse": {
+          "kind": "function",
+          "params": [
+            "s: string"
+          ],
+          "returns": "UtcDateTime"
+        },
+        "utcNow": {
+          "kind": "function",
+          "params": [],
+          "returns": "UtcDateTime"
+        },
+        "utcOffsetHours": {
+          "kind": "function",
+          "params": [
+            "h: i32"
+          ],
+          "returns": "UtcOffset"
+        },
+        "utcOffsetHoursMinutes": {
+          "kind": "function",
+          "params": [
+            "h: i32",
+            "m: i32"
+          ],
+          "returns": "UtcOffset"
+        },
+        "utcOffsetParse": {
+          "kind": "function",
+          "params": [
+            "s: string"
+          ],
+          "returns": "UtcOffset"
+        },
+        "utcOffsetZero": {
+          "kind": "function",
+          "params": [],
+          "returns": "UtcOffset"
+        },
+        "weekdayFromDate": {
+          "kind": "function",
+          "params": [
+            "d: Date"
+          ],
+          "returns": "Weekday"
+        },
+        "weekdayFromInt": {
+          "kind": "function",
+          "params": [
+            "n: i32"
+          ],
+          "returns": "Weekday"
+        },
+        "zonedDateTimeFromUtc": {
+          "kind": "function",
+          "params": [
+            "utc: UtcDateTime",
+            "tz: TimeZone"
+          ],
+          "returns": "ZonedDateTime"
+        },
+        "zonedDateTimeNow": {
+          "kind": "function",
+          "params": [
+            "tz: TimeZone"
+          ],
+          "returns": "ZonedDateTime"
+        }
+      }
+    },
+    "URL": {
+      "kind": "module",
+      "members": {
+        "DataURL": {
+          "kind": "function"
+        },
+        "SecurityPolicy": {
+          "kind": "function",
+          "doc": "Create a new URLSecurityPolicy"
+        },
+        "URL": {
+          "kind": "function"
+        },
+        "URLBuilder": {
+          "kind": "function"
+        },
+        "URLPattern": {
+          "kind": "function"
+        },
+        "URLSearchParams": {
+          "kind": "function"
+        },
+        "URLSecurityPolicy": {
+          "kind": "function"
+        },
+        "URLTemplate": {
+          "kind": "function"
+        },
+        "URLView": {
+          "kind": "function"
+        },
+        "builder": {
+          "kind": "function",
+          "doc": "Create a new URLBuilder"
+        },
+        "decodeComponent": {
+          "kind": "function"
+        },
+        "decodeQuery": {
+          "kind": "function"
+        },
+        "diff": {
+          "kind": "function",
+          "doc": "Compare two URL objects and return differences"
+        },
+        "domainToAscii": {
+          "kind": "function",
+          "doc": "Convert domain string to IDNA ASCII Punycode"
+        },
+        "domainToUnicode": {
+          "kind": "function",
+          "doc": "Convert IDNA ASCII Punycode domain to Unicode"
+        },
+        "encodeComponent": {
+          "kind": "function"
+        },
+        "encodeQuery": {
+          "kind": "function"
+        },
+        "formDecode": {
+          "kind": "function",
+          "doc": "Form URL decode string"
+        },
+        "formEncode": {
+          "kind": "function",
+          "doc": "Form URL encode string"
+        },
+        "format": {
+          "kind": "function"
+        },
+        "fromFilePath": {
+          "kind": "function",
+          "doc": "Convert file system path to file:// URL"
+        },
+        "isAbsolute": {
+          "kind": "function",
+          "doc": "Check if URL string is absolute"
+        },
+        "isRelative": {
+          "kind": "function",
+          "doc": "Check if URL string is relative"
+        },
+        "isValid": {
+          "kind": "function",
+          "doc": "Check if URL string is valid"
+        },
+        "join": {
+          "kind": "function",
+          "doc": "Join base URL with relative path"
+        },
+        "origin": {
+          "kind": "function"
+        },
+        "parse": {
+          "kind": "function",
+          "doc": "Parse a URL string into a URL object"
+        },
+        "parseData": {
+          "kind": "function",
+          "doc": "Parse data: URL into DataURL structure"
+        },
+        "parseQuery": {
+          "kind": "function"
+        },
+        "parseRelative": {
+          "kind": "function",
+          "doc": "Parse a relative URL against base"
+        },
+        "parseView": {
+          "kind": "function",
+          "doc": "Parse URL string zero-copy into URLView"
+        },
+        "pattern": {
+          "kind": "function",
+          "doc": "Create a new URLPattern matcher"
+        },
+        "percentDecode": {
+          "kind": "function",
+          "doc": "Percent decode string"
+        },
+        "percentEncode": {
+          "kind": "function",
+          "doc": "Percent encode string"
+        },
+        "resolve": {
+          "kind": "function",
+          "doc": "Resolve relative URL string against base URL"
+        },
+        "securityReport": {
+          "kind": "function",
+          "doc": "Generate security findings for a URL"
+        },
+        "template": {
+          "kind": "function",
+          "doc": "Create a new URLTemplate expander"
+        },
+        "toDataUrl": {
+          "kind": "function",
+          "doc": "Create a data: URL string"
+        },
+        "toFilePath": {
+          "kind": "function",
+          "doc": "Convert file:// URL to file system path"
+        },
+        "tryParse": {
+          "kind": "function"
+        }
+      }
+    },
+    "WebSocket": {
+      "kind": "module",
+      "members": {
+        "ClientConfig": {
+          "kind": "function"
+        },
+        "CloseCode": {
+          "kind": "module",
+          "members": {
+            "ABNORMAL": {
+              "kind": "value"
+            },
+            "GOING_AWAY": {
+              "kind": "value"
+            },
+            "INTERNAL_ERROR": {
+              "kind": "value"
+            },
+            "INVALID_PAYLOAD": {
+              "kind": "value"
+            },
+            "MESSAGE_TOO_BIG": {
+              "kind": "value"
+            },
+            "NORMAL": {
+              "kind": "value"
+            },
+            "NO_STATUS": {
+              "kind": "value"
+            },
+            "POLICY_VIOLATION": {
+              "kind": "value"
+            },
+            "PROTOCOL_ERROR": {
+              "kind": "value"
+            },
+            "UNSUPPORTED_DATA": {
+              "kind": "value"
+            }
+          }
+        },
+        "DTO": {
+          "kind": "module",
+          "members": {
+            "define": {
+              "kind": "function"
+            }
+          }
+        },
+        "Opcode": {
+          "kind": "module",
+          "members": {
+            "BINARY": {
+              "kind": "value"
+            },
+            "CLOSE": {
+              "kind": "value"
+            },
+            "CONTINUATION": {
+              "kind": "value"
+            },
+            "PING": {
+              "kind": "value"
+            },
+            "PONG": {
+              "kind": "value"
+            },
+            "TEXT": {
+              "kind": "value"
+            }
+          }
+        },
+        "RoomRegistry": {
+          "kind": "function"
+        },
+        "Schema": {
+          "kind": "module",
+          "members": {
+            "define": {
+              "kind": "function"
+            }
+          }
+        },
+        "Server": {
+          "kind": "function"
+        },
+        "ServerConfig": {
+          "kind": "function"
+        },
+        "State": {
+          "kind": "module",
+          "members": {
+            "CLOSED": {
+              "kind": "value"
+            },
+            "CLOSING": {
+              "kind": "value"
+            },
+            "CONNECTING": {
+              "kind": "value"
+            },
+            "OPEN": {
+              "kind": "value"
+            }
+          }
+        },
+        "WebSocketConnection": {
+          "kind": "function"
+        },
+        "WebSocketError": {
+          "kind": "function"
+        },
+        "WebSocketFrame": {
+          "kind": "function"
+        },
+        "WebSocketMessage": {
+          "kind": "function"
+        },
+        "WebSocketServer": {
+          "kind": "function"
+        },
+        "broadcastRoom": {
+          "kind": "function"
+        },
+        "broadcastRoomExcept": {
+          "kind": "function"
+        },
+        "computeAcceptKey": {
+          "kind": "function"
+        },
+        "connect": {
+          "kind": "function"
+        },
+        "connectAsync": {
+          "kind": "function"
+        },
+        "connectWithConfig": {
+          "kind": "function"
+        },
+        "generateKey": {
+          "kind": "function"
+        },
+        "isError": {
+          "kind": "function"
+        },
+        "joinRoom": {
+          "kind": "function"
+        },
+        "leaveRoom": {
+          "kind": "function"
+        },
+        "listen": {
+          "kind": "function"
+        },
+        "server": {
+          "kind": "function"
+        }
+      }
+    },
+    "cmath": {
+      "kind": "module",
+      "members": {
+        "acos": {
+          "kind": "function",
+          "doc": "acos"
+        },
+        "acosh": {
+          "kind": "function",
+          "doc": "acosh"
+        },
+        "asin": {
+          "kind": "function",
+          "doc": "asin"
+        },
+        "asinh": {
+          "kind": "function",
+          "doc": "asinh"
+        },
+        "atan": {
+          "kind": "function",
+          "doc": "atan"
+        },
+        "atanh": {
+          "kind": "function",
+          "doc": "atanh"
+        },
+        "cos": {
+          "kind": "function",
+          "doc": "cos"
+        },
+        "cosh": {
+          "kind": "function",
+          "doc": "cosh"
+        },
+        "e": {
+          "kind": "value",
+          "doc": "Euler's number"
+        },
+        "exp": {
+          "kind": "function",
+          "doc": "exp"
+        },
+        "inf": {
+          "kind": "value",
+          "doc": "Infinity"
+        },
+        "infj": {
+          "kind": "value",
+          "doc": "Complex infinity"
+        },
+        "isFinite": {
+          "kind": "function"
+        },
+        "isInf": {
+          "kind": "function"
+        },
+        "isNaN": {
+          "kind": "function"
+        },
+        "isclose": {
+          "kind": "function",
+          "doc": "isclose"
+        },
+        "isfinite": {
+          "kind": "function",
+          "doc": "isfinite"
+        },
+        "isinf": {
+          "kind": "function",
+          "doc": "isinf"
+        },
+        "isnan": {
+          "kind": "function",
+          "doc": "isnan"
+        },
+        "log": {
+          "kind": "function",
+          "doc": "log"
+        },
+        "log10": {
+          "kind": "function",
+          "doc": "log10"
+        },
+        "nan": {
+          "kind": "value",
+          "doc": "NaN"
+        },
+        "nanj": {
+          "kind": "value",
+          "doc": "Complex NaN"
+        },
+        "phase": {
+          "kind": "function",
+          "doc": "phase"
+        },
+        "pi": {
+          "kind": "value",
+          "doc": "Pi constant"
+        },
+        "polar": {
+          "kind": "function",
+          "doc": "polar"
+        },
+        "rect": {
+          "kind": "function",
+          "doc": "rect"
+        },
+        "sin": {
+          "kind": "function",
+          "doc": "sin"
+        },
+        "sinh": {
+          "kind": "function",
+          "doc": "sinh"
+        },
+        "sqrt": {
+          "kind": "function",
+          "doc": "sqrt"
+        },
+        "tan": {
+          "kind": "function",
+          "doc": "tan"
+        },
+        "tanh": {
+          "kind": "function",
+          "doc": "tanh"
+        },
+        "tau": {
+          "kind": "value",
+          "doc": "Tau constant"
+        }
+      }
+    },
+    "fs": {
+      "kind": "module",
+      "members": {
+        "async": {
+          "kind": "module",
+          "doc": "Async filesystem namespace",
+          "members": {
+            "read": {
+              "kind": "function"
+            },
+            "write": {
+              "kind": "function"
+            }
+          }
+        },
+        "async.read": {
+          "kind": "function",
+          "doc": "Async read as Promise"
+        },
+        "async.write": {
+          "kind": "function",
+          "doc": "Async write as Promise"
+        },
+        "batch": {
+          "kind": "function",
+          "doc": "Batch filesystem operations"
+        },
+        "copy": {
+          "kind": "function",
+          "doc": "Copy file"
+        },
+        "crc32": {
+          "kind": "function",
+          "doc": "CRC32 of bytes/string"
+        },
+        "delete": {
+          "kind": "function",
+          "doc": "Delete file or directory"
+        },
+        "exists": {
+          "kind": "function",
+          "doc": "Path exists"
+        },
+        "fsql": {
+          "kind": "function",
+          "doc": "Filesystem query"
+        },
+        "isDir": {
+          "kind": "function",
+          "doc": "Is directory"
+        },
+        "isFile": {
+          "kind": "function",
+          "doc": "Is file"
+        },
+        "lock": {
+          "kind": "function",
+          "doc": "Lock file via sidecar"
+        },
+        "mkdir": {
+          "kind": "function",
+          "doc": "Create directory (recursive)"
+        },
+        "mmapRead": {
+          "kind": "function",
+          "doc": "Pseudo-mmap as bytes"
+        },
+        "move": {
+          "kind": "function",
+          "doc": "Move/rename path"
+        },
+        "path": {
+          "kind": "module",
+          "doc": "Path utilities",
+          "members": {
+            "basename": {
+              "kind": "function"
+            },
+            "dirname": {
+              "kind": "function"
+            },
+            "extname": {
+              "kind": "function"
+            },
+            "join": {
+              "kind": "function"
+            },
+            "normalize": {
+              "kind": "function"
+            }
+          }
+        },
+        "path.basename": {
+          "kind": "function",
+          "doc": "Basename"
+        },
+        "path.dirname": {
+          "kind": "function",
+          "doc": "Dirname"
+        },
+        "path.extname": {
+          "kind": "function",
+          "doc": "Extname"
+        },
+        "path.join": {
+          "kind": "function",
+          "doc": "Join paths"
+        },
+        "path.normalize": {
+          "kind": "function",
+          "doc": "Normalize"
+        },
+        "read": {
+          "kind": "function",
+          "doc": "Read file as string"
+        },
+        "readDir": {
+          "kind": "function",
+          "doc": "List directory entries"
+        },
+        "readLink": {
+          "kind": "function",
+          "doc": "Read symlink target"
+        },
+        "readText": {
+          "kind": "function",
+          "doc": "Read file as string"
+        },
+        "sha256": {
+          "kind": "function",
+          "doc": "SHA256 of bytes/string"
+        },
+        "snapshot": {
+          "kind": "function",
+          "doc": "Create filesystem snapshot"
+        },
+        "symlinkDir": {
+          "kind": "function",
+          "doc": "Create dir symlink"
+        },
+        "symlinkFile": {
+          "kind": "function",
+          "doc": "Create file symlink"
+        },
+        "tempDir": {
+          "kind": "function",
+          "doc": "Create temp dir path"
+        },
+        "tempFile": {
+          "kind": "function",
+          "doc": "Create temp file path"
+        },
+        "tx": {
+          "kind": "function",
+          "doc": "Transactional filesystem"
+        },
+        "unlock": {
+          "kind": "function",
+          "doc": "Unlock file via sidecar"
+        },
+        "unwatch": {
+          "kind": "function",
+          "doc": "Cancel watch by id"
+        },
+        "vfs": {
+          "kind": "function",
+          "doc": "Virtual filesystem"
+        },
+        "watch": {
+          "kind": "function",
+          "doc": "Watch path and callback"
+        },
+        "write": {
+          "kind": "function",
+          "doc": "Write string to file"
+        },
+        "writeAtomic": {
+          "kind": "function",
+          "doc": "Atomic write string to file"
+        },
+        "writeText": {
+          "kind": "function",
+          "doc": "Write string to file"
+        }
+      }
+    },
+    "std:async": {
+      "kind": "module",
+      "members": {
+        "blockOn": {
+          "kind": "function"
+        },
+        "block_on": {
+          "kind": "function"
+        },
+        "cancelTokenCancel": {
+          "kind": "function"
+        },
+        "cancelTokenChild": {
+          "kind": "function"
+        },
+        "cancelTokenDrop": {
+          "kind": "function"
+        },
+        "cancelTokenIsCancelled": {
+          "kind": "function"
+        },
+        "cancelTokenNew": {
+          "kind": "function"
+        },
+        "cancel_token_cancel": {
+          "kind": "function"
+        },
+        "cancel_token_child": {
+          "kind": "function"
+        },
+        "cancel_token_drop": {
+          "kind": "function"
+        },
+        "cancel_token_is_cancelled": {
+          "kind": "function"
+        },
+        "cancel_token_new": {
+          "kind": "function"
+        },
+        "ready": {
+          "kind": "function"
+        },
+        "scopeCancel": {
+          "kind": "function"
+        },
+        "scopeDrop": {
+          "kind": "function"
+        },
+        "scopeJoinAll": {
+          "kind": "function"
+        },
+        "scopeNew": {
+          "kind": "function"
+        },
+        "scopeSpawn": {
+          "kind": "function"
+        },
+        "scope_cancel": {
+          "kind": "function"
+        },
+        "scope_drop": {
+          "kind": "function"
+        },
+        "scope_join_all": {
+          "kind": "function"
+        },
+        "scope_new": {
+          "kind": "function"
+        },
+        "scope_spawn": {
+          "kind": "function"
+        },
+        "sleep": {
+          "kind": "function"
+        },
+        "sleepMs": {
+          "kind": "function"
+        },
+        "sleep_ms": {
+          "kind": "function"
+        },
+        "spawn": {
+          "kind": "function"
+        },
+        "statsCompleted": {
+          "kind": "function"
+        },
+        "statsPolls": {
+          "kind": "function"
+        },
+        "statsPrint": {
+          "kind": "function"
+        },
+        "statsSpawned": {
+          "kind": "function"
+        },
+        "stats_completed": {
+          "kind": "function"
+        },
+        "stats_polls": {
+          "kind": "function"
+        },
+        "stats_print": {
+          "kind": "function"
+        },
+        "stats_spawned": {
+          "kind": "function"
+        },
+        "taskId": {
+          "kind": "function"
+        },
+        "taskLocalGet": {
+          "kind": "function"
+        },
+        "taskLocalSet": {
+          "kind": "function"
+        },
+        "task_id": {
+          "kind": "function"
+        },
+        "task_local_get": {
+          "kind": "function"
+        },
+        "task_local_set": {
+          "kind": "function"
+        },
+        "timeout": {
+          "kind": "function"
+        },
+        "timeoutMs": {
+          "kind": "function"
+        },
+        "timeout_ms": {
+          "kind": "function"
+        },
+        "yieldNow": {
+          "kind": "function"
+        },
+        "yield_now": {
+          "kind": "function"
+        }
+      }
+    },
+    "std:atp": {
+      "kind": "module",
+      "members": {
+        "accept": {
+          "kind": "function"
+        },
+        "close": {
+          "kind": "function"
+        },
+        "connect": {
+          "kind": "function"
+        },
+        "connectAddr": {
+          "kind": "function"
+        },
+        "connectHostPort": {
+          "kind": "function"
+        },
+        "connect_addr": {
+          "kind": "function"
+        },
+        "connect_host_port": {
+          "kind": "function"
+        },
+        "listen": {
+          "kind": "function"
+        },
+        "listenAddr": {
+          "kind": "function"
+        },
+        "listenHostPort": {
+          "kind": "function"
+        },
+        "listen_addr": {
+          "kind": "function"
+        },
+        "listen_host_port": {
+          "kind": "function"
+        },
+        "localPort": {
+          "kind": "function"
+        },
+        "local_port": {
+          "kind": "function"
+        },
+        "poll": {
+          "kind": "function"
+        },
+        "receive": {
+          "kind": "function"
+        },
+        "recv": {
+          "kind": "function"
+        },
+        "send": {
+          "kind": "function"
+        }
+      }
+    },
+    "std:channel": {
+      "kind": "module",
+      "members": {
+        "bounded": {
+          "kind": "function"
+        },
+        "close": {
+          "kind": "function"
+        },
+        "drop": {
+          "kind": "function"
+        },
+        "oneshot": {
+          "kind": "function"
+        },
+        "oneshotDrop": {
+          "kind": "function"
+        },
+        "oneshotRecv": {
+          "kind": "function"
+        },
+        "oneshotSend": {
+          "kind": "function"
+        },
+        "oneshot_drop": {
+          "kind": "function"
+        },
+        "oneshot_recv": {
+          "kind": "function"
+        },
+        "oneshot_send": {
+          "kind": "function"
+        },
+        "recv": {
+          "kind": "function"
+        },
+        "send": {
+          "kind": "function"
+        },
+        "tryRecv": {
+          "kind": "function"
+        },
+        "trySend": {
+          "kind": "function"
+        },
+        "try_recv": {
+          "kind": "function"
+        },
+        "try_send": {
+          "kind": "function"
+        }
+      }
+    },
+    "std:crypto:tls": {
+      "kind": "module",
+      "members": {
+        "accept": {
+          "kind": "function"
+        },
+        "alpnProtocol": {
+          "kind": "function"
+        },
+        "alpn_protocol": {
+          "kind": "function"
+        },
+        "clientConfigAddCaFile": {
+          "kind": "function"
+        },
+        "clientConfigAddCaPem": {
+          "kind": "function"
+        },
+        "clientConfigDrop": {
+          "kind": "function"
+        },
+        "clientConfigNew": {
+          "kind": "function"
+        },
+        "clientConfigSetAlpn": {
+          "kind": "function"
+        },
+        "clientConfigSetTimeout": {
+          "kind": "function"
+        },
+        "client_config_add_ca_file": {
+          "kind": "function"
+        },
+        "client_config_add_ca_pem": {
+          "kind": "function"
+        },
+        "client_config_drop": {
+          "kind": "function"
+        },
+        "client_config_new": {
+          "kind": "function"
+        },
+        "client_config_set_alpn": {
+          "kind": "function"
+        },
+        "client_config_set_timeout": {
+          "kind": "function"
+        },
+        "close": {
+          "kind": "function"
+        },
+        "connect": {
+          "kind": "function"
+        },
+        "listenFiles": {
+          "kind": "function"
+        },
+        "listenPem": {
+          "kind": "function"
+        },
+        "listen_files": {
+          "kind": "function"
+        },
+        "listen_pem": {
+          "kind": "function"
+        },
+        "listenerClose": {
+          "kind": "function"
+        },
+        "listenerPort": {
+          "kind": "function"
+        },
+        "listener_close": {
+          "kind": "function"
+        },
+        "listener_port": {
+          "kind": "function"
+        },
+        "protocolVersion": {
+          "kind": "function"
+        },
+        "protocol_version": {
+          "kind": "function"
+        },
+        "read": {
+          "kind": "function"
+        },
+        "shutdown": {
+          "kind": "function"
+        },
+        "write": {
+          "kind": "function"
+        }
+      }
+    },
+    "std:http": {
+      "kind": "module",
+      "members": {
+        "clientClose": {
+          "kind": "function"
+        },
+        "clientConfigured": {
+          "kind": "function"
+        },
+        "clientNew": {
+          "kind": "function"
+        },
+        "clientPoolActive": {
+          "kind": "function"
+        },
+        "clientPoolCleanup": {
+          "kind": "function"
+        },
+        "clientPoolIdle": {
+          "kind": "function"
+        },
+        "clientWithCaFile": {
+          "kind": "function"
+        },
+        "clientWithCaPem": {
+          "kind": "function"
+        },
+        "client_close": {
+          "kind": "function"
+        },
+        "client_configured": {
+          "kind": "function"
+        },
+        "client_new": {
+          "kind": "function"
+        },
+        "client_pool_active": {
+          "kind": "function"
+        },
+        "client_pool_cleanup": {
+          "kind": "function"
+        },
+        "client_pool_idle": {
+          "kind": "function"
+        },
+        "client_with_ca_file": {
+          "kind": "function"
+        },
+        "client_with_ca_pem": {
+          "kind": "function"
+        },
+        "get": {
+          "kind": "function"
+        },
+        "h2Close": {
+          "kind": "function"
+        },
+        "h2ConnectH2c": {
+          "kind": "function"
+        },
+        "h2ConnectTlsFile": {
+          "kind": "function"
+        },
+        "h2Ping": {
+          "kind": "function"
+        },
+        "h2Request": {
+          "kind": "function"
+        },
+        "h2RequestCancel": {
+          "kind": "function"
+        },
+        "h2ServerPort": {
+          "kind": "function"
+        },
+        "h2ServerShutdown": {
+          "kind": "function"
+        },
+        "h2ServerStartH2c": {
+          "kind": "function"
+        },
+        "h2ServerStartTlsFiles": {
+          "kind": "function"
+        },
+        "h2_close": {
+          "kind": "function"
+        },
+        "h2_connect_h2c": {
+          "kind": "function"
+        },
+        "h2_connect_tls_file": {
+          "kind": "function"
+        },
+        "h2_ping": {
+          "kind": "function"
+        },
+        "h2_request": {
+          "kind": "function"
+        },
+        "h2_request_cancel": {
+          "kind": "function"
+        },
+        "h2_server_port": {
+          "kind": "function"
+        },
+        "h2_server_shutdown": {
+          "kind": "function"
+        },
+        "h2_server_start_h2c": {
+          "kind": "function"
+        },
+        "h2_server_start_tls_files": {
+          "kind": "function"
+        },
+        "h3Alpn": {
+          "kind": "function"
+        },
+        "h3QpackStaticOnly": {
+          "kind": "function"
+        },
+        "h3Request": {
+          "kind": "function"
+        },
+        "h3ServerPort": {
+          "kind": "function"
+        },
+        "h3ServerShutdown": {
+          "kind": "function"
+        },
+        "h3ServerStartTlsFiles": {
+          "kind": "function"
+        },
+        "h3ServerStartTlsPem": {
+          "kind": "function"
+        },
+        "h3_alpn": {
+          "kind": "function"
+        },
+        "h3_qpack_static_only": {
+          "kind": "function"
+        },
+        "h3_request": {
+          "kind": "function"
+        },
+        "h3_server_port": {
+          "kind": "function"
+        },
+        "h3_server_shutdown": {
+          "kind": "function"
+        },
+        "h3_server_start_tls_files": {
+          "kind": "function"
+        },
+        "h3_server_start_tls_pem": {
+          "kind": "function"
+        },
+        "post": {
+          "kind": "function"
+        },
+        "postJson": {
+          "kind": "function"
+        },
+        "post_json": {
+          "kind": "function"
+        },
+        "requestBody": {
+          "kind": "function"
+        },
+        "requestHeader": {
+          "kind": "function"
+        },
+        "requestJson": {
+          "kind": "function"
+        },
+        "requestNew": {
+          "kind": "function"
+        },
+        "requestQuery": {
+          "kind": "function"
+        },
+        "requestSend": {
+          "kind": "function"
+        },
+        "requestSendChunked": {
+          "kind": "function"
+        },
+        "requestSendStreaming": {
+          "kind": "function"
+        },
+        "requestTimeout": {
+          "kind": "function"
+        },
+        "request_body": {
+          "kind": "function"
+        },
+        "request_header": {
+          "kind": "function"
+        },
+        "request_json": {
+          "kind": "function"
+        },
+        "request_new": {
+          "kind": "function"
+        },
+        "request_query": {
+          "kind": "function"
+        },
+        "request_send": {
+          "kind": "function"
+        },
+        "request_send_chunked": {
+          "kind": "function"
+        },
+        "request_send_streaming": {
+          "kind": "function"
+        },
+        "request_timeout": {
+          "kind": "function"
+        },
+        "responseBody": {
+          "kind": "function"
+        },
+        "responseClose": {
+          "kind": "function"
+        },
+        "responseDurationMs": {
+          "kind": "function"
+        },
+        "responseFinalUrl": {
+          "kind": "function"
+        },
+        "responseHeader": {
+          "kind": "function"
+        },
+        "responseStatus": {
+          "kind": "function"
+        },
+        "response_body": {
+          "kind": "function"
+        },
+        "response_close": {
+          "kind": "function"
+        },
+        "response_duration_ms": {
+          "kind": "function"
+        },
+        "response_final_url": {
+          "kind": "function"
+        },
+        "response_header": {
+          "kind": "function"
+        },
+        "response_status": {
+          "kind": "function"
+        },
+        "serverNew": {
+          "kind": "function"
+        },
+        "serverPort": {
+          "kind": "function"
+        },
+        "serverRouteDelay": {
+          "kind": "function"
+        },
+        "serverRouteEcho": {
+          "kind": "function"
+        },
+        "serverRouteJson": {
+          "kind": "function"
+        },
+        "serverRouteText": {
+          "kind": "function"
+        },
+        "serverShutdown": {
+          "kind": "function"
+        },
+        "serverStart": {
+          "kind": "function"
+        },
+        "serverStartTlsFiles": {
+          "kind": "function"
+        },
+        "server_new": {
+          "kind": "function"
+        },
+        "server_port": {
+          "kind": "function"
+        },
+        "server_route_delay": {
+          "kind": "function"
+        },
+        "server_route_echo": {
+          "kind": "function"
+        },
+        "server_route_json": {
+          "kind": "function"
+        },
+        "server_route_text": {
+          "kind": "function"
+        },
+        "server_shutdown": {
+          "kind": "function"
+        },
+        "server_start": {
+          "kind": "function"
+        },
+        "server_start_tls_files": {
+          "kind": "function"
+        },
+        "streamClose": {
+          "kind": "function"
+        },
+        "streamReadChunk": {
+          "kind": "function"
+        },
+        "streamStatus": {
+          "kind": "function"
+        },
+        "stream_close": {
+          "kind": "function"
+        },
+        "stream_read_chunk": {
+          "kind": "function"
+        },
+        "stream_status": {
+          "kind": "function"
+        }
+      }
+    },
+    "std:net": {
+      "kind": "module",
+      "members": {
+        "clearError": {
+          "kind": "function"
+        },
+        "clear_error": {
+          "kind": "function"
+        },
+        "lastError": {
+          "kind": "function"
+        },
+        "last_error": {
+          "kind": "function"
+        },
+        "tcpAccept": {
+          "kind": "function"
+        },
+        "tcpAcceptTimeout": {
+          "kind": "function"
+        },
+        "tcpClose": {
+          "kind": "function"
+        },
+        "tcpConnect": {
+          "kind": "function"
+        },
+        "tcpConnectAddr": {
+          "kind": "function"
+        },
+        "tcpListen": {
+          "kind": "function"
+        },
+        "tcpListenAddr": {
+          "kind": "function"
+        },
+        "tcpLocalAddr": {
+          "kind": "function"
+        },
+        "tcpLocalPort": {
+          "kind": "function"
+        },
+        "tcpPeerAddr": {
+          "kind": "function"
+        },
+        "tcpRead": {
+          "kind": "function"
+        },
+        "tcpReadTimeout": {
+          "kind": "function"
+        },
+        "tcpServerPort": {
+          "kind": "function"
+        },
+        "tcpServerShutdown": {
+          "kind": "function"
+        },
+        "tcpSetNodelay": {
+          "kind": "function"
+        },
+        "tcpShutdown": {
+          "kind": "function"
+        },
+        "tcpWrite": {
+          "kind": "function"
+        },
+        "tcpWriteTimeout": {
+          "kind": "function"
+        },
+        "tcp_accept": {
+          "kind": "function"
+        },
+        "tcp_accept_timeout": {
+          "kind": "function"
+        },
+        "tcp_close": {
+          "kind": "function"
+        },
+        "tcp_connect": {
+          "kind": "function"
+        },
+        "tcp_connect_addr": {
+          "kind": "function"
+        },
+        "tcp_listen": {
+          "kind": "function"
+        },
+        "tcp_listen_addr": {
+          "kind": "function"
+        },
+        "tcp_local_addr": {
+          "kind": "function"
+        },
+        "tcp_local_port": {
+          "kind": "function"
+        },
+        "tcp_peer_addr": {
+          "kind": "function"
+        },
+        "tcp_read": {
+          "kind": "function"
+        },
+        "tcp_read_timeout": {
+          "kind": "function"
+        },
+        "tcp_server_port": {
+          "kind": "function"
+        },
+        "tcp_server_shutdown": {
+          "kind": "function"
+        },
+        "tcp_set_nodelay": {
+          "kind": "function"
+        },
+        "tcp_shutdown": {
+          "kind": "function"
+        },
+        "tcp_write": {
+          "kind": "function"
+        },
+        "tcp_write_timeout": {
+          "kind": "function"
+        },
+        "udpBind": {
+          "kind": "function"
+        },
+        "udpBindAddr": {
+          "kind": "function"
+        },
+        "udpClose": {
+          "kind": "function"
+        },
+        "udpEpClose": {
+          "kind": "function"
+        },
+        "udpEpPort": {
+          "kind": "function"
+        },
+        "udpLocalPort": {
+          "kind": "function"
+        },
+        "udpRecvFrom": {
+          "kind": "function"
+        },
+        "udpRecvLen": {
+          "kind": "function"
+        },
+        "udpSend": {
+          "kind": "function"
+        },
+        "udpSendTo": {
+          "kind": "function"
+        },
+        "udpSetBroadcast": {
+          "kind": "function"
+        },
+        "udp_bind": {
+          "kind": "function"
+        },
+        "udp_bind_addr": {
+          "kind": "function"
+        },
+        "udp_close": {
+          "kind": "function"
+        },
+        "udp_ep_close": {
+          "kind": "function"
+        },
+        "udp_ep_port": {
+          "kind": "function"
+        },
+        "udp_local_port": {
+          "kind": "function"
+        },
+        "udp_recv_from": {
+          "kind": "function"
+        },
+        "udp_recv_len": {
+          "kind": "function"
+        },
+        "udp_send": {
+          "kind": "function"
+        },
+        "udp_send_to": {
+          "kind": "function"
+        },
+        "udp_set_broadcast": {
+          "kind": "function"
+        }
+      }
+    },
+    "std:net:diagnostics": {
+      "kind": "module",
+      "members": {
+        "activeConnections": {
+          "kind": "function"
+        },
+        "activeWs": {
+          "kind": "function"
+        },
+        "active_connections": {
+          "kind": "function"
+        },
+        "active_ws": {
+          "kind": "function"
+        },
+        "bytesRx": {
+          "kind": "function"
+        },
+        "bytesTx": {
+          "kind": "function"
+        },
+        "bytes_rx": {
+          "kind": "function"
+        },
+        "bytes_tx": {
+          "kind": "function"
+        },
+        "cancelled": {
+          "kind": "function"
+        },
+        "clearError": {
+          "kind": "function"
+        },
+        "clear_error": {
+          "kind": "function"
+        },
+        "dnsHits": {
+          "kind": "function"
+        },
+        "dnsMisses": {
+          "kind": "function"
+        },
+        "dns_hits": {
+          "kind": "function"
+        },
+        "dns_misses": {
+          "kind": "function"
+        },
+        "errors": {
+          "kind": "function"
+        },
+        "lastError": {
+          "kind": "function"
+        },
+        "last_error": {
+          "kind": "function"
+        },
+        "openTcp": {
+          "kind": "function"
+        },
+        "open_tcp": {
+          "kind": "function"
+        },
+        "poolHits": {
+          "kind": "function"
+        },
+        "poolMisses": {
+          "kind": "function"
+        },
+        "pool_hits": {
+          "kind": "function"
+        },
+        "pool_misses": {
+          "kind": "function"
+        },
+        "setTracing": {
+          "kind": "function"
+        },
+        "set_tracing": {
+          "kind": "function"
+        },
+        "snapshotJson": {
+          "kind": "function"
+        },
+        "snapshot_json": {
+          "kind": "function"
+        },
+        "timeouts": {
+          "kind": "function"
+        },
+        "tlsHandshakes": {
+          "kind": "function"
+        },
+        "tls_handshakes": {
+          "kind": "function"
+        },
+        "totalRequests": {
+          "kind": "function"
+        },
+        "total_requests": {
+          "kind": "function"
+        },
+        "traceCount": {
+          "kind": "function"
+        },
+        "trace_count": {
+          "kind": "function"
+        }
+      }
+    },
+    "std:net:dns": {
+      "kind": "module",
+      "members": {
+        "cacheClear": {
+          "kind": "function"
+        },
+        "cacheInvalidate": {
+          "kind": "function"
+        },
+        "cacheLen": {
+          "kind": "function"
+        },
+        "cache_clear": {
+          "kind": "function"
+        },
+        "cache_invalidate": {
+          "kind": "function"
+        },
+        "cache_len": {
+          "kind": "function"
+        },
+        "lookup": {
+          "kind": "function"
+        },
+        "lookupTimeout": {
+          "kind": "function"
+        },
+        "lookupV4": {
+          "kind": "function"
+        },
+        "lookupV6": {
+          "kind": "function"
+        },
+        "lookup_timeout": {
+          "kind": "function"
+        },
+        "lookup_v4": {
+          "kind": "function"
+        },
+        "lookup_v6": {
+          "kind": "function"
+        },
+        "validateHostname": {
+          "kind": "function"
+        },
+        "validate_hostname": {
+          "kind": "function"
+        }
+      }
+    },
+    "std:sync": {
+      "kind": "module",
+      "members": {
+        "mutexDrop": {
+          "kind": "function"
+        },
+        "mutexLock": {
+          "kind": "function"
+        },
+        "mutexNew": {
+          "kind": "function"
+        },
+        "mutexUnlock": {
+          "kind": "function"
+        },
+        "mutex_drop": {
+          "kind": "function"
+        },
+        "mutex_lock": {
+          "kind": "function"
+        },
+        "mutex_new": {
+          "kind": "function"
+        },
+        "mutex_unlock": {
+          "kind": "function"
+        },
+        "notifyAll": {
+          "kind": "function"
+        },
+        "notifyDrop": {
+          "kind": "function"
+        },
+        "notifyNew": {
+          "kind": "function"
+        },
+        "notifyOne": {
+          "kind": "function"
+        },
+        "notifyWait": {
+          "kind": "function"
+        },
+        "notify_all": {
+          "kind": "function"
+        },
+        "notify_drop": {
+          "kind": "function"
+        },
+        "notify_new": {
+          "kind": "function"
+        },
+        "notify_one": {
+          "kind": "function"
+        },
+        "notify_wait": {
+          "kind": "function"
+        },
+        "semaphoreAcquire": {
+          "kind": "function"
+        },
+        "semaphoreDrop": {
+          "kind": "function"
+        },
+        "semaphoreNew": {
+          "kind": "function"
+        },
+        "semaphoreRelease": {
+          "kind": "function"
+        },
+        "semaphore_acquire": {
+          "kind": "function"
+        },
+        "semaphore_drop": {
+          "kind": "function"
+        },
+        "semaphore_new": {
+          "kind": "function"
+        },
+        "semaphore_release": {
+          "kind": "function"
+        }
+      }
+    },
+    "std:websocket": {
+      "kind": "module",
+      "members": {
+        "close": {
+          "kind": "function"
+        },
+        "connect": {
+          "kind": "function"
+        },
+        "connectTlsFile": {
+          "kind": "function"
+        },
+        "connect_tls_file": {
+          "kind": "function"
+        },
+        "recvText": {
+          "kind": "function"
+        },
+        "recv_text": {
+          "kind": "function"
+        },
+        "sendPing": {
+          "kind": "function"
+        },
+        "sendText": {
+          "kind": "function"
+        },
+        "send_ping": {
+          "kind": "function"
+        },
+        "send_text": {
+          "kind": "function"
+        },
+        "serverAccept": {
+          "kind": "function"
+        },
+        "serverBind": {
+          "kind": "function"
+        },
+        "serverBindTlsFiles": {
+          "kind": "function"
+        },
+        "serverPort": {
+          "kind": "function"
+        },
+        "serverShutdown": {
+          "kind": "function"
+        },
+        "server_accept": {
+          "kind": "function"
+        },
+        "server_bind": {
+          "kind": "function"
+        },
+        "server_bind_tls_files": {
+          "kind": "function"
+        },
+        "server_port": {
+          "kind": "function"
+        },
+        "server_shutdown": {
+          "kind": "function"
+        }
+      }
+    },
+    "thread": {
+      "kind": "module",
+      "members": {
+        "Atomic": {
+          "kind": "module",
+          "members": {
+            "AcqRel": {
+              "kind": "value"
+            },
+            "Acquire": {
+              "kind": "value"
+            },
+            "AtomicBool": {
+              "kind": "module",
+              "members": {
+                "new": {
+                  "kind": "function"
+                }
+              }
+            },
+            "AtomicI16": {
+              "kind": "module",
+              "members": {
+                "new": {
+                  "kind": "function"
+                }
+              }
+            },
+            "AtomicI32": {
+              "kind": "module",
+              "members": {
+                "new": {
+                  "kind": "function"
+                }
+              }
+            },
+            "AtomicI64": {
+              "kind": "module",
+              "members": {
+                "new": {
+                  "kind": "function"
+                }
+              }
+            },
+            "AtomicI8": {
+              "kind": "module",
+              "members": {
+                "new": {
+                  "kind": "function"
+                }
+              }
+            },
+            "AtomicPtr": {
+              "kind": "module",
+              "members": {
+                "new": {
+                  "kind": "function"
+                }
+              }
+            },
+            "AtomicU16": {
+              "kind": "module",
+              "members": {
+                "new": {
+                  "kind": "function"
+                }
+              }
+            },
+            "AtomicU32": {
+              "kind": "module",
+              "members": {
+                "new": {
+                  "kind": "function"
+                }
+              }
+            },
+            "AtomicU64": {
+              "kind": "module",
+              "members": {
+                "new": {
+                  "kind": "function"
+                }
+              }
+            },
+            "AtomicU8": {
+              "kind": "module",
+              "members": {
+                "new": {
+                  "kind": "function"
+                }
+              }
+            },
+            "Relaxed": {
+              "kind": "value"
+            },
+            "Release": {
+              "kind": "value"
+            },
+            "SeqCst": {
+              "kind": "value"
+            }
+          }
+        },
+        "Barrier": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "CancellationSource": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "Channel": {
+          "kind": "module",
+          "members": {
+            "bounded": {
+              "kind": "function"
+            },
+            "create": {
+              "kind": "function"
+            },
+            "select": {
+              "kind": "function"
+            },
+            "unbounded": {
+              "kind": "function"
+            }
+          }
+        },
+        "ConcurrentQueue": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "Condvar": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "CountDownLatch": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "Event": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "Latch": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "Lazy": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "Mutex": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "Once": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "OnceCell": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "RwLock": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "Semaphore": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "ThreadBuilder": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "ThreadLocal": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "ThreadPool": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "WaitGroup": {
+          "kind": "module",
+          "members": {
+            "new": {
+              "kind": "function"
+            }
+          }
+        },
+        "builder": {
+          "kind": "function"
+        },
+        "channel": {
+          "kind": "module",
+          "members": {
+            "bounded": {
+              "kind": "function"
+            },
+            "create": {
+              "kind": "function"
+            },
+            "select": {
+              "kind": "function"
+            },
+            "unbounded": {
+              "kind": "function"
+            }
+          }
+        },
+        "cpu_count": {
+          "kind": "function"
+        },
+        "current": {
+          "kind": "function"
+        },
+        "disarm_watchdog": {
+          "kind": "function"
+        },
+        "get_affinity": {
+          "kind": "function"
+        },
+        "get_priority": {
+          "kind": "function"
+        },
+        "hardware_concurrency": {
+          "kind": "function"
+        },
+        "id": {
+          "kind": "function"
+        },
+        "list": {
+          "kind": "function"
+        },
+        "name": {
+          "kind": "function"
+        },
+        "parallel_each": {
+          "kind": "function"
+        },
+        "parallel_for": {
+          "kind": "function"
+        },
+        "parallel_map": {
+          "kind": "function"
+        },
+        "parallel_reduce": {
+          "kind": "function"
+        },
+        "park": {
+          "kind": "function"
+        },
+        "scope": {
+          "kind": "function"
+        },
+        "set_affinity": {
+          "kind": "function"
+        },
+        "set_priority": {
+          "kind": "function"
+        },
+        "sleep": {
+          "kind": "function"
+        },
+        "sleep_until": {
+          "kind": "function"
+        },
+        "spawn": {
+          "kind": "function"
+        },
+        "spawn_named": {
+          "kind": "function"
+        },
+        "unpark": {
+          "kind": "function"
+        },
+        "watchdog": {
+          "kind": "function"
+        },
+        "yield": {
+          "kind": "function"
+        }
+      }
+    },
+    "time": {
+      "kind": "module",
+      "members": {
+        "epoch": {
+          "kind": "function",
+          "doc": "Unix epoch timestamp in milliseconds"
+        },
+        "epochNanos": {
+          "kind": "function",
+          "doc": "Unix epoch timestamp in nanoseconds"
+        },
+        "format": {
+          "kind": "function",
+          "doc": "Format epoch time with pattern"
+        },
+        "isoString": {
+          "kind": "function",
+          "doc": "Current local ISO date time string"
+        },
+        "localOffsetSecs": {
+          "kind": "function",
+          "doc": "UTC offset of local timezone at epoch"
+        },
+        "monotonicNow": {
+          "kind": "function",
+          "doc": "Monotonic timestamp in nanoseconds"
+        },
+        "now": {
+          "kind": "function",
+          "doc": "Current time in nanoseconds (monotonic)"
+        },
+        "nowMs": {
+          "kind": "function",
+          "doc": "Current time in milliseconds (monotonic)"
+        },
+        "nowSecs": {
+          "kind": "function",
+          "doc": "Current time in seconds with high precision (monotonic)"
+        },
+        "nowUs": {
+          "kind": "function",
+          "doc": "Current time in microseconds (monotonic)"
+        },
+        "parse": {
+          "kind": "function",
+          "doc": "Parse date time string with pattern"
+        },
+        "parseRfc3339": {
+          "kind": "function",
+          "doc": "Parse RFC3339 datetime string"
+        },
+        "sleepNanos": {
+          "kind": "function",
+          "doc": "Sleep for nanoseconds"
+        },
+        "systemNow": {
+          "kind": "function",
+          "doc": "Unix epoch timestamp in nanoseconds"
+        },
+        "timezoneOffsetSecs": {
+          "kind": "function",
+          "doc": "UTC offset of named timezone at epoch"
+        }
+      }
+    }
+  }
+}

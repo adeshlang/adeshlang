@@ -4,7 +4,7 @@ Thank you for helping keep AdeshLang safe. This document describes which version
 
 - **Version of this policy applies to:** AdeshLang v0.4.0 (pre-1.0)
 - **Reporting channel:** GitHub Security Advisories (private) — see [Reporting a Vulnerability](#reporting-a-vulnerability)
-- **Last updated:** 2026-09-03
+- **Last updated:** 2027-01-01
 
 ---
 
@@ -32,7 +32,7 @@ This policy covers the **AdeshLang toolchain and runtime**, which includes:
 | Component | In scope |
 | :--- | :--- |
 | Language core (`adeshlang` crate): lexer, parser, type checker, borrow checker, semantic passes | ✅ |
-| Execution backends: interpreter, bytecode VM, JIT (Cranelift), AOT (LLVM/Cranelift) | ✅ |
+| Execution backends: interpreter, bytecode VM, JIT (Cranelift), AOT (Adesh code generator, or Cranelift) | ✅ |
 | Standard library: `core`, `IO`, `Math`, `JSON`, `Crypto`, `Compression`, `HTTP`, `TLS`, `Process`, `Time`, `Regex`, and all modules under `src/stdlib` | ✅ |
 | ADL package manager: dependency resolution, `adesh.lock`, registry integrity checks | ✅ |
 | Language Server (`als`) and editor integrations | ✅ |
@@ -50,16 +50,16 @@ This policy covers the **AdeshLang toolchain and runtime**, which includes:
 
 ## Supported Versions
 
-AdeshLang is a **pre-1.0** project (current series **0.3.x**). Until 1.0, the security support policy is deliberately simple: **only the latest released minor series receives security fixes.**
+AdeshLang is a **pre-1.0** project (current series **0.4.x**). Until 1.0, the security support policy is deliberately simple: **only the latest released minor series receives security fixes.**
 
 | Version | Supported | Notes |
 | :--- | :--- | :--- |
-| `0.3.x` (latest) | ✅ **Yes** | Security fixes ship here. Patch releases are cut as-needed for fixing vulnerabilities. |
-| `0.2.x` and earlier | ❌ No | End of life. Users must upgrade to the latest release. |
+| `0.4.x` (latest) | ✅ **Yes** | Security fixes ship here. Patch releases are cut as-needed for fixing vulnerabilities. |
+| `0.3.x` and earlier | ❌ No | End of life. Users must upgrade to the latest release. |
 
 | What changes on release | Detail |
 | :--- | :--- |
-| Fix path for vulnerabilities | A new patch/minor release in the `0.3` series. We do not backport to EOL series. |
+| Fix path for vulnerabilities | A new patch/minor release in the `0.4` series. We do not backport to EOL series. |
 | Timeframe | See [Vulnerability Handling Workflow](#vulnerability-handling-workflow) — same SLA for all supported releases. |
 | How you know a fix shipped | A `SECURITY`/advisory note in the release notes and, when a CVE is assigned, the GitHub advisory is updated with the fixed version. |
 
@@ -110,7 +110,7 @@ AdeshLang is a statically-typed systems language with a **compile-time memory-sa
 
 ### 1. Memory & type safety (compiler, borrow checker)
 
-- Ownership, borrowing, lifetimes, and drop insertion are enforced at compile time across all backends.
+- Ownership, borrowing, references that outlive their value, and drop insertion are enforced at compile time across all backends.
 - Runtime type checks (arrays, bounds, casts) are generated for operations the static checker cannot prove safe.
 - A bug report in this layer is **critical** by default (see [severity guidance](#how-to-write-a-good-report)) because it may enable memory corruption from safe code.
 
@@ -144,7 +144,7 @@ AdeshLang is a statically-typed systems language with a **compile-time memory-sa
 
 ### 4. Cryptography (standard library)
 
-The `Crypto` module is engineered for **secure defaults**; see `docs/FEATURES.md` for the full algorithm matrix. Key properties:
+The `Crypto` module is engineered for **secure defaults**; see the [library guide](docs/stdlib-and-networking/stdlib-guide.md) for its functions. Key properties:
 
 | Property | Implementation |
 | :--- | :--- |
@@ -167,7 +167,7 @@ The `Crypto` module is engineered for **secure defaults**; see `docs/FEATURES.md
 
 ### 6. Execution backends & sandboxing
 
-- Interpreter, VM, JIT (Cranelift), and AOT (LLVM via supplied toolchain) all execute the *same* safety-checked semantics; code-generation bugs that reintroduce memory corruption are vulnerabilities.
+- Interpreter, VM, JIT (Cranelift), and AOT (Adesh code generator) all execute the *same* safety-checked semantics; code-generation bugs that reintroduce memory corruption are vulnerabilities.
 - **WASM backend:** execution runs inside `wasmtime`, a sandboxed WebAssembly runtime. Escape from the WASM sandbox to the host is a critical vulnerability.
 - `Process.exec` and `Process` module APIs intentionally execute host commands — they are an application-level capability, not a sandbox boundary. Sanitize arguments at the application layer.
 
@@ -310,7 +310,7 @@ Report received (private)
 
 ## Security Hardening Guide for Users
 
-1. **Always run the latest release.** Only the latest `0.3.x` receives security fixes.
+1. **Always run the latest release.** Only the latest `0.4.x` receives security fixes.
 2. **Do not build with `allow_internal_network` in production.** If you must, put a network-egress policy (deny-list / allow-list) in front of the process.
 3. **Run untrusted code in the WASM backend or an OS sandbox**, never in a bare `adesh run` process with host privileges.
 4. **Cryptography hygiene:**

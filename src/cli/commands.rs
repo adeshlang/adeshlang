@@ -198,17 +198,23 @@ pub fn execute_ai_command(args: &[String]) {
     let native_engine = crate::cli::native_engine::NativeAIEngine::new();
     let configured = crate::cli::adi::adi_configured();
 
+    let json = args.iter().any(|a| a == "--json");
+    let status_for_adi = json && args.first().map(|s| s.as_str()) == Some("status");
     let setup_for_adi = args.first().map(|s| s.as_str()) == Some("setup")
         && args.iter().any(|a| {
-            a == "--provider" || a == "--base-url" || a == "--api-key-env" || a == "--type"
+            matches!(
+                a.as_str(),
+                "--provider" | "--base-url" | "--api-key-env" | "--api-key-stdin" | "--type"
+            )
         });
 
     if adesh_ai::is_adi_command(args)
         || setup_for_adi
+        || status_for_adi
         || adesh_ai::should_use_adi_for_legacy(args, configured)
         || (args.is_empty() && configured)
     {
-        if args.first().map(|s| s.as_str()) == Some("status") {
+        if args.first().map(|s| s.as_str()) == Some("status") && !json {
             println!("{}", native_engine.get_status_report());
             println!();
         }

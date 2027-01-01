@@ -44,7 +44,7 @@ use adeshlang::execution::runtime::Interpreter;
  * Execution backends (selected via flags or @compile directive):
  *  - --interpreter / --interp: Interpreter (default)
  *  - --jit: JIT execution (LIR-based interpreter)
- *  - --jit-native / --native-jit / --njit: Native JIT (10-232x faster!) ⭐ NEW!
+ *  - --jit-native / --native-jit / --njit: Native JIT (Cranelift)
  *  - --adaptive-jit: Adaptive JIT shell
  *  - --tiered-jit: Tiered JIT shell
  *  - --aot: Ahead-of-time native execution
@@ -103,6 +103,9 @@ fn print_help_command(command: &str) {
 }
 
 fn main() {
+    // SAFETY: nothing has started a thread yet.
+    unsafe { adeshlang::debugger::session::connect() };
+
     let args: Vec<String> = env::args().collect();
 
     // Parse arguments using new CLI system
@@ -273,6 +276,15 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
     // general runtime configuration still has its default (Interpreter)
     // backend.  Report the operation that is actually being performed, rather
     // than that unrelated default, to Observatory.
+    // Read-only: returns before any backend or telemetry session exists.
+    if parsed.command == "inspect-ir" {
+        adeshlang::cli::inspect_ir::execute_inspect_ir(&args[2..]);
+        return;
+    }
+    if parsed.command == "debug-adapter" {
+        std::process::exit(adeshlang::debugger::adapter::serve());
+    }
+
     let execution_mode = if args
         .iter()
         .any(|a| a == "build" || a == "compile" || a == "compile-aot" || a == "compile-native")

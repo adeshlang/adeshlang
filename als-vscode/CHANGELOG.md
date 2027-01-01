@@ -5,6 +5,40 @@ All notable changes to the **Adesh Language Support** extension will be document
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - Unreleased
+
+Needs VS Code 1.91 or later.
+
+### Added
+- Debugging: breakpoints with conditions, hit counts and log messages, stepping,
+  call stack, variables that can be changed, watch, hover, and stops at errors. F5
+  works without a `launch.json`.
+- Adesh tests in the Testing view.
+- `Adesh: Check File`, and `Adesh: Show Compiler Stage` for the AST, HIR, CFG, MIR,
+  VIR, LIR and MLIR of a file.
+- Tasks of type `adesh`, and the problem matcher `$adesh`.
+- Run, check and test buttons in the editor title.
+- Snippets for classes, structs, enums, `match`, loops, decorators, `extend` and more.
+- The server is found next to the compiler set in `adesh.executablePath`.
+
+### Changed
+- The grammar follows the compiler: `#` comments, documentation comments, raw
+  strings, `${}` only in backquoted strings, character literals, number suffixes, and
+  every keyword. Words that are not keywords, such as `mut`, `yield`, `owned` and
+  `panic`, are no longer coloured.
+- Typing `<` or `|` no longer inserts a second one.
+- `Adesh: Add Dependency` inserts one line instead of replacing the whole manifest.
+
+### Removed
+- `Show Ownership Graph`, `Show Borrow Information`, `Run Borrow Checker` and
+  `Validate ADL Manifest`, which did nothing beyond what happens on save or hover, and
+  `Create Lockfile Template`, which wrote a lockfile with made-up contents.
+- Settings that had no effect: `borrowChecker.*`, `adl.*`, `inlayHints.showBorrowState`
+  and `typeAssistance.enabled`.
+
+### Fixed
+- The extension compiles again with the client library and TypeScript it depends on.
+
 ## [0.3.0] - 2026-09-14
 
 ### Added

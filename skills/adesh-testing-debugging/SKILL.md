@@ -5,7 +5,7 @@ description: Running adesh test, writing test fn and test suites, multi-backend 
 
 # AdeshLang Testing, Diagnostics & Debugging
 
-**Authoritative sources:** `src/testing/`, `src/diagnostics/`, `docs/testing-guide.md`, `docs/compiler-diagnostics.md`, `docs/error-codes.md`, `docs/observatory/`, `examples/testing/`.
+**Authoritative sources:** `src/testing/`, `src/diagnostics/`, `docs/toolchain/testing-guide.md`, `docs/language/compiler-diagnostics.md`, `docs/language/error-codes.md`, `docs/architecture/observatory/`, `examples/testing/`.
 
 ## 1. Writing & Running Tests (`adesh test`)
 

@@ -9,10 +9,10 @@ use studio_core::{
     storage::Storage, workspace::Workspace,
 };
 use studio_toolchain::{
-    EventSink, adl, discovery::{self, Tool},
+    EventSink, adi, adl, debug::{DebugLaunch, DebugSession}, discovery::{self, Tool},
     git, github,
     language::{LanguageSession, parse_locations, parse_workspace_symbols},
-    process::{RunHandle, doctor_report, format_source, inspect_adob, start_task},
+    process::{RunHandle, doctor_report, format_source, inspect_adob, inspect_ir, start_task},
     terminal::Terminal,
 };
 use tauri::ipc::Channel;
@@ -49,13 +49,93 @@ struct Services {
     language: Option<Arc<LanguageSession>>,
     language_open: HashSet<String>,
     run: Option<RunHandle>,
+    debug: Option<Arc<DebugSession>>,
     terminals: HashMap<String, Arc<Terminal>>,
+    adi: Option<adi::Stop>,
 }
 
+impl Services {
+    fn is_running(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| !run.is_finished()) || self.debug.as_ref().is_some_and(|debug| !debug.is_finished())
+    }
+
+    fn stop_programs(&self) {
+        if let Some(run) = &self.run { run.cancel(); }
+        if let Some(debug) = &self.debug { debug.stop(); }
+    }
+}
+
+/// Which requests wait for each other.
+///
+/// Requests used to share one lock, so a `git push`, a model answer or a flash
+/// stopped saving, completion and terminal input until it ended. Only requests
+/// that change the same thing need an order. Data is guarded separately by the
+/// `backend` and `services` mutexes.
+#[derive(Default)]
+struct Lanes {
+    workspace: tokio::sync::Mutex<()>,
+    terminal: tokio::sync::Mutex<()>,
+    tool: tokio::sync::Mutex<()>,
+    assistant: tokio::sync::Mutex<()>,
+    board: tokio::sync::Mutex<()>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Lane {
+    /// Documents, files, settings and the lifetime of sessions.
+    Workspace,
+    /// Keystrokes must reach a shell in the order they were typed.
+    Terminal,
+    /// External commands that change the repository or the packages.
+    Tool,
+    Assistant,
+    Board,
+    /// Reads. Each names the document version it is for, so a late answer is detected.
+    Free,
+}
+
+fn lane(action: &Action) -> Lane {
+    match action {
+        Action::TerminalWrite { .. } | Action::TerminalRead { .. } | Action::TerminalResize { .. } => Lane::Terminal,
+        Action::GitStatus | Action::GitInit | Action::GitDiff { .. } | Action::GitStage { .. } | Action::GitStageAll
+        | Action::GitUnstage { .. } | Action::GitDiscard { .. } | Action::GitCommit { .. } | Action::GitLog { .. }
+        | Action::GitCheckout { .. } | Action::GitCreateBranch { .. } | Action::GitPull | Action::GitPush
+        | Action::GitHubInfo | Action::GitHubCreatePr { .. } | Action::AdlStatus | Action::AdlAction { .. }
+        => Lane::Tool,
+        Action::AdiRun { .. } | Action::AdiConnect { .. } | Action::AdiDisconnect { .. } | Action::AdiAsk { .. } | Action::AdiDeleteChat { .. } => Lane::Assistant,
+        Action::ListSerialPorts | Action::ListFlashers | Action::FlashFirmware { .. } => Lane::Board,
+        Action::Hover { .. } | Action::Complete { .. } | Action::SignatureHelp { .. } | Action::Definition { .. }
+        | Action::References { .. } | Action::DocumentHighlight { .. } | Action::FoldingRange { .. }
+        | Action::SemanticTokens { .. } | Action::InlayHints { .. } | Action::PrepareRename { .. } | Action::Rename { .. }
+        | Action::CodeActions { .. } | Action::Symbols { .. } | Action::WorkspaceSymbols { .. } | Action::Format { .. }
+        | Action::DebugBreakpoints { .. } | Action::DebugErrors { .. } | Action::DebugControl { .. } | Action::DebugFrames
+        | Action::DebugScopes { .. } | Action::DebugVariables { .. } | Action::DebugSetVariable { .. } | Action::DebugEvaluate { .. }
+        | Action::InspectIr { .. } | Action::InspectAdob { .. } | Action::Doctor | Action::AdiState | Action::AdiChats | Action::AdiChat { .. } => Lane::Free,
+        _ => Lane::Workspace,
+    }
+}
+
+impl Lanes {
+    async fn enter(&self, action: &Action) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        Some(match lane(action) {
+            Lane::Workspace => self.workspace.lock().await,
+            Lane::Terminal => self.terminal.lock().await,
+            Lane::Tool => self.tool.lock().await,
+            Lane::Assistant => self.assistant.lock().await,
+            Lane::Board => self.board.lock().await,
+            Lane::Free => return None,
+        })
+    }
+}
+
+/// Files ALS analyses. Keep in step with `hasLanguageServer` in the frontend.
+fn has_language_server(path: &str) -> bool { path.ends_with(".adesh") || path.ends_with(".adl") }
+
 pub struct Application {
+    data: PathBuf,
     backend: Arc<Mutex<Backend>>,
     services: Mutex<Services>,
-    gate: tokio::sync::Mutex<()>,
+    lanes: Lanes,
     events: Arc<Mutex<Option<Channel<StudioEvent>>>>,
     pub closing: AtomicBool,
     close_request: Mutex<Option<String>>,
@@ -81,12 +161,13 @@ impl Application {
             })
         };
         Ok(Self {
+            data,
             backend: Arc::new(Mutex::new(Backend {
                 storage,
                 config, settings, workspace, tools: discovery::discover(),
             })),
             services: Mutex::new(Services::default()),
-            gate: tokio::sync::Mutex::new(()),
+            lanes: Lanes::default(),
             events: Arc::new(Mutex::new(None)),
             closing: AtomicBool::new(false), close_request: Mutex::new(None),
             close_handshake_received: AtomicBool::new(false), stopped: AtomicBool::new(false), started,
@@ -112,7 +193,9 @@ impl Application {
         self.stopped.store(true, Ordering::Release);
         self.stop_terminals();
         let mut services = self.services.lock().expect("service lock");
-        if let Some(run) = services.run.take() { run.cancel(); }
+        services.stop_programs();
+        (services.run, services.debug) = (None, None);
+        if let Some(stop) = services.adi.take() { stop.stop(); }
         services.language.take();
         services.language_open.clear();
     }
@@ -144,6 +227,26 @@ impl Application {
         }).await
     }
 
+    /// ADI for work on the project: it reads the project's own ADI settings and
+    /// instructions, which may name another server, so the folder must be trusted.
+    async fn adi_project(&self, id: Option<String>) -> StudioResult<(PathBuf, PathBuf)> {
+        let root = self.trusted_root(id).await?;
+        let tool = self.blocking(|b| b.tool("adesh")).await?;
+        Ok((PathBuf::from(tool.info.path), root))
+    }
+
+    /// ADI for its setup, which is the user's and not the project's. Outside a
+    /// trusted folder it runs in Studio's own, where no project settings apply.
+    async fn adi_setup(&self, id: Option<String>) -> StudioResult<(PathBuf, PathBuf)> {
+        if let Ok(project) = self.adi_project(id).await { return Ok(project); }
+        let tool = self.blocking(|b| b.tool("adesh")).await?;
+        Ok((PathBuf::from(tool.info.path), self.data.clone()))
+    }
+
+    fn replace_adi(&self, stop: adi::Stop) {
+        if let Some(previous) = self.services.lock().expect("service lock").adi.replace(stop) { previous.stop(); }
+    }
+
     async fn launch_task(
         &self,
         id: Option<String>,
@@ -152,7 +255,7 @@ impl Application {
         mode: RunMode,
         args: Vec<String>,
     ) -> StudioResult<Value> {
-        if self.services.lock().expect("service lock").run.as_ref().is_some_and(|r| !r.is_finished()) {
+        if self.services.lock().expect("service lock").is_running() {
             return Err(StudioError::new("job_running", "Stop the current run before starting another."));
         }
         let (tool, root, source, ws_id, rel_path) = self.blocking(move |b| {
@@ -173,21 +276,20 @@ impl Application {
             RunMode::AdeshJit => "adesh_jit",
             RunMode::BuildDev => "build_dev",
             RunMode::Check => "check",
-            RunMode::Test => "test",
+            RunMode::Test | RunMode::TestReport => "test",
         }.to_string();
         let sink: EventSink = Arc::new(move |event| {
-            if let StudioEvent::JobFinished { exit_code, cancelled, timed_out, wall_duration_ms, .. } = &event {
-                if let Ok(b) = backend_ref.lock() {
-                    let _ = b.storage.record_build_run(studio_core::storage::NewBuildRun {
-                        workspace_id: ws_id.clone(),
-                        document_path: rel_path.clone(),
-                        mode: mode_label.clone(),
-                        exit_code: *exit_code,
-                        cancelled: *cancelled,
-                        timed_out: *timed_out,
-                        wall_duration_ms: *wall_duration_ms,
-                    });
-                }
+            if let StudioEvent::JobFinished { exit_code, cancelled, timed_out, wall_duration_ms, .. } = &event
+                && let Ok(b) = backend_ref.lock() {
+                let _ = b.storage.record_build_run(studio_core::storage::NewBuildRun {
+                    workspace_id: ws_id.clone(),
+                    document_path: rel_path.clone(),
+                    mode: mode_label.clone(),
+                    exit_code: *exit_code,
+                    cancelled: *cancelled,
+                    timed_out: *timed_out,
+                    wall_duration_ms: *wall_duration_ms,
+                });
             }
             base_sink(event);
         });
@@ -198,8 +300,37 @@ impl Application {
         Ok(Value::Job { job_id })
     }
 
+    async fn launch_debugger(&self, id: Option<String>, document_id: String, version: u32, options: DebugOptions) -> StudioResult<Value> {
+        if self.services.lock().expect("service lock").is_running() {
+            return Err(StudioError::new("job_running", "Stop the current run before starting another."));
+        }
+        options.validate()?;
+        let (tool, root, source, options) = self.blocking(move |b| {
+            let workspace = b.workspace(&id)?;
+            workspace.require_trust()?;
+            let source = workspace.task_input(&document_id, version, RunMode::Interpreter)?;
+            for file in &options.files { workspace.source_path(&file.path)?; }
+            let root = workspace.root().to_path_buf();
+            Ok((b.tool("adesh")?, root, source, options))
+        }).await?;
+        let session = DebugSession::start(DebugLaunch {
+            executable: &tool.executable, root: &root, source: &source, options: &options,
+        }, self.sink()).await?;
+        let job_id = session.job_id.clone();
+        if self.stopped.load(Ordering::Acquire) { return Err(StudioError::new("closing", "Studio is closing.")); }
+        self.services.lock().expect("service lock").debug = Some(Arc::new(session));
+        Ok(Value::Job { job_id })
+    }
+
+    /// The program in the debugger, for a request of the workspace it belongs to.
+    async fn debugger(&self, id: Option<String>) -> StudioResult<Arc<DebugSession>> {
+        self.blocking(move |b| b.workspace(&id)?.require_trust()).await?;
+        self.services.lock().expect("service lock").debug.clone()
+            .ok_or_else(|| StudioError::new("debug_ended", "No program is being debugged."))
+    }
+
     async fn sync_language(&self, root: &Path, document: &DocumentSnapshot) {
-        if !document.relative_path.ends_with(".adesh") { return; }
+        if !has_language_server(&document.relative_path) { return; }
         if let Some(language) = self.language() {
             let newly_opened = self.services.lock().expect("service lock").language_open.insert(document.document_id.clone());
             let result = if newly_opened { language.open(&root.join(&document.relative_path), document).await }
@@ -266,11 +397,15 @@ impl Application {
         let id = request.workspace_id;
         if matches!(request.payload, Action::CancelRun) {
             self.blocking(move |b| { b.workspace(&id)?; Ok(()) }).await?;
-            if let Some(run) = &self.services.lock().expect("service lock").run { run.cancel(); }
+            self.services.lock().expect("service lock").stop_programs();
+            return Ok(Value::Done);
+        }
+        if matches!(request.payload, Action::AdiStop) {
+            if let Some(stop) = &self.services.lock().expect("service lock").adi { stop.stop(); }
             return Ok(Value::Done);
         }
         let is_hover = matches!(&request.payload, Action::Hover { .. });
-        let _gate = self.gate.lock().await;
+        let _lane = self.lanes.enter(&request.payload).await;
         match request.payload {
             Action::ConfirmClose { close_id, can_close } => {
                 if !self.close_pending(&close_id) { return Ok(Value::Cancelled); }
@@ -340,7 +475,7 @@ impl Application {
                 }).await?;
                 self.stop_language().await;
                 self.stop_terminals();
-                if let Some(run) = self.services.lock().expect("service lock").run.take() { run.cancel(); }
+                self.services.lock().expect("service lock").stop_programs();
                 let workspace = if workspace.trust_decided { workspace }
                     else { self.review_trust(window, Some(workspace.workspace_id)).await? };
                 Ok(Value::Workspace { workspace })
@@ -350,7 +485,7 @@ impl Application {
                 self.blocking(move |b| { b.workspace(&id)?; b.workspace = None; Ok(()) }).await?;
                 self.stop_language().await;
                 self.stop_terminals();
-                if let Some(run) = self.services.lock().expect("service lock").run.take() { run.cancel(); }
+                self.services.lock().expect("service lock").stop_programs();
                 Ok(Value::Done)
             }
             Action::Trust => Ok(Value::Workspace { workspace: self.review_trust(window, id).await? }),
@@ -363,7 +498,7 @@ impl Application {
                 }).await?;
                 self.stop_language().await;
                 self.stop_terminals();
-                if let Some(run) = self.services.lock().expect("service lock").run.take() { run.cancel(); }
+                self.services.lock().expect("service lock").stop_programs();
                 Ok(Value::Workspace { workspace })
             }
             Action::CreateEntry { directory, name, is_directory } => self.blocking(move |b| {
@@ -431,6 +566,19 @@ impl Application {
                 }).await?;
                 let output = inspect_adob(&tool.executable, &root, &target, mode).await?;
                 Ok(Value::AdobReport { path: rel, mode, output })
+            }
+            Action::InspectIr { document_id, version, stage } => {
+                let (tool, root, text) = self.blocking(move |b| {
+                    let workspace = b.workspace(&id)?;
+                    workspace.require_trust()?;
+                    let doc = workspace.document(&document_id, version)?;
+                    if !doc.relative_path.ends_with(".adesh") {
+                        return Err(StudioError::new("unsupported_capability", "Compiler Lab reads .adesh source files only."));
+                    }
+                    let root = workspace.root().to_path_buf();
+                    Ok((b.tool("adesh")?, root, doc.text))
+                }).await?;
+                Ok(Value::IrArtifact { artifact: inspect_ir(&tool.executable, &root, &text, stage).await? })
             }
             Action::InspectAdobHex { entry_id, offset, length } => {
                 let page = self.blocking(move |b| {
@@ -719,6 +867,29 @@ impl Application {
             Action::RunTask { document_id, version, mode, args } => {
                 self.launch_task(id, document_id, version, mode, args).await
             }
+            Action::DebugStart { document_id, version, options } => self.launch_debugger(id, document_id, version, options).await,
+            Action::DebugBreakpoints { file } => {
+                file.validate()?;
+                let path = file.path.clone();
+                let workspace_id = id.clone();
+                self.blocking(move |b| b.workspace(&workspace_id)?.source_path(&path)).await?;
+                self.debugger(id).await?.set_breakpoints(&file).await?;
+                Ok(Value::Done)
+            }
+            Action::DebugErrors { errors } => { self.debugger(id).await?.set_errors(errors).await?; Ok(Value::Done) }
+            Action::DebugControl { command } => { self.debugger(id).await?.control(command).await?; Ok(Value::Done) }
+            Action::DebugFrames => Ok(Value::DebugFrames { frames: self.debugger(id).await?.frames().await? }),
+            Action::DebugScopes { frame_id } => Ok(Value::DebugScopes { scopes: self.debugger(id).await?.scopes(frame_id).await? }),
+            Action::DebugVariables { reference, start, count } => {
+                Ok(Value::DebugVariables { variables: self.debugger(id).await?.variables(reference, start, count).await? })
+            }
+            Action::DebugSetVariable { reference, name, value } => {
+                Ok(Value::DebugVariable { variable: self.debugger(id).await?.set_variable(reference, &name, &value).await? })
+            }
+            Action::DebugEvaluate { expression, frame_id, hover } => {
+                if expression.len() > 4096 { return Err(StudioError::new("invalid_request", "An expression can have 4096 bytes.")); }
+                Ok(Value::DebugVariable { variable: self.debugger(id).await?.evaluate(&expression, frame_id, hover).await? })
+            }
             Action::Format { document_id, version } => {
                 let (tool, root, text, tab_size) = self.blocking(move |b| {
                     let workspace = b.workspace(&id)?;
@@ -834,7 +1005,7 @@ impl Application {
                 }).await?;
                 Ok(Value::FolderAnalysis { report })
             }
-            Action::CancelRun => unreachable!("handled before the request gate"),
+            Action::CancelRun | Action::AdiStop => unreachable!("handled before the request gate"),
             Action::BuildHistory { limit } => self.blocking(move |b| {
                 let ws_id = b.workspace(&id)?.info().workspace_id;
                 Ok(Value::BuildHistory { runs: b.storage.build_history(ws_id, limit)? })
@@ -861,21 +1032,48 @@ impl Application {
                     .map_err(|_| StudioError::new("internal_error", "Flash operation was interrupted."))??;
                 Ok(Value::FlashOutput { result })
             }
-            Action::AdiAgents => Ok(Value::AdiAgents {
-                agents: studio_toolchain::adi::builtin_agents(),
-            }),
+            Action::AdiState => {
+                let (bin, root) = self.adi_setup(id).await?;
+                Ok(Value::AdiState { state: adi::state(&bin, &root).await? })
+            }
+            Action::AdiConnect { request } => {
+                let (bin, root) = self.adi_setup(id).await?;
+                let (models, error) = adi::connect(&bin, &root, &request).await?;
+                Ok(Value::AdiConnected { models, error })
+            }
+            Action::AdiDisconnect { provider } => {
+                let (bin, root) = self.adi_setup(id).await?;
+                adi::disconnect(&bin, &root, &provider).await?;
+                Ok(Value::Done)
+            }
+            Action::AdiAsk { request } => {
+                let (bin, root) = self.adi_project(id).await?;
+                let settings = self.blocking(|b| Ok(b.settings.clone())).await?;
+                let turn_id = uuid::Uuid::new_v4().to_string();
+                let (sink, name) = (self.sink(), turn_id.clone());
+                let stop = adi::ask(&bin, &root, request, &settings,
+                    Arc::new(move |event| sink(StudioEvent::AdiTurn { turn_id: name.clone(), event }))).await?;
+                self.replace_adi(stop);
+                Ok(Value::AdiAsked { turn_id })
+            }
+            Action::AdiChats => {
+                let (bin, root) = self.adi_project(id).await?;
+                Ok(Value::AdiChats { chats: adi::chats(&bin, &root).await? })
+            }
+            Action::AdiChat { id: chat } => {
+                let (bin, root) = self.adi_project(id).await?;
+                Ok(Value::AdiChat { chat: adi::chat(&bin, &root, &chat).await? })
+            }
+            Action::AdiDeleteChat { id: chat } => {
+                let (bin, root) = self.adi_project(id).await?;
+                adi::delete_chat(&bin, &root, &chat).await?;
+                Ok(Value::Done)
+            }
             Action::AdiRun { request } => {
-                let (tool, root) = self.blocking(move |b| {
-                    let workspace = b.workspace(&id)?;
-                    workspace.require_trust()?;
-                    let root = workspace.root().to_path_buf();
-                    Ok((b.tool("adesh")?, root))
-                }).await?;
-                let bin = PathBuf::from(tool.info.path);
-                let result = tauri::async_runtime::spawn_blocking(move || studio_toolchain::adi::run_adi(&bin, &root, &request))
-                    .await
-                    .map_err(|_| StudioError::new("internal_error", "ADI operation was interrupted."))??;
-                Ok(Value::AdiOutput { result })
+                let (bin, root) = self.adi_project(id).await?;
+                let stop = adi::Stop::default();
+                self.replace_adi(stop.clone());
+                Ok(Value::AdiOutput { result: adi::run_tool(&bin, &root, &request, &stop).await? })
             }
             Action::ParseTestReport { raw_json } => {
                 let report = studio_core::test_report::TestRunReport::parse_json(raw_json.as_bytes())?;
@@ -906,5 +1104,29 @@ mod tests {
         assert!(validate_position("a😀日本\n", 0, 2).is_err());
         assert!(validate_position("x\n", 1, 0).is_ok());
         assert!(validate_position("x", 2, 0).is_err());
+    }
+
+    #[tokio::test]
+    async fn slow_tools_do_not_block_saving_typing_or_completion() {
+        let lanes = Lanes::default();
+        let _pushing = lanes.enter(&Action::GitPush).await;
+        let free = [
+            Action::Save { document_id: "d".into(), version: 1 },
+            Action::TerminalWrite { terminal_id: "t".into(), data: "ls".into() },
+            Action::Complete { document_id: "d".into(), version: 1, line: 0, character: 0 },
+        ];
+        for action in &free {
+            assert!(tokio::time::timeout(std::time::Duration::from_secs(1), lanes.enter(action)).await.is_ok(), "{action:?} waited for a push");
+        }
+        // Two commands on one repository still take turns.
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), lanes.enter(&Action::GitPull)).await.is_err());
+    }
+
+    #[test]
+    fn document_changes_and_session_lifetimes_keep_their_order() {
+        for action in [Action::ConnectAls, Action::StopAls, Action::CloseWorkspace, Action::Trust, Action::Restrict,
+            Action::Change { document_id: "d".into(), version: 1, text: String::new() }] {
+            assert_eq!(lane(&action), Lane::Workspace, "{action:?}");
+        }
     }
 }

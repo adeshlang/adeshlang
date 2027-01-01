@@ -2,9 +2,10 @@
 
 ;; Copyright (C) 2026 AdeshLang Team
 ;; Author: AdeshLang Team
-;; Version: 0.2.0
+;; Version: 0.5.0
+;; Package-Requires: ((emacs "27.1"))
 ;; Keywords: languages tools
-;; URL: https://github.com/ajaytainwala-dev/mylang
+;; URL: https://github.com/adeshlang/adeshlang
 
 ;;; Commentary:
 ;; Major mode for editing AdeshLang files with syntax highlighting,
@@ -15,12 +16,12 @@
 ;; - LSP integration (completion, diagnostics, hover, go-to-definition)
 ;; - Type-aware auto-completion (IntelliSense) via ALS
 ;; - Inline diagnostics (errors, warnings) like TypeScript/JavaScript
-;; - Semantic highlighting for ownership/borrow states
 ;; - Inlay hints for types and ownership
 ;; - Code formatting
 ;;
 ;; Installation:
-;; 1. Build ALS: `cargo build --release` in the als/ directory
+;; 1. Put `als' on your PATH. It comes with the Adesh download; from a
+;;    checkout of the repository, `cargo build -p als' builds it.
 ;; 2. Add this file to your load-path
 ;; 3. Add to your init.el:
 ;;    (require 'adesh-mode)
@@ -34,82 +35,65 @@
 
 (defvar adesh-mode-syntax-table
   (let ((table (make-syntax-table)))
-    ;; C-style comments
+    ;; `//' and `#' to the end of the line, and /* */
     (modify-syntax-entry ?/ ". 124b" table)
     (modify-syntax-entry ?* ". 23" table)
+    (modify-syntax-entry ?# "< b" table)
     (modify-syntax-entry ?\n "> b" table)
-    ;; Strings
+    ;; A backquoted string can span lines and hold ${...}.
     (modify-syntax-entry ?\" "\"" table)
     (modify-syntax-entry ?\' "\"" table)
-    ;; Extra characters in symbols
-    (modify-syntax-entry ?_ "w" table)
-    (modify-syntax-entry ?! "w" table)
-    (modify-syntax-entry ?? "w" table)
+    (modify-syntax-entry ?` "\"" table)
+    (modify-syntax-entry ?_ "_" table)
     table)
   "Syntax table for `adesh-mode'.")
 
+;; BEGIN adesh keywords (checked against the compiler by als/tests/catalog.rs)
 (defconst adesh-keywords
-  '("let" "const" "readonly" "test" "fn" "class" "extend" "raw" "decorator"
-    "if" "else" "elif" "while" "do" "for" "in" "return" "break" "continue"
-    "try" "catch" "throw" "import" "export" "from" "as" "new" "this" "super"
-    "true" "false" "null" "async" "await" "enum" "interface"
-    "extends" "implements" "static" "abstract" "type" "match" "struct"
-    "pub" "mut" "yield" "defer" "where" "is" "typeof" "sizeof" "alignof"
-    "get" "set" "region" "unsafe" "sealed" "on"))
+  '("type" "interface" "struct" "enum" "let" "const" "fn" "return" "if" "else" "elif"
+    "do" "while" "break" "continue" "jump" "extend" "super" "on" "for" "in" "of" "and"
+    "or" "not" "instanceof" "typeof" "class" "new" "this" "self" "constructor" "get"
+    "set" "operator" "import" "as" "export" "from" "default" "try" "catch" "throw"
+    "await" "spawn" "match" "decorator" "vec" "region" "defer" "alloc" "free" "compile"
+    "runtime" "typecheck" "emit" "require" "proceed" "test" "ignore" "expect_fail"))
 
-(defconst adesh-type-keywords
-  '("int" "i8" "i16" "i32" "i64" "i128"
-    "u8" "u16" "u32" "u64" "u128"
-    "f32" "f64" "bool" "string" "char"
-    "tuple" "set" "object" "map" "complex"
-    "void" "any" "never" "unknown" "null"
-    "float" "str"))
+(defconst adesh-modifiers
+  '("abstract" "sealed" "static" "readonly" "private" "protected" "public" "pub"
+    "extends" "implements" "extern" "async" "raw" "thread_local" "atomic" "share"
+    "strong" "weak" "unsafe"))
 
-(defconst adesh-arc-keywords
-  '("share" "strong" "weak"))
+(defconst adesh-constants
+  '("true" "false" "null"))
 
-(defconst adesh-ownership-keywords
-  '("owned" "borrowed" "shared" "unique" "noalias" "move" "copy"))
-
-(defconst adesh-memory-keywords
-  '("alloc" "free" "drop" "heap" "stack" "region" "arena"
-    "sizeof" "alignof" "offsetof"))
-
-(defconst adesh-unsafe-keywords
-  '("unsafe" "panic" "unreachable"))
-
-(defconst adesh-builtin-functions
-  '("print" "println" "input" "len" "type" "range" "map" "filter" "reduce"
-    "clock" "sleep" "str" "max" "min" "assert" "assert_eq" "assert_ne"))
+(defconst adesh-types
+  '("int" "uint" "Int" "i8" "i16" "i32" "i64" "i128" "u8" "u16" "u32" "u64" "u128"
+    "f32" "f64" "float" "number" "bigint" "bool" "string" "char" "complex" "void" "any"
+    "never"))
+;; END adesh keywords
 
 (defvar adesh-font-lock-keywords
-  `((,(regexp-opt adesh-keywords 'words) . font-lock-keyword-face)
-    (,(regexp-opt adesh-ownership-keywords 'words) . font-lock-builtin-face)
-    (,(regexp-opt adesh-arc-keywords 'words) . font-lock-keyword-face)
-    (,(regexp-opt adesh-memory-keywords 'words) . font-lock-constant-face)
-    (,(regexp-opt adesh-unsafe-keywords 'words) . font-lock-warning-face)
-    (,(regexp-opt adesh-type-keywords 'words) . font-lock-type-face)
-    (,(regexp-opt adesh-builtin-functions 'words) . font-lock-builtin-face)
-    ;; Borrow operators
-    ("&\\(mut\\)?\\>" . font-lock-type-face)
-    ;; Numbers including typed literals
-    ("\\b[0-9]+\\(\\.[0-9]+\\)?j\\b" . font-lock-constant-face)
-    ("\\b[0-9]+\\(u8\\|u16\\|u32\\|u64\\|u128\\|i8\\|i16\\|i32\\|i64\\|i128\\|f32\\|f64\\)\\b" . font-lock-constant-face)
-    ("\\b[0-9]+\\(\\.[0-9]+\\)?\\b" . font-lock-constant-face)
-    ;; Function calls
-    ("\\b\\([a-zA-Z_][a-zA-Z0-9_]*\\)\\s-*(" 1 font-lock-function-name-face)
-    ;; Class/struct/enum names (capitalized identifiers)
-    ("\\b\\([A-Z][a-zA-Z0-9_]*\\)\\b" 1 font-lock-type-face)
-    ;; Decorators
-    ("@[a-zA-Z_][a-zA-Z0-9_]*" . font-lock-preprocessor-face))
+  `(("@[A-Za-z_][A-Za-z0-9_]*" . font-lock-preprocessor-face)
+    ("\\_<fn[ \t]+\\([A-Za-z_][A-Za-z0-9_]*\\)" 1 font-lock-function-name-face)
+    ("\\_<\\(?:class\\|struct\\|enum\\|interface\\|type\\|extend\\|new\\|extends\\|implements\\)[ \t]+\\(?:on[ \t]+\\)?\\([A-Za-z_][A-Za-z0-9_]*\\)"
+     1 font-lock-type-face)
+    ;; A member may be named like a keyword: `value.type'.
+    ("[^.]\\.\\([A-Za-z_][A-Za-z0-9_]*\\)" 1 font-lock-variable-name-face)
+    (,(regexp-opt adesh-keywords 'symbols) . font-lock-keyword-face)
+    (,(regexp-opt adesh-modifiers 'symbols) . font-lock-keyword-face)
+    (,(regexp-opt adesh-constants 'symbols) . font-lock-constant-face)
+    (,(regexp-opt adesh-types 'symbols) . font-lock-type-face)
+    ("\\_<\\(?:0[xX][0-9A-Fa-f_]+\\|0[bB][01_]+\\|0[oO][0-7_]+\\|[0-9][0-9_]*\\(?:\\.[0-9][0-9_]*\\)?\\(?:[eE][+-]?[0-9_]+\\)?\\)\\(?:[iu]\\(?:8\\|16\\|32\\|64\\|128\\)\\|f\\(?:32\\|64\\)\\|n\\|j\\)?\\_>"
+     . font-lock-constant-face)
+    ("\\_<\\([A-Za-z_][A-Za-z0-9_]*\\)[ \t]*(" 1 font-lock-function-name-face)
+    ("\\_<\\([A-Z][A-Za-z0-9_]*\\)\\_>" 1 font-lock-type-face))
   "Font lock keywords for `adesh-mode'.")
 
 (defvar adesh-lsp-settings '(:adesh (:format (:indentSize 4 :useTabs :json-false :enable t)
              :inlayHints (:enabled t :showTypes t :showParameterNames t :showReturnTypes t :showOwnership t)
-             :completion (:enabled t :includeKeywords t :includeBuiltins t :autoImport t :postfix t)
+             :completion (:enabled t :includeKeywords t :includeBuiltins t :autoImport t :postfix t :snippets t)
              :diagnostics (:enabled t :refreshOnSave t :unusedWarnings t :unreachableWarnings t :arityChecks t :memberChecks t)
              :codeLens (:enabled :json-false)
-             :typeAssistance (:enabled t :showInferredTypes t :strictMode :json-false)))
+             :typeAssistance (:showInferredTypes t :strictMode :json-false)))
   "ALS settings shared by lsp-mode and Eglot.")
 
 ;;;###autoload
@@ -125,7 +109,7 @@ with LSP servers (ALS) for completion, diagnostics, and more.
   (setq-local comment-end "")
   (setq-local comment-start-skip "//+\\s-*")
   (setq-local comment-multi-line t)
-  (setq-local font-lock-defaults '(adesh-font-lock-keywords nil t))
+  (setq-local font-lock-defaults '(adesh-font-lock-keywords))
   (setq-local indent-tabs-mode nil)
   (setq-local tab-width 4)
   (setq-local indent-line-function 'adesh-indent-line)
@@ -145,40 +129,36 @@ with LSP servers (ALS) for completion, diagnostics, and more.
    ((and (fboundp 'lsp) (featurep 'lsp-mode)) (lsp))
    ((and (fboundp 'eglot-ensure) (featurep 'eglot)) (eglot-ensure))))
 
-;; Simple indentation function
+(defun adesh--indent-to-depth (width)
+  "Indent the current line to its bracket depth, WIDTH columns a level."
+  (let* ((offset (max 0 (- (current-column) (current-indentation))))
+         (state (save-excursion (syntax-ppss (line-beginning-position))))
+         (depth (car state)))
+    ;; The inside of a string or a comment is left as it is.
+    (unless (or (nth 3 state) (nth 4 state))
+      (save-excursion
+        (back-to-indentation)
+        (when (looking-at "[]})]")
+          (setq depth (1- depth))))
+      (indent-line-to (* width (max 0 depth)))
+      (forward-char (min offset (- (line-end-position) (point)))))))
+
 (defun adesh-indent-line ()
   "Indent the current line for Adesh mode."
   (interactive)
-  (let ((indent-col 0))
-    (save-excursion
-      (beginning-of-line)
-      (let ((prev-line (line-number-at-pos)))
-        (when (> prev-line 1)
-          (forward-line -1)
-          (setq indent-col (current-indentation))
-          ;; Increase indent after opening braces, certain keywords
-          (end-of-line)
-          (when (or (search-backward-regexp "{\\s-*$" (line-beginning-position) t)
-                    (search-backward-regexp "\\b\\(if\\|else\\|elif\\|while\\|for\\|fn\\|class\\|struct\\|enum\\|interface\\|try\\|catch\\|match\\|region\\|unsafe\\)\\b" (line-beginning-position) t))
-            (setq indent-col (+ indent-col 4))))))
-    (save-excursion
-      (beginning-of-line)
-      (delete-horizontal-space)
-      (indent-to indent-col))
-    (when (< (current-column) indent-col)
-      (move-to-column indent-col))))
+  (adesh--indent-to-depth tab-width))
 
 ;; LSP integration with lsp-mode
 (defvar adesh-lsp-server-command '("als")
   "Command to start the Adesh Language Server (ALS).
 Set this to the absolute path of the ALS binary if it's not in PATH.
-Example: (setq adesh-lsp-server-command '(\"/path/to/AdeshLang/als/target/release/als\"))")
+Example: (setq adesh-lsp-server-command '(\"/opt/adesh/bin/als\"))")
 
 (with-eval-after-load 'lsp-mode
   (lsp-register-client
    (make-lsp-client
     :new-connection (lsp-stdio-connection adesh-lsp-server-command)
-    :major-modes '(adesh-mode)
+    :major-modes '(adesh-mode adl-mode)
     :server-id 'als
     :initialized-fn (lambda (workspace)
                       (with-lsp-workspace workspace
@@ -188,7 +168,7 @@ Example: (setq adesh-lsp-server-command '(\"/path/to/AdeshLang/als/target/releas
 ;; LSP integration with eglot
 (with-eval-after-load 'eglot
   (add-to-list 'eglot-server-programs
-               `((adesh-mode) . ,adesh-lsp-server-command)))
+               `((adesh-mode adl-mode) . ,adesh-lsp-server-command)))
 
 ;;;###autoload
 (add-to-list 'auto-mode-alist '("\\.adesh\\'" . adesh-mode))
@@ -233,7 +213,7 @@ Example: (setq adesh-lsp-server-command '(\"/path/to/AdeshLang/als/target/releas
     ;; Boolean and null
     ("\\b\\(true\\|false\\|null\\)\\b" . font-lock-constant-face)
     ;; Version requirements
-    ("\\(\\^\\|~\\|>=\\|<=\\|>\\|<\\|=?\\)\\s-*\\d+\\.\\d+\\.\\d+" . font-lock-constant-face)
+    ("\\(?:\\^\\|~\\|>=\\|<=\\|>\\|<\\|=\\)?\\s-*[0-9]+\\.[0-9]+\\.[0-9]+" . font-lock-constant-face)
     ;; Strings
     ("\"[^\"]*\"" . font-lock-string-face)
     ;; Numbers
@@ -260,7 +240,7 @@ version requirements, strings, and comments.
   (setq-local comment-end "")
   (setq-local comment-start-skip "//+\\s-*")
   (setq-local comment-multi-line t)
-  (setq-local font-lock-defaults '(adl-font-lock-keywords nil t))
+  (setq-local font-lock-defaults '(adl-font-lock-keywords))
   (setq-local indent-tabs-mode nil)
   (setq-local tab-width 2)
   (setq-local indent-line-function 'adl-indent-line)
@@ -270,36 +250,28 @@ version requirements, strings, and comments.
           ("Lock Block" "^\\s-*\\(lock\\)\\s-*{" 1)
           ("Scripts" "^\\s-*\\(const\\|let\\)\\s-+\\([a-zA-Z_][a-zA-Z0-9_]*\\)" 2))))
 
-;; Simple indentation function for ADL
 (defun adl-indent-line ()
   "Indent the current line for ADL mode."
   (interactive)
-  (let ((indent-col 0))
-    (save-excursion
-      (beginning-of-line)
-      (let ((prev-line (line-number-at-pos)))
-        (when (> prev-line 1)
-          (forward-line -1)
-          (setq indent-col (current-indentation))
-          ;; Increase indent after opening braces or brackets
-          (end-of-line)
-          (when (or (search-backward-regexp "{\\s-*$" (line-beginning-position) t)
-                    (search-backward-regexp "\\[\\s-*$" (line-beginning-position) t)
-                    (search-backward-regexp "\\b\\(lock\\|if\\|else\\)\\b" (line-beginning-position) t))
-            (setq indent-col (+ indent-col 2))))))
-    (save-excursion
-      (beginning-of-line)
-      (delete-horizontal-space)
-      (indent-to indent-col))
-    (when (< (current-column) indent-col)
-      (move-to-column indent-col))))
+  (adesh--indent-to-depth tab-width))
 
 ;;;###autoload
 (add-to-list 'auto-mode-alist '("\\.adl\\'" . adl-mode))
-(add-to-list 'auto-mode-alist '("\\'adesh\\.adl\\'" . adl-mode))
-(add-to-list 'auto-mode-alist '("\\'adesh\\.lock\\.adl\\'" . adl-mode))
 
-(provide 'adl-mode)
+;; Debugging with dape
+(defvar adesh-executable "adesh"
+  "The compiler, which is the debug adapter as well.")
+
+(defvar dape-configs)
+(with-eval-after-load 'dape
+  (add-to-list 'dape-configs
+               `(adesh
+                 modes (adesh-mode)
+                 command ,adesh-executable
+                 command-args ("debug-adapter")
+                 :type "adesh"
+                 :request "launch"
+                 :program dape-buffer-default)))
 
 (provide 'adesh-mode)
 ;;; adesh-mode.el ends here

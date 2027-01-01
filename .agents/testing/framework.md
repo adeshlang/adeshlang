@@ -1,6 +1,6 @@
 # Testing Framework (`adesh test`)
 
-Authoritative sources: `src/testing/`, `docs/testing-guide.md`, `examples/testing/`.
+Authoritative sources: `src/testing/`, `docs/toolchain/testing-guide.md`, `examples/testing/`.
 
 - Syntax: `test fn my_test() { assert(cond, "msg"); assert_eq(a, b); assert_ne(a, b); }`
 - Grouped suites: `test math { test fn add() { ... } }`

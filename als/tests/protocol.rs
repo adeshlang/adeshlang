@@ -274,6 +274,40 @@ fn workspace_auto_imports_and_type_definition() {
 }
 
 #[test]
+fn a_field_is_not_coloured_like_a_parameter_of_the_same_name() {
+    let source = "struct Item { price: int }\nfn f(price: int) { return { price: price }; }\n";
+    let mut s = server(source);
+    let result = request(
+        &mut s,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument":{"uri":URI}}),
+    );
+    let (mut line, mut col, mut kinds) = (0, 0, Vec::new());
+    let data = result["data"].as_array().unwrap();
+    for token in data.as_chunks::<5>().0 {
+        let at = |i: usize| token[i].as_u64().unwrap() as usize;
+        line += at(0);
+        col = if at(0) == 0 { col + at(1) } else { at(1) };
+        let text = &source.lines().nth(line).unwrap()[col..col + at(2)];
+        if text == "price" || text == "int" {
+            kinds.push((text, at(3)));
+        }
+    }
+    let (property, parameter, ty) = (9, 7, 1);
+    assert_eq!(
+        kinds,
+        [
+            ("price", property),
+            ("int", ty),
+            ("price", parameter),
+            ("int", ty),
+            ("price", property),
+            ("price", parameter)
+        ]
+    );
+}
+
+#[test]
 fn semantic_tokens_use_utf16_and_include_keywords() {
     let source = "let face = \"😀\"; let value = 1; print(value);\n";
     let mut s = server(source);
@@ -444,4 +478,103 @@ fn workspace_disk_lifecycle_preserves_open_buffers() {
         request(&mut s, "workspace/symbol", json!({"query":"disk_changed"})),
         json!([])
     );
+}
+
+fn complete(source: &str, line: u32, character: u32) -> Value {
+    request(
+        &mut server(source),
+        "textDocument/completion",
+        position(line, character),
+    )
+}
+
+#[test]
+fn completion_offers_what_fits_the_place() {
+    let after_at = complete("@\nfn f() { }\n", 0, 1);
+    let mut decorators = labels(&after_at);
+    decorators.sort_unstable();
+    let known: Vec<_> = als::catalog::catalog().decorators.keys().collect();
+    assert_eq!(decorators, known);
+
+    let types = complete("class Shape { }\nfn area(s: ): int { return 1; }\n", 1, 11);
+    assert!(labels(&types).contains(&"Shape") && labels(&types).contains(&"string"));
+    assert!(!labels(&types).contains(&"while"), "{types}");
+
+    assert_eq!(complete("// whi\n", 0, 6), json!([]));
+    assert_eq!(complete("let s = \"whi\";\n", 0, 12), json!([]));
+    assert!(labels(&complete("let s = `${whi}`;\n", 0, 14)).contains(&"while"));
+
+    let object = complete("let o = { a: tr };\n", 0, 15);
+    assert!(labels(&object).contains(&"true"), "{object}");
+
+    for word in ["mut", "yield", "where", "not", "expect_fail", "alignof"] {
+        let source = format!("{word}\n");
+        let found = complete(&source, 0, word.len() as u32);
+        assert!(!labels(&found).contains(&word), "{word} is offered");
+    }
+}
+
+#[test]
+fn a_standard_module_comes_with_its_import() {
+    let item = |source: &str, line, character| {
+        let found = complete(source, line, character);
+        let all = found.as_array().unwrap();
+        let module = all.iter().find(|i| i["label"] == "Math").cloned();
+        module.unwrap_or_else(|| panic!("{found}"))
+    };
+    let new = item("Mat\n", 0, 3);
+    assert_eq!(
+        new["additionalTextEdits"][0]["newText"],
+        "import \"Math\";\n"
+    );
+    let imported = item("import \"Math\";\nMat\n", 1, 3);
+    assert!(imported["additionalTextEdits"].is_null(), "{imported}");
+}
+
+#[test]
+fn standard_modules_can_be_imported_by_name() {
+    let mut s = AdeshLanguageServer::new();
+    let text = "import { sqrt, get } from \"Math\";\nimport { get } from \"Env\";\nprint(sqrt(9), get(\"HOME\"));\n";
+    let document = json!({"uri":URI,"languageId":"adesh","version":1,"text":text});
+    let params = json!({ "textDocument": document });
+    let sent = notify(&mut s, "textDocument/didOpen", params);
+    let report: String = sent.iter().map(|n| n.params.to_string()).collect();
+    assert_eq!(report.matches("unknown-export").count(), 1, "{report}");
+    assert!(report.contains("`Math` has no member `get`"), "{report}");
+
+    let mut s = server("print(sqrt(9));\n");
+    let range = json!({"start":{"line":0,"character":6},"end":{"line":0,"character":10}});
+    let actions = request(
+        &mut s,
+        "textDocument/codeAction",
+        json!({"textDocument":{"uri":URI},"range":range,"context":{"diagnostics":[
+            {"range":range,"severity":1,"code":"undefined-name","message":"Undefined name `sqrt`","source":"als"}
+        ]}}),
+    );
+    let all = actions.as_array().unwrap();
+    let action = all
+        .iter()
+        .find(|a| a["title"] == "Import `sqrt` from stdlib \"Math\"")
+        .unwrap_or_else(|| panic!("{actions}"));
+    let edits = &action["edit"]["changes"][URI];
+    assert_eq!(edits[0]["newText"], "import { sqrt } from \"Math\";\n");
+}
+
+#[test]
+fn library_sources_may_use_their_native_names() {
+    let report = |uri: &str| {
+        let text = "print(Encoding.nativeHex(1));\n";
+        let document = json!({"uri":uri,"languageId":"adesh","version":1,"text":text});
+        let mut s = AdeshLanguageServer::new();
+        let sent = notify(
+            &mut s,
+            "textDocument/didOpen",
+            json!({ "textDocument": document }),
+        );
+        sent.iter()
+            .map(|n| n.params.to_string())
+            .collect::<String>()
+    };
+    assert!(report("file:///C:/app/Encoding.adesh").contains("undefined-name"));
+    assert!(!report("file:///C:/adesh/src/stdlib/Encoding.adesh").contains("undefined-name"));
 }

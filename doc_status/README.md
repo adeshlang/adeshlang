@@ -1,14 +1,17 @@
 [← Back to repository README](../Readme.md) · [Documentation Hub (`docs/`)](../docs/README.md)
 
-# Project Status, Plans & Continuation Notes
+# Engineering log
 
-This directory consolidates all status documents, compatibility/target matrices,
-engineering handoffs, audits, implementation plans, roadmaps, and continuation
-prompts that previously lived in the repository root and scattered inside `docs/`.
+> **Looking for what Adesh can do today?** See [status](../docs/status.md). The files
+> here are working notes of the people who build Adesh. Most describe a moment in
+> the past, and the gaps they list are often closed since.
+
+They hold plans, audits, test matrices and handoffs, one group for each stage of
+the work.
 
 ## Primary Status & Continuation
 
-- [CURRENT_STATE.md](CURRENT_STATE.md) — canonical, honest toolchain status
+- [CURRENT_STATE.md](CURRENT_STATE.md) — newest entry of the log
 - [ENGINEERING_HANDOFF.md](ENGINEERING_HANDOFF.md) — current engineering handoff
 - [prompt.md](prompt.md) — continuation prompt for ongoing native work
 - [TYPE_SIZE_AND_LIBRARY_PENDING.md](TYPE_SIZE_AND_LIBRARY_PENDING.md) — unfinished type, size, library, and review work after PR #122

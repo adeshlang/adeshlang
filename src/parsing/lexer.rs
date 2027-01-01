@@ -19,6 +19,97 @@ pub struct Token {
     pub line_text: String,
 }
 
+/// Every word the lexer does not read as an identifier, except `_`.
+/// Editor tools take their keyword lists from here.
+pub const KEYWORDS: &[&str] = &[
+    "type",
+    "abstract",
+    "sealed",
+    "interface",
+    "implements",
+    "struct",
+    "enum",
+    "let",
+    "const",
+    "fn",
+    "return",
+    "if",
+    "else",
+    "elif",
+    "do",
+    "while",
+    "break",
+    "continue",
+    "jump",
+    "extend",
+    "extends",
+    "extern",
+    "private",
+    "protected",
+    "public",
+    "pub",
+    "super",
+    "on",
+    "for",
+    "in",
+    "of",
+    "true",
+    "false",
+    "null",
+    "and",
+    "or",
+    "not",
+    "instanceof",
+    "typeof",
+    "class",
+    "new",
+    "this",
+    "self",
+    "uint",
+    "int",
+    "Int",
+    "static",
+    "constructor",
+    "get",
+    "set",
+    "operator",
+    "import",
+    "as",
+    "export",
+    "from",
+    "default",
+    "try",
+    "catch",
+    "throw",
+    "async",
+    "await",
+    "spawn",
+    "match",
+    "decorator",
+    "readonly",
+    "thread_local",
+    "atomic",
+    "raw",
+    "vec",
+    "region",
+    "defer",
+    "unsafe",
+    "share",
+    "strong",
+    "weak",
+    "alloc",
+    "free",
+    "compile",
+    "runtime",
+    "typecheck",
+    "emit",
+    "require",
+    "proceed",
+    "test",
+    "ignore",
+    "expect_fail",
+];
+
 #[derive(Clone)]
 pub struct Lexer<'a> {
     src: &'a [u8],
@@ -1205,6 +1296,21 @@ pub fn extract_identifiers_from_template(template: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keywords_lists_every_word_the_lexer_reserves() {
+        let source = include_str!("lexer.rs");
+        let start = source.find("let kind = match s.as_str() {").unwrap();
+        let end = start + source[start..].find("_ => TokenKind::Identifier").unwrap();
+        let reserved: Vec<&str> = source[start..end]
+            .lines()
+            .filter_map(|line| line.split_once("=>"))
+            .flat_map(|(words, _)| words.split('|'))
+            .filter_map(|word| word.trim().strip_prefix('"')?.strip_suffix('"'))
+            .filter(|word| *word != "_")
+            .collect();
+        assert_eq!(reserved, KEYWORDS);
+    }
 
     #[test]
     fn tokenize_numbers_and_idents() {

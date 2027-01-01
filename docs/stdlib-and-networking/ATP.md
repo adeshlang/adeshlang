@@ -1293,7 +1293,7 @@ pub struct EngineMetrics {
 
 ### Import
 
-```adesh
+```adesh no-run
 import ATP;
 ```
 
@@ -1303,7 +1303,7 @@ import ATP;
 
 Creates a listening ATP engine on the given host and port.
 
-```adesh
+```adesh no-run
 let server = ATP.listen("0.0.0.0", 9000);
 // IPv6:
 let server = ATP.listen("::", 9000);
@@ -1313,7 +1313,7 @@ let server = ATP.listen("::", 9000);
 
 Creates a client ATP engine and connects to the given host and port.
 
-```adesh
+```adesh no-run
 let conn = ATP.connect("127.0.0.1", 9000);
 ```
 
@@ -1325,7 +1325,7 @@ let conn = ATP.connect("127.0.0.1", 9000);
 | `close()` | `() → bool` | Stop the server and release the socket |
 | `metrics()` | `() → object` | Return `{ connections, established, streams, memoryUsed }` |
 
-```adesh
+```adesh no-run
 let server = ATP.listen("0.0.0.0", 9000);
 let conn = server.accept();
 if (conn != null) {
@@ -1366,7 +1366,7 @@ server.close();
 | Error | `{ type: "error", error: string }` |
 | (none) | `null` |
 
-```adesh
+```adesh no-run
 let conn = ATP.connect("127.0.0.1", 9000);
 
 // Send reliable ordered message (like TCP)
@@ -1731,7 +1731,7 @@ cargo run --bin adesh -- run examples/Libraries/atp/atp_production.adesh
 
 ### Quick Start
 
-```adesh
+```adesh no-run
 import ATP;
 
 // Server

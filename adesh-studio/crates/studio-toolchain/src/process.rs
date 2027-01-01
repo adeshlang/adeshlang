@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}},
     time::{Duration, Instant},
 };
-use studio_core::{StudioError, StudioResult, contracts::{AdobMode, RunMode, StudioEvent}};
+use studio_core::{StudioError, StudioResult, contracts::{AdobMode, RunMode, StudioEvent}, ir_artifact::{IrArtifact, IrStage, MAX_IR_ARTIFACT_BYTES}};
 use tokio::{io::{AsyncRead, AsyncReadExt}, process::{Child, Command}};
 
 #[cfg(windows)]
@@ -32,8 +32,7 @@ impl ManagedChild {
         extra_env: &[(&str, &str)],
     ) -> StudioResult<Self> {
         let mut command = Command::new(executable);
-        command.args(args).current_dir(root).env_clear()
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        command.args(args).current_dir(root).env_clear();
         for key in ["SystemRoot", "WINDIR", "PATH", "TEMP", "TMP", "USERPROFILE", "HOME", "LANG",
             "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "ADESH_HOME", "SSH_AUTH_SOCK"] {
             if let Some(value) = std::env::var_os(key) { command.env(key, value); }
@@ -41,6 +40,19 @@ impl ManagedChild {
         for (key, value) in extra_env {
             command.env(key, value);
         }
+        Self::start(command).await
+    }
+
+    /// Passes the whole environment on: ADI reads API keys and proxy settings
+    /// from variables whose names only the user knows.
+    pub async fn spawn_inheriting(executable: &Path, root: &Path, args: &[OsString]) -> StudioResult<Self> {
+        let mut command = Command::new(executable);
+        command.args(args).current_dir(root);
+        Self::start(command).await
+    }
+
+    async fn start(mut command: Command) -> StudioResult<Self> {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(windows)]
         {
             use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
@@ -152,7 +164,7 @@ pub async fn run_bounded(
     })
 }
 
-async fn read_capped(reader: &mut (impl AsyncRead + Unpin), max_bytes: usize) -> (Vec<u8>, bool) {
+pub(crate) async fn read_capped(reader: &mut (impl AsyncRead + Unpin), max_bytes: usize) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
     let mut buf = [0u8; 4096];
     let mut truncated = false;
@@ -199,16 +211,19 @@ pub async fn start_task(
         RunMode::Interpreter => {
             args.push("run".into());
             args.push("--interpreter".into());
+            args.push("--quiet".into());
             args.push(source.as_os_str().to_owned());
         }
         RunMode::NativeJit => {
             args.push("run".into());
             args.push("--njit".into());
+            args.push("--quiet".into());
             args.push(source.as_os_str().to_owned());
         }
         RunMode::AdeshJit => {
             args.push("run".into());
             args.push("--adesh-njit".into());
+            args.push("--quiet".into());
             args.push(source.as_os_str().to_owned());
         }
         RunMode::BuildDev => {
@@ -223,6 +238,10 @@ pub async fn start_task(
         }
         RunMode::Test => {
             args.push("test".into());
+            args.push(source.as_os_str().to_owned());
+        }
+        RunMode::TestReport => {
+            args.extend(["test", "--format=json"].map(OsString::from));
             args.push(source.as_os_str().to_owned());
         }
     }
@@ -265,6 +284,45 @@ pub async fn format_source(executable: &Path, root: &Path, source_text: &str, ta
         return Err(StudioError::new("format_error", message));
     }
     Ok(output.stdout.replace("\r\n", "\n"))
+}
+
+/// Exports one IR stage with `adesh inspect-ir`, which never runs the program.
+/// `source_text` may be unsaved, so it is written to a temporary file.
+pub async fn inspect_ir(executable: &Path, root: &Path, source_text: &str, stage: IrStage) -> StudioResult<IrArtifact> {
+    let stage_name = match stage {
+        IrStage::Ast => "ast",
+        IrStage::Hir => "hir",
+        IrStage::Cfg => "cfg",
+        IrStage::Mir => "mir",
+        IrStage::Vir => "vir",
+        IrStage::Lir => "lir",
+        IrStage::Mlir => "mlir",
+        IrStage::Source | IrStage::MachineIr | IrStage::Adob => {
+            return Err(StudioError::new("unsupported_capability", "The compiler does not export this stage."));
+        }
+    };
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("source.adesh");
+    std::fs::write(&source, source_text.as_bytes())?;
+    let args: Vec<OsString> = ["inspect-ir", "--stage", stage_name, "--format", "json"].into_iter().map(OsString::from)
+        .chain([source.into_os_string()]).collect();
+    let output = run_bounded(executable, root, &args, &[], Duration::from_secs(20), MAX_IR_ARTIFACT_BYTES).await?;
+    if output.truncated {
+        return Err(StudioError::new("resource_limit", "This stage is larger than 8 MiB. Inspect a smaller file."));
+    }
+    if output.exit_code != Some(0) {
+        let message = strip_ansi(output.stderr.trim());
+        // Older toolchains reject the command or its first option.
+        if message.contains("inspect-ir") || message.contains("--stage") {
+            return Err(StudioError::new("unsupported_capability", "The installed adesh has no `inspect-ir` command. Update the toolchain to use Compiler Lab."));
+        }
+        return Err(StudioError::new("compile_error", if message.is_empty() { "The compiler could not lower this file.".into() } else { message }));
+    }
+    let artifact = IrArtifact::parse_and_validate(output.stdout.as_bytes())?;
+    if artifact.stage != stage || artifact.source_fingerprint != blake3::hash(source_text.as_bytes()).to_hex().to_string() {
+        return Err(StudioError::new("invalid_artifact", "The compiler answered for a different source or stage."));
+    }
+    Ok(artifact)
 }
 
 pub fn strip_ansi(input: &str) -> String {
@@ -327,13 +385,10 @@ fn supervise(mut child: ManagedChild, deadline: Duration, sink: EventSink) -> Ru
         let status = loop {
             if cancel.load(Ordering::Acquire) { cancelled = true; break None; }
             if started.elapsed() >= deadline { timed_out = true; break None; }
-            match child.child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) => {}
-                Err(_) => break None,
-            }
-            tokio::time::sleep(Duration::from_millis(40)).await;
+            // Waiting returns at the exit itself, so the measured time is the program's own.
+            if let Ok(status) = tokio::time::timeout(Duration::from_millis(40), child.child.wait()).await { break status.ok(); }
         };
+        let elapsed = started.elapsed();
         child.kill_tree();
         let waited = tokio::time::timeout(Duration::from_secs(2), child.child.wait()).await;
         let code = status.or_else(|| waited.ok().and_then(Result::ok)).and_then(|s| s.code());
@@ -341,7 +396,7 @@ fn supervise(mut child: ManagedChild, deadline: Duration, sink: EventSink) -> Ru
             if tokio::time::timeout(Duration::from_secs(1), &mut reader).await.is_err() { reader.abort(); }
         }
         done.store(true, Ordering::Release);
-        sink(StudioEvent::JobFinished { job_id, exit_code: code, cancelled, timed_out, wall_duration_ms: started.elapsed().as_secs_f64() * 1000.0 });
+        sink(StudioEvent::JobFinished { job_id, exit_code: code, cancelled, timed_out, wall_duration_ms: elapsed.as_secs_f64() * 1000.0 });
     });
     handle
 }
@@ -476,6 +531,22 @@ mod tests {
         assert!(output.contains("supervised-unix"));
     }
 
+    /// A killed orphan stays listed until init collects it, which a container's
+    /// init can take long to do. Such a process no longer runs.
+    #[cfg(unix)]
+    fn group_is_running(group: u32) -> bool {
+        // SAFETY: signal 0 only checks whether any member of the owned process group remains.
+        if unsafe { libc::kill(-(group as i32), 0) } != 0 { return false; }
+        let Ok(processes) = std::fs::read_dir("/proc") else { return true };
+        let stats: Vec<String> = processes.flatten().filter_map(|p| std::fs::read_to_string(p.path().join("stat")).ok()).collect();
+        // `pid (name) state parent group …`
+        stats.is_empty() || stats.iter().any(|stat| {
+            let mut fields = stat.rsplit(')').next().unwrap_or_default().split_whitespace();
+            let state = fields.next();
+            fields.nth(1) == Some(group.to_string().as_str()) && state != Some("Z")
+        })
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn unix_cancellation_reaps_process_group_descendants() {
@@ -492,11 +563,8 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), child.child.wait()).await.unwrap().unwrap();
         let mut alive = true;
         for _ in 0..40 {
-            // SAFETY: signal 0 only checks whether any member of the owned process group remains.
-            if unsafe { libc::kill(-(group as i32), 0) } != 0 {
-                alive = false;
-                break;
-            }
+            alive = group_is_running(group);
+            if !alive { break; }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(!alive, "expected process group {group} to be terminated");

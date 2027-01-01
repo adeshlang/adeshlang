@@ -248,7 +248,7 @@ impl Parser {
                 let body = self.function_body(None)?;
                 // Wrap block as: (() => { ... })()
                 let lambda = Expr {
-                    kind: ExprKind::Fn(Vec::new(), std::sync::Arc::new(body), false),
+                    kind: ExprKind::Fn(Vec::new(), self.code(body), false),
                     span: block_span.clone(),
                 };
                 Expr {
@@ -271,7 +271,7 @@ impl Parser {
                 };
                 let body = vec![ret_stmt];
                 let lambda = Expr {
-                    kind: ExprKind::Fn(Vec::new(), std::sync::Arc::new(body), false),
+                    kind: ExprKind::Fn(Vec::new(), self.code(body), false),
                     span: ret_span.clone(),
                 };
                 Expr {

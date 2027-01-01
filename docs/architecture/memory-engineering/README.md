@@ -1,5 +1,7 @@
 # AdeshLang Memory Engineering (P0–P2)
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 This directory documents the **measured** memory-management foundation for
 Interpreter, Adesh Native JIT, and Native AOT. Cranelift is optional and not
 required for primary memory semantics.
@@ -17,8 +19,8 @@ required for primary memory semantics.
 | [OWNERSHIP_DIAGNOSTICS.md](OWNERSHIP_DIAGNOSTICS.md) | Implemented (MEM-E registry + emission) |
 | [REFERENCE_CYCLE_MANAGEMENT.md](REFERENCE_CYCLE_MANAGEMENT.md) | Implemented |
 | [MEMORY_COMPACTION_RESEARCH.md](MEMORY_COMPACTION_RESEARCH.md) | Research only |
-| [MEMORY_SAFETY_REPORT.md](MEMORY_SAFETY_REPORT.md) | Implemented |
-| [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) | Living checklist |
+| [MEMORY_SAFETY_REPORT.md](../../../doc_status/memory-engineering/MEMORY_SAFETY_REPORT.md) | Implemented |
+| [IMPLEMENTATION_STATUS.md](../../../doc_status/memory-engineering/IMPLEMENTATION_STATUS.md) | Living checklist |
 
 ## Quick commands
 

@@ -1,10 +1,12 @@
 # Phase 28 Ownership Model
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Scope and status
 
 AdeshLang has no garbage collector. Its intended model is compiler-checked ownership, borrowing, moves and deterministic destruction, with explicit shared ownership where needed. Runtime tracking is defensive support for dynamic/interpreter/FFI paths; it is not a substitute for static borrow checking.
 
-This document records the audited model and a focused runtime tracker correction. It does not claim the compiler enforces every invariant in every engine. See the [audit](PHASE28_AUDIT.md) for engine coverage and remaining work.
+This document records the audited model and a focused runtime tracker correction. It does not claim the compiler enforces every invariant in every engine. See the [audit](../../../doc_status/phase-28/PHASE28_AUDIT.md) for engine coverage and remaining work.
 
 ## Runtime tracker
 

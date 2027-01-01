@@ -1,5 +1,7 @@
 # Phase 21 Dependency Audit
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## 1. Summary
 
 Phase 21 adds **zero new external crates** to `Cargo.lock`. Every dependency enabled in `crates/adesh-runtime/Cargo.toml` is already vetted, pinned in the workspace `Cargo.lock`, passes `cargo audit`, and is gated behind `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` so `wasm32-unknown-unknown` and `crates/adesh-wasm` builds remain lean and unaffected.

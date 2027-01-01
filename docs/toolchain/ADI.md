@@ -2,7 +2,7 @@
 
 ADI is the optional, Rust-native AI subsystem of the Adesh toolchain. Every user-facing AI operation lives under `adesh ai`.
 
-CLI reference: [Adesh Intelligence in the CLI guide](cli-guide.md#adesh-intelligence-adesh-ai) and `adesh help ai`.
+CLI reference: `adesh help ai`.
 
 ## Independence
 
@@ -114,6 +114,20 @@ adesh ai bench
 ```
 
 `fix` prints a patch and re-checks the proposed source with the compiler. Writing the file requires `--apply --yes`. `diagnose` and intel commands read files only inside the authorized workspace.
+
+## Editors
+
+Adesh Studio has ADI built in. Another editor can use `adesh ai editor`, which reads one JSON request from standard input and writes JSON, so that prompts and keys are never visible in the process list.
+
+| Command | Request | Answer |
+|---|---|---|
+| `adesh ai editor state` | none | Providers, models and agents, and where each key comes from |
+| `adesh ai editor connect` | `provider`, and optionally `base_url`, `model`, `api_key`, `api_key_env` | `models`, or `error` |
+| `adesh ai editor turn` | `prompt`, and optionally `session`, `agent`, `model`, `instructions`, `attachments` (`label`, `text`), `keep_messages` | One JSON object a line: started, text as it arrives, then done or an error |
+| `adesh ai editor sessions` | none | The chats of this project |
+| `adesh ai editor session <id>` | none | The messages of one chat |
+
+Run it from the project folder. `keep_messages` drops the later messages of the chat first, to ask an earlier question again.
 
 ## Agents
 

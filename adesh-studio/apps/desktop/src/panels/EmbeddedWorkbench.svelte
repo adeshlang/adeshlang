@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Editor from '../editor/Editor.svelte';
+  import type { LanguageClient } from '../editor/languageFeatures';
   import type { StudioController, LocalDocument } from '../controller';
   import type { Settings } from '../ipc/generated/Settings';
   import type { Diagnostic } from '../ipc/generated/Diagnostic';
@@ -13,6 +14,7 @@
     controller: StudioController;
     settings: Settings;
     language: LanguageInfo | null;
+    client: LanguageClient;
     boards: BoardProfile[];
     trusted: boolean;
     activeDocument: LocalDocument | null;
@@ -26,7 +28,7 @@
     ontoggleAls: () => void;
   }
 
-  let { controller, settings, language, boards, trusted, activeDocument, diagnostics, busy, onclose, onverify, onbuild, onformat, onsave, ontoggleAls }: Props = $props();
+  let { controller, settings, language, client, boards, trusted, activeDocument, diagnostics, busy, onclose, onverify, onbuild, onformat, onsave, ontoggleAls }: Props = $props();
 
   const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
   const SKETCHES = [
@@ -398,6 +400,9 @@
             onsave={() => { if (isWorkspaceDoc) onsave(); }}
             onrun={() => { if (isWorkspaceDoc) onverify(); }}
             oncursor={(line, column, count) => { cursor = { line, column, count }; }}
+            client={isWorkspaceDoc ? client : null}
+            onstatus={message => controller.setStatus(message)}
+            onapply={action => void controller.perform(() => controller.applyEdits(action.edits))}
             language={isWorkspaceDoc ? (...args) => controller.languageResult(...args) : async () => null}
           />
         </div>

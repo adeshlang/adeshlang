@@ -1,5 +1,7 @@
 # Memory Compaction Research
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Conclusion
 
 **Do not implement a moving/compacting GC or general heap relocator** under current architecture.

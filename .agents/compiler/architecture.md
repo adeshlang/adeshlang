@@ -23,4 +23,4 @@ Pipeline:
 - Worker threads need large stacks (`64 MiB` in `src/testing/mod.rs`) for recursive interpreter evaluation.
 - Gate native-only modules with `#[cfg(not(target_arch = "wasm32"))]`.
 - GPU backend (`--gpu`) is debug-only (`#[cfg(debug_assertions)]`).
-- Use debug builds only (`AGENTS.md`); follow Part 2 of `docs/NATIVE_QUALITY_GUIDE.md` for compiler/runtime/linker changes.
+- Use debug builds only (`AGENTS.md`); follow Part 2 of `docs/compiler-and-runtime/NATIVE_QUALITY_GUIDE.md` for compiler/runtime/linker changes.

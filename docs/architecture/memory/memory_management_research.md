@@ -1,5 +1,7 @@
 # AdeshLang Memory Management Research
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Executive Summary
 
 AdeshLang implements a **hybrid manual memory management system** with **no garbage collection (GC)** or **automatic reference counting (ARC)**. Instead, it uses a sophisticated combination of:

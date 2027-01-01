@@ -1,5 +1,7 @@
 # Phase 20 — Coroutine & State-Machine Compiler Lowering
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## 1. Pipeline Overview
 
 Implemented in `src/backends/native/coroutine.rs` and `src/backends/native/lower.rs`:

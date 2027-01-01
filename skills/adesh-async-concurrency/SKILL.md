@@ -5,7 +5,7 @@ description: AdeshLang async/await, Promises, timers, spawn, channels, async syn
 
 # AdeshLang Async & Concurrency
 
-**Authoritative sources:** `src/runtime/scheduler/`, `src/parsing/async_analysis.rs`, `docs/async-concurrency-guide.md`, `docs/phase20/`, `examples/async/`, `examples/timers/`, `examples/parallel/`, `examples/Libraries/concurrency/`.
+**Authoritative sources:** `src/runtime/scheduler/`, `src/parsing/async_analysis.rs`, `docs/language/async-concurrency-guide.md`, `doc_status/phase20/`, `examples/async/`, `examples/timers/`, `examples/parallel/`, `examples/Libraries/concurrency/`.
 
 ## 1. `async` / `await` & `Promise`
 
@@ -33,7 +33,7 @@ async fn run() {
 - **`std:async`:** cooperative coroutine/executor runtime (`epoll` on Linux; IOCP on Windows).
 - **`std:sync`:** `AsyncMutex`, `AsyncRwLock`, `AsyncSemaphore`, `AsyncNotify`, `AsyncBarrier`, `AsyncOnceCell`.
 - **`std:channel`:** `bounded`, `unbounded`, `oneshot`, `broadcast`.
-- **NJIT auto-routing:** When `ADESH_JIT_BACKEND` is unset, Native JIT automatically routes `async fn` and networking imports to the **Adesh Native JIT** engine (`docs/three-engine-audit/NATIVE_JIT_ARCHITECTURE.md`).
+- **NJIT auto-routing:** When `ADESH_JIT_BACKEND` is unset, Native JIT automatically routes `async fn` and networking imports to the **Adesh Native JIT** engine (`doc_status/three-engine-audit/NATIVE_JIT_ARCHITECTURE.md`).
 
 ## 3. Data Parallelism (`Parallel`)
 
@@ -49,5 +49,5 @@ Backed by Rayon (`map`, `filter`, `reduce`, `forEach`, `sort`, `sum`, `dot`, `sc
 ## 4. Backend Gaps & Caveats
 
 - **WASM (`wasm32-unknown-wasi` / `wasm32-unknown-unknown`):** Pure `async`/`await` state machines work, **but** OS networking, `spawn`, and `try`/`catch` fail with `WASM-ASYNC-E001` / `WASM-NET-E001`.
-- **Interpreter:** Supports promises, microtasks, and timers; structured cancellation is still tracked as pending in Phase 29 (`docs/phase-29/PHASE29_CERTIFICATION.md`).
+- **Interpreter:** Supports promises, microtasks, and timers; structured cancellation is still tracked as pending in Phase 29 (`doc_status/phase-29/PHASE29_CERTIFICATION.md`).
 - **Send/Sync:** Internal `TraitId::{Send, Sync}` live in `src/typesystem/traits/mod.rs` (no `trait` keyword in surface syntax).

@@ -15,7 +15,10 @@ pub enum AiError {
     #[error("provider `{provider}`: {message}")]
     Provider { provider: String, message: String },
 
-    #[error("authentication failed for provider `{0}`")]
+    #[error("no API key is saved for provider `{0}`")]
+    MissingKey(String),
+
+    #[error("authentication failed: provider `{0}` rejected the API key")]
     Auth(String),
 
     #[error("rate limited by provider `{0}`")]
@@ -74,6 +77,24 @@ impl From<rusqlite::Error> for AiError {
 }
 
 impl AiError {
+    /// A stable name for the failure, for programs that read ADI's output.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::MissingKey(_) => "missing_key",
+            Self::Auth(_) => "auth",
+            Self::RateLimited(_) => "rate_limited",
+            Self::Timeout(_) => "timeout",
+            Self::Offline => "offline",
+            Self::LocalOnly(_) => "local_only",
+            Self::NoModel => "no_model",
+            Self::Guardrail(_) => "guardrail",
+            Self::Config(_) | Self::Toml(_) => "config",
+            Self::Http(_) => "network",
+            Self::Provider { .. } => "provider",
+            _ => "other",
+        }
+    }
+
     pub fn msg(message: impl Into<String>) -> Self {
         Self::Message(message.into())
     }

@@ -61,6 +61,7 @@ async fn dispatch(args: &[String], compiler: Arc<dyn CompilerHost>) -> Result<()
     match cmd {
         "status" => cmd_status(&runtime, json),
         "setup" | "setup-provider" => cmd_setup(&mut runtime, rest),
+        "editor" => crate::editor::run(&mut runtime, rest).await,
         "providers" => cmd_providers(&mut runtime, rest).await,
         "models" => cmd_models(&mut runtime, rest).await,
         "use" => cmd_use(&mut runtime, rest.first().map(|s| s.as_str()), false),
@@ -91,7 +92,7 @@ async fn dispatch(args: &[String], compiler: Arc<dyn CompilerHost>) -> Result<()
         "rag" => cmd_rag(&runtime, rest),
         "memory" => cmd_memory(&runtime, rest),
         "permissions" => cmd_permissions(&runtime, rest),
-        "security" => cmd_security(&runtime, rest),
+        "security" => cmd_security(&runtime, rest, json),
         "audit" => cmd_audit(&runtime),
         "approvals" => {
             println!(
@@ -189,6 +190,13 @@ fn cmd_setup(runtime: &mut AdiRuntime, rest: &[String]) -> Result<()> {
         flag_value(rest, "--base-url").or_else(|| parsed.default_base_url().map(str::to_string));
     let api_key_env = flag_value(rest, "--api-key-env");
     if let Some(key) = flag_value(rest, "--api-key") {
+        store_api_key(&runtime.paths, &provider, &key)?;
+    } else if rest.iter().any(|arg| arg == "--api-key-stdin") {
+        let mut key = String::new();
+        io::stdin().lock().read_line(&mut key)?;
+        if key.trim().is_empty() {
+            return Err(AiError::Config("no API key was given on stdin".into()));
+        }
         store_api_key(&runtime.paths, &provider, &key)?;
     }
     runtime.config.enabled = true;
@@ -801,22 +809,19 @@ fn cmd_permissions(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
     }
 }
 
-fn cmd_security(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
-    let target = rest
+fn cmd_security(runtime: &AdiRuntime, rest: &[String], json: bool) -> Result<()> {
+    let target = positional(rest)
         .iter()
         .find(|a| *a != "scan")
         .cloned()
         .unwrap_or_else(|| runtime.project_root.display().to_string());
     let path = PathBuf::from(&target);
     let mut findings = Vec::new();
+    let mut files = 0;
     if path.is_file() {
         let source = std::fs::read_to_string(&path)?;
+        files = 1;
         findings.extend(security::scan_source(&target, &source));
-        let report = runtime.compiler.diagnose_source(Some(&target), &source);
-        if !report.ok {
-            println!("compiler diagnostics:");
-            println!("{}", serde_json::to_string_pretty(&report)?);
-        }
     } else {
         for entry in walkdir::WalkDir::new(&path)
             .into_iter()
@@ -825,6 +830,7 @@ fn cmd_security(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
             if entry.path().extension().and_then(|e| e.to_str()) == Some("adesh")
                 && let Ok(source) = std::fs::read_to_string(entry.path())
             {
+                files += 1;
                 findings.extend(security::scan_source(
                     &entry.path().display().to_string(),
                     &source,
@@ -832,7 +838,22 @@ fn cmd_security(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
             }
         }
     }
-    println!("{}", serde_json::to_string_pretty(&findings)?);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&findings)?);
+        return Ok(());
+    }
+    for finding in &findings {
+        let doubt = if finding.verified {
+            ""
+        } else {
+            " (please check)"
+        };
+        println!(
+            "{}: {} [{}]{doubt}",
+            finding.severity, finding.message, finding.kind
+        );
+    }
+    println!("{files} file(s) scanned, {} finding(s)", findings.len());
     Ok(())
 }
 
@@ -979,7 +1000,7 @@ async fn run_workflow(runtime: &AdiRuntime, name: &str, args: &[String]) -> Resu
     }
     save_last_workflow(&runtime.paths.workflows_dir, name, args)?;
     match name {
-        "security-review" => cmd_security(runtime, &["scan".into()]),
+        "security-review" => cmd_security(runtime, &["scan".into()], false),
         "create-project" => cmd_project(runtime, &["analyze".into()]),
         "fix-compilation-errors" => {
             let path = args.first().ok_or_else(|| {
@@ -1182,7 +1203,14 @@ fn cmd_index(runtime: &AdiRuntime, rest: &[String]) -> Result<()> {
 fn sandbox_source(runtime: &AdiRuntime, path: &str) -> Result<(String, String)> {
     let perms = PermissionProfile::load(&AdiPaths::project_permissions(&runtime.project_root))?;
     let sandbox = FsSandbox::new(runtime.project_root.clone(), perms, false, false)?;
-    let source = sandbox.read_file(path)?;
+    // A path is meant from where the command runs, which can be below the project.
+    let here = std::env::current_dir()?.join(path);
+    let target = if here.exists() {
+        here.display().to_string()
+    } else {
+        path.to_string()
+    };
+    let source = sandbox.read_file(&target)?;
     Ok((path.to_string(), source))
 }
 
@@ -1436,7 +1464,10 @@ fn positional(args: &[String]) -> Vec<String> {
             if arg.contains('=') {
                 continue;
             }
-            if matches!(arg.as_str(), "--json" | "--yes" | "--apply" | "--stream") {
+            if matches!(
+                arg.as_str(),
+                "--json" | "--yes" | "--apply" | "--stream" | "--api-key-stdin"
+            ) {
                 continue;
             }
             skip = true;

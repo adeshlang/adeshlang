@@ -1,8 +1,8 @@
 //! Anthropic Messages API adapter.
 
 use super::AiProvider;
-use super::http::{HttpClient, join_url, send_json, send_stream};
-use super::sse::parse_sse_data_lines;
+use super::http::{HttpClient, join_url, map_reqwest, send_json, send_stream};
+use super::sse::{LineBuffer, stream_error};
 use crate::credentials::Secret;
 use crate::error::{AiError, Result};
 use crate::types::*;
@@ -88,13 +88,27 @@ impl AiProvider for AnthropicProvider {
             .json(&body);
         let response = send_stream(&self.http, &self.id, self.local, req).await?;
         let mut stream = response.bytes_stream();
-        let mut buffer = String::new();
+        let mut buffer = LineBuffer::default();
+        let mut usage = TokenUsage::default();
+        let mut finish_reason = None;
         let mut content = String::new();
         while let Some(item) = stream.next().await {
-            let bytes = item.map_err(|e| AiError::Http(e.to_string()))?;
-            buffer.push_str(&String::from_utf8_lossy(&bytes));
-            for data in parse_sse_data_lines(&mut buffer) {
+            let bytes = item.map_err(|e| map_reqwest(&self.id, e))?;
+            buffer.push(&bytes);
+            for data in buffer.sse_data() {
                 let value: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+                stream_error(&self.id, &value)?;
+                let count = |path: &str| {
+                    value
+                        .pointer(path)
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32)
+                };
+                usage.prompt_tokens = count("/message/usage/input_tokens").or(usage.prompt_tokens);
+                usage.completion_tokens = count("/usage/output_tokens").or(usage.completion_tokens);
+                if let Some(reason) = value.pointer("/delta/stop_reason").and_then(|v| v.as_str()) {
+                    finish_reason = Some(reason.to_string());
+                }
                 if value.get("type").and_then(|v| v.as_str()) == Some("content_block_delta")
                     && let Some(delta) = value.pointer("/delta/text").and_then(|v| v.as_str())
                 {
@@ -112,15 +126,15 @@ impl AiProvider for AnthropicProvider {
             delta: String::new(),
             tool_calls: Vec::new(),
             done: true,
-            usage: None,
+            usage: Some(usage.clone()),
         });
         Ok(ChatResponse {
             content,
             tool_calls: Vec::new(),
-            usage: TokenUsage::default(),
+            usage,
             provider: self.id.clone(),
             model: request.model,
-            finish_reason: Some("stop".into()),
+            finish_reason,
         })
     }
 
@@ -156,9 +170,13 @@ fn anthropic_body(request: &ChatRequest, stream: bool) -> Value {
     let mut body = json!({
         "model": request.model,
         "messages": messages,
-        "max_tokens": request.max_tokens.unwrap_or(1024),
+        "max_tokens": request.max_tokens.unwrap_or(4096),
         "stream": stream,
     });
+    if let Some(temperature) = request.temperature {
+        // This API stops at 1, where others accept up to 2.
+        body["temperature"] = json!(temperature.min(1.0));
+    }
     if !system.is_empty() {
         body["system"] = json!(system);
     }

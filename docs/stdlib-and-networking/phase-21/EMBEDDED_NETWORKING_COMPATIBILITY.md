@@ -1,5 +1,7 @@
 # Future Embedded Networking Compatibility Notes (Post-Phase 21)
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 > **Scope Boundary:** Phase 21 does **not** implement ESP32, RISC-V RV32, Xtensa, or ARM Cortex-M backends, BSPs, or firmware toolchains. Those belong to a future embedded milestone. This document records how Phase 21's modular networking architecture avoids creating barriers for future embedded targets (`ESP32-C3`, `ESP32-C6`, `ESP32` LX6, `ESP32-S3` LX7, `ARM Cortex-M`, embedded RISC-V).
 
 ---

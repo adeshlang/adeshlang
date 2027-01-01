@@ -1342,6 +1342,9 @@ impl CompiledIntLoop {
         limit: i64,
         body: &Stmt,
     ) -> Option<Self> {
+        if crate::debugger::is_enabled() {
+            return None;
+        }
         let mut c = Compiler::new();
         let var_slot = c.slot_for(var_name, true);
         c.written[var_slot] = true;
@@ -1367,6 +1370,9 @@ impl CompiledIntLoop {
     }
 
     pub fn compile_while(cond: &Expr, body: &Stmt) -> Option<Self> {
+        if crate::debugger::is_enabled() {
+            return None;
+        }
         let mut c = Compiler::new();
         let compiled_cond = c.compile_expr(cond)?;
         let compiled_body = c.compile_stmt(body)?;

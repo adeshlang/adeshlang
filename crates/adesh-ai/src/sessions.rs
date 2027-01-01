@@ -1,8 +1,9 @@
 //! Session persistence.
 
+use crate::context::clip;
 use crate::error::{AiError, Result};
-use crate::paths::AdiPaths;
-use crate::types::ChatMessage;
+use crate::paths::{AdiPaths, restrict_file};
+use crate::types::{ChatMessage, Role};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10,6 +11,9 @@ pub struct Session {
     pub id: String,
     pub agent: Option<String>,
     pub model: Option<String>,
+    /// The folder the conversation is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub messages: Vec<ChatMessage>,
     pub created_at: String,
     pub updated_at: String,
@@ -22,10 +26,18 @@ impl Session {
             id: uuid::Uuid::new_v4().to_string(),
             agent,
             model,
+            project: None,
             messages: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
         }
+    }
+
+    /// The first question, cut to one short line.
+    pub fn title(&self) -> String {
+        let first = self.messages.iter().find(|m| m.role == Role::User);
+        let line = first.and_then(|m| m.content.lines().find(|line| !line.trim().is_empty()));
+        clip(line.map_or("New chat", str::trim), 60)
     }
 }
 
@@ -33,7 +45,11 @@ pub fn save(paths: &AdiPaths, session: &Session) -> Result<()> {
     safe_id(&session.id)?;
     paths.ensure()?;
     let path = paths.sessions_dir.join(format!("{}.json", session.id));
-    std::fs::write(path, serde_json::to_vec_pretty(session)?)?;
+    // A program that is stopped while it saves must not leave half a file.
+    let partial = path.with_extension("tmp");
+    std::fs::write(&partial, serde_json::to_vec_pretty(session)?)?;
+    restrict_file(&partial)?;
+    std::fs::rename(partial, path)?;
     Ok(())
 }
 

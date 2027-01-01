@@ -1,5 +1,7 @@
 # Fragmentation Analysis
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Implemented
 
 ### Bump (`MemoryReport`)

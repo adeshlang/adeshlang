@@ -1,3 +1,4 @@
+import { ADESH_KEYWORDS } from './languages';
 export type InlineNode =
   | { kind: 'text'; text: string }
   | { kind: 'strong'; children: InlineNode[] }
@@ -7,7 +8,7 @@ export type InlineNode =
 export type HoverBlock =
   | { kind: 'heading'; level: number; children: InlineNode[] }
   | { kind: 'paragraph'; children: InlineNode[] }
-  | { kind: 'list'; items: InlineNode[][] }
+  | { kind: 'list'; items: InlineNode[][]; start?: number }
   | { kind: 'table'; headers: InlineNode[][]; rows: InlineNode[][][]; aligns: Array<'left' | 'center' | 'right'> }
   | { kind: 'code'; lang: string; code: string }
   | { kind: 'hr' };
@@ -17,14 +18,7 @@ export interface CodeToken {
   text: string;
 }
 
-const CODE_KEYWORDS = new Set([
-  'fn', 'let', 'mut', 'const', 'var', 'if', 'else', 'for', 'while', 'do', 'loop', 'in',
-  'return', 'break', 'continue', 'match', 'switch', 'case', 'default', 'struct', 'enum',
-  'impl', 'trait', 'type', 'pub', 'use', 'import', 'export', 'from', 'as', 'async', 'await',
-  'try', 'catch', 'finally', 'throw', 'new', 'class', 'extends', 'self', 'super', 'mod',
-]);
-
-const CODE_LITERALS = new Set(['true', 'false', 'null', 'nil', 'None', 'Some', 'Ok', 'Err', 'undefined']);
+const CODE_LITERALS = new Set(['true', 'false', 'null']);
 
 export function tokenizeCode(code: string): CodeToken[] {
   const tokens: CodeToken[] = [];
@@ -86,7 +80,7 @@ export function tokenizeCode(code: string): CodeToken[] {
       let j = i + 1;
       while (j < len && /[A-Za-z0-9_]/.test(code[j])) j++;
       const word = code.slice(i, j);
-      if (CODE_KEYWORDS.has(word)) {
+      if (ADESH_KEYWORDS.has(word)) {
         push('keyword', word);
       } else if (CODE_LITERALS.has(word)) {
         push('bool', word);
@@ -277,6 +271,17 @@ export function parseHoverMarkdown(markdown: string): HoverBlock[] {
       continue;
     }
 
+    // Numbered list. Answers put blank lines or code between the steps, so the
+    // first number is kept.
+    const numbered = /^\s*(\d+)[.)]\s+/;
+    const first = numbered.exec(line);
+    if (first) {
+      const items: InlineNode[][] = [];
+      while (i < lines.length && numbered.test(lines[i])) items.push(parseInline(lines[i++].replace(numbered, '')));
+      blocks.push({ kind: 'list', items, start: Number(first[1]) });
+      continue;
+    }
+
     // Paragraph (stop before blank lines, fences, headings, lists, or tables)
     const paraLines: string[] = [];
     while (i < lines.length) {
@@ -284,7 +289,7 @@ export function parseHoverMarkdown(markdown: string): HoverBlock[] {
       const curTrim = cur.trim();
       if (!curTrim) break;
       if (paraLines.length > 0) {
-        if (curTrim.startsWith('```') || /^#{1,4}\s+/.test(curTrim) || /^[-*+]\s+/.test(curTrim) || /^\*\*[^*]+\*\*$/.test(curTrim)) break;
+        if (curTrim.startsWith('```') || /^#{1,4}\s+/.test(curTrim) || /^[-*+]\s+/.test(curTrim) || /^\d+[.)]\s+/.test(curTrim) || /^\*\*[^*]+\*\*$/.test(curTrim)) break;
         if (cur.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) break;
       }
       paraLines.push(curTrim);
@@ -335,7 +340,8 @@ export function renderHoverDom(markdown: string): HTMLElement {
       appendInline(p, block.children);
       root.appendChild(p);
     } else if (block.kind === 'list') {
-      const ul = document.createElement('ul');
+      const ul = document.createElement(block.start === undefined ? 'ul' : 'ol');
+      if (block.start !== undefined) ul.setAttribute('start', String(block.start));
       ul.className = 'hover-list';
       for (const item of block.items) {
         const li = document.createElement('li');
@@ -375,7 +381,7 @@ export function renderHoverDom(markdown: string): HTMLElement {
     } else if (block.kind === 'code') {
       const box = document.createElement('div');
       box.className = 'hover-code-block';
-      if (block.lang) {
+      if (block.lang && block.lang !== 'adesh') {
         const badge = document.createElement('span');
         badge.className = 'hover-code-lang';
         badge.textContent = block.lang;

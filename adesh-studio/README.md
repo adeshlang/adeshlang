@@ -5,13 +5,19 @@ Standalone desktop IDE for AdeshLang built with Tauri 2, Svelte 5, TypeScript, C
 ## Implemented Features
 
 - Workspace & project management: open folder, recent projects, new project, close folder, inline create/rename, Recycle Bin delete, per-workspace trust prompt on first open.
-- Editor: CodeMirror 6 with syntax highlighting (Adesh, JS/TS/JSX/TSX, Python, Rust, JSON, Markdown, HTML, CSS, C/C++, XML, YAML, shell, PowerShell, TOML, SQL, plain text), find/replace, undo/redo, folding, toggle line comment (`Ctrl+/`), add next occurrence (`Ctrl+D`), move/copy lines (`Alt+↑/↓`, `Shift+Alt+↓/↑`), multiple cursors (`Alt+Click`), recovery journaling, BOM/CRLF preservation, atomic saves with disk-conflict checks.
+- Editor: CodeMirror 6 with syntax highlighting (Adesh, JS/TS/JSX/TSX, Python, Rust, JSON, Markdown, HTML, CSS, C/C++, XML, YAML, shell, PowerShell, TOML, SQL, plain text), find/replace, undo/redo, folding, toggle line comment (`Ctrl+/`), add next occurrence (`Ctrl+D`), move/copy lines (`Alt+↑/↓`, `Shift+Alt+↓/↑`), multiple cursors (`Alt+Click`), Back and Forward (`Alt+←`, `Alt+→`), recovery journaling, BOM/CRLF preservation, atomic saves with disk-conflict checks.
 - Toolchain integration:
-  - ALS (`als`) hover, completion, signature help (`Ctrl+Shift+Space`), go to definition (`F12`), find references (`Shift+F12`), document symbols, workspace symbols (`Ctrl+T` / `#`), diagnostics (full document sync).
+  - Problems are shown on the line they are on, with the message beside it, in the tab, the file tree, the status bar and the Problems panel.
+  - ALS (`als`) hover, completion with snippets and imports, signature help (`Ctrl+Shift+Space`), go to definition (`F12`), find references (`Shift+F12`), rename with a preview (`F2`), quick fixes (`Ctrl+.`), inlay hints, semantic colours, document symbols, workspace symbols (`Ctrl+T` / `#`).
+  - Debugger (`Alt+F5`), on the interpreter: breakpoints with a condition, a hit count or a message to print (`F9`, or click left of a line number; right-click to edit), pause, step over, into and out (`F10`, `F11`, `Shift+F11`), stop at errors, call stack, variables that can be changed, watches, and values under the pointer. Output goes to the Output panel. The program has no standard input, and only its main thread stops.
+  - Tests panel: each test of the file with its result, time and failure message.
+  - Engines panel: the same program on the interpreter and both JITs, with output and time compared.
+  - Compiler Lab (`Ctrl+Alt+L`): control-flow graph, AST, HIR, MIR, VIR, LIR and MLIR of the open file beside the code, from `adesh inspect-ir`, which does not run the program.
   - Run modes via `adesh`: Interpreter (`--interpreter`), Native JIT (`--njit`), Adesh JIT (`--adesh-njit`), Build Dev (`build --fast -O0`), Check (`check` on `.adesh` and `.adl`), Test (`test`), plus program arguments after `--`.
   - Format via `adesh format --indent 4` (with optional format-on-save and configurable tab size 2–8).
   - Health check (`adesh doctor` + `adesh env --json`) in the Tools panel.
   - Read-only ADOB binary inspector (`adesh adob inspect|validate|dump-symbols|dump-sections|dump-relocations`) when opening `.adob` files.
+- Adesh Intelligence (ADI, `Ctrl+Shift+A`): chats about the open file, selection and problems, with streamed answers, your own API key or a local model, specialists, reviewable edits, history for each folder, and tools that need no model. Keys are stored by the Adesh toolchain and never come back to the window. See [ADI](../docs/toolchain/ADI.md).
 - ADL package manager (`adl`): project info, add/remove dependencies, install/update, `why`, dependency tree, and interactive SVG Dependency Graph view rendered from `adl graph`.
 - Integrated terminals (`portable-pty`, up to 4 concurrent sessions, Windows Job Object / Unix process group cleanup).
 - Source Control (Git): status (`porcelain=v2`), init repository, unified diff viewer (including untracked preview), stage/unstage/stage all, restore tracked files, commit, recent commits log, branch switching/creation, pull, push.

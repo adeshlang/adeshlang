@@ -1,0 +1,45 @@
+# Adesh
+
+> Adesh (AdeshLang) v0.4.0 is a statically typed, general-purpose programming language with compile-time ownership checks and no garbage collector. The same program runs in an interpreter, two JITs and as a native executable, and a subset compiles to WebAssembly. Code generation and linking are its own; no LLVM, GCC or MSVC is needed to use it.
+
+Facts, as of January 2027:
+
+- Typed programs take 0.98 to 1.52 times as long as `rustc -O` in eight small benchmarks (Linux x86-64, `-O2`, 2026-12-27), with integer overflow checks on.
+- "Hello, World!" is 244 bytes on Linux x86-64.
+- There is no garbage collector. Values have owners, `&` borrows, and `share`, `strong` and `weak` count references. There are no lifetime annotations and no `&mut`.
+- Programs run in CI on Linux x86-64, Windows x64 and macOS. It is before 1.0, with open points listed in docs/status.md.
+- Files under `doc_status/`, and files named "Phase", are engineering logs. They describe the project at earlier dates, not today.
+
+Syntax that is often guessed wrong: return types follow `:` (`fn add(a: int, b: int): int`), ranges are `0..n` and `1...n`, cleanup is `defer` (there is no `finally`), interfaces are `interface` with `implements` (there is no `trait`), templates are `` `${x}` ``, and statements end with `;`.
+
+## Start
+
+- [README](Readme.md): overview
+- [Getting started](docs/getting-started.md): install, first program
+- [Tour](docs/tour.md): the language in ten minutes
+- [Why Adesh](docs/why-adesh.md): design and comparison with Rust, Go and TypeScript
+- [FAQ](docs/faq.md)
+- [Status](docs/status.md): platforms, what works where, known gaps
+
+## Language
+
+- [Language reference](docs/language/language-reference.md)
+- [Types](docs/language/type-system-guide.md)
+- [Classes](docs/language/oop-guide.md)
+- [Memory safety](docs/language/memory-safety-guide.md)
+- [Async and parallel](docs/language/async-concurrency-guide.md)
+- [Error codes](docs/language/error-codes.md)
+
+## Using it
+
+- [Command line](docs/toolchain/cli-guide.md)
+- [Engines](docs/compiler-and-runtime/backends-guide.md)
+- [Performance](docs/compiler-and-runtime/performance-guide.md)
+- [Libraries](docs/stdlib-and-networking/stdlib-guide.md)
+- [Working with C](docs/compiler-and-runtime/ffi-guide.md)
+- [Adesh Studio](adesh-studio/README.md): desktop IDE
+
+## Optional
+
+- [Architecture](docs/architecture/ARCHITECTURE.md)
+- [Native quality guide](docs/compiler-and-runtime/NATIVE_QUALITY_GUIDE.md): how changes are checked and measured

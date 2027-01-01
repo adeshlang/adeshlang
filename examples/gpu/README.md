@@ -37,4 +37,4 @@ adesh run --gpu --gpu-target=cuda examples/gpu/matmul_gpu.adesh
 
 ## Performance Notes
 
-- Not applicable until device execution exists; see `docs/gpu/gpu-implementation.md` (verification status section) and `TARGET_MATRIX.md` for the current state of the GPU path.
+- Not applicable until device execution exists; see `docs/compiler-and-runtime/gpu/gpu-guide.md` and `TARGET_MATRIX.md` for the current state of the GPU path.

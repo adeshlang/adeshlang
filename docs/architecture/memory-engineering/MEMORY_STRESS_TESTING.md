@@ -1,5 +1,7 @@
 # Memory Stress Testing
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Suite location
 
 - `tests/memory/{allocation,ownership,stress,failure,resources}.rs`

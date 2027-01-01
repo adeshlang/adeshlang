@@ -1,5 +1,7 @@
 # Reference Cycle Management
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Audit
 
 - Runtime ARC: `adesh_rt_arc_*` / weak ABI in `crates/adesh-runtime`

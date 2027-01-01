@@ -1,11 +1,13 @@
 # Adesh Toolchain Platform Architecture & Roadmap
 
+> Design record from the time this was built. For what works today, see [status](../status.md).
+
 This document defines the formal architecture, design principles, and
 execution roadmap for the **Adesh Native Toolchain Platform**.
 
 **Status:** last re-checked 2026-11-03, against the tier table in §2 and
 `linker/src/target.rs`. The canonical status document is
-[`CURRENT_STATE.md`](../CURRENT_STATE.md); the tiers below describe what is
+[`CURRENT_STATE.md`](../../doc_status/CURRENT_STATE.md); the tiers below describe what is
 actually verified, not aspirations. Four targets are execution-verified in CI —
 Windows x86-64 (MSVC), Linux x86-64 (GNU) and the two WASM triples; every other
 native target is emission-tested or declared only.
@@ -68,7 +70,7 @@ declared only.
 ## 3. Detailed Phase Roadmap
 
 The roadmap is maintained in
-[`IMPLEMENTATION_PLAN.md`](../IMPLEMENTATION_PLAN.md) (v2, 2026-10-05). Its
+[`IMPLEMENTATION_PLAN.md`](../../doc_status/implementation_plan.md) (v2, 2026-10-05). Its
 phase ordering is: Phase 0 truth reset → Phase 1 zero silent miscompiles →
 Phase 2 full x86-64 ABI → Phase 3 Linux execution → Phase 4 optimizer and
 register-allocator maturity → Phase 5 debuggability → Phase 6 AArch64 for

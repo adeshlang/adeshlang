@@ -16,6 +16,7 @@ use crate::paths::{AdiPaths, discover_project_root};
 use crate::permissions::PermissionProfile;
 use crate::providers::ProviderRegistry;
 use crate::rag::RagIndex;
+use crate::redact::StreamRedactor;
 use crate::reliability::{self, RateLimiter};
 use crate::routing::{classify_task, enforce_chain, route};
 use crate::sessions::{self, Session};
@@ -25,6 +26,25 @@ use crate::types::{ChatMessage, ChatRequest, ChatResponse, Role, StreamChunk, Ta
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+/// One question to a model, with everything that shapes the answer.
+#[derive(Default)]
+pub struct Turn<'a> {
+    pub prompt: &'a str,
+    /// Files, selections and diagnostics that go with this question only.
+    pub attachments: &'a str,
+    pub model: Option<&'a str>,
+    pub agent: Option<&'a str>,
+    /// Extra instructions from the user, added to the system prompt.
+    pub instructions: &'a str,
+    pub history: &'a [ChatMessage],
+    pub tools: &'a [String],
+    pub stream: bool,
+    pub temperature: Option<f32>,
+    pub max_tokens: Option<u32>,
+    /// Leaves out what other conversations said, which may be about other projects.
+    pub isolated: bool,
+}
 
 pub struct AdiRuntime {
     pub paths: AdiPaths,
@@ -124,21 +144,45 @@ impl AdiRuntime {
         model: Option<&str>,
         agent_id: Option<&str>,
         stream: bool,
-        mut on_chunk: Option<&mut (dyn FnMut(&str) + Send)>,
+        on_chunk: Option<&mut (dyn FnMut(&str) + Send)>,
         history: &[ChatMessage],
         tools: &[String],
     ) -> Result<ChatResponse> {
+        let turn = Turn {
+            prompt,
+            model,
+            agent: agent_id,
+            history,
+            tools,
+            stream,
+            ..Turn::default()
+        };
+        self.complete_turn(&turn, on_chunk).await
+    }
+
+    pub async fn complete_turn(
+        &self,
+        turn: &Turn<'_>,
+        mut on_chunk: Option<&mut (dyn FnMut(&str) + Send)>,
+    ) -> Result<ChatResponse> {
+        let Turn {
+            model,
+            history,
+            tools,
+            stream,
+            ..
+        } = *turn;
         if self.config.mode == crate::types::AiMode::Offline {
             return Err(AiError::Offline);
         }
-        let cleaned = check_user_input(prompt)?;
+        let cleaned = check_user_input(turn.prompt)?;
         let task = classify_task(&cleaned);
         let chain = route(&self.config, task, model)?;
         enforce_chain(&self.config, &chain)?;
 
         let knowledge = knowledge::load_instructions(&self.project_root, &self.project_root, None)?;
         let mut system_parts = vec![knowledge];
-        if let Some(agent_id) = agent_id
+        if let Some(agent_id) = turn.agent
             && let Some(agent) = find_agent_with_custom(&self.paths.agents_dir, agent_id)
         {
             let agent_path = if agent.instruction_file.is_empty() {
@@ -161,6 +205,16 @@ impl AdiRuntime {
             }
             system_parts = vec![agent_system_prompt(&agent, &extra)];
         }
+        if tools.is_empty() {
+            system_parts.insert(
+                0,
+                "No tools can be called in this conversation. Answer from what you are given."
+                    .into(),
+            );
+        }
+        if !turn.instructions.trim().is_empty() {
+            system_parts.insert(0, format!("The user asks: {}", turn.instructions.trim()));
+        }
 
         let mut retrieval = Vec::new();
         let rag = RagIndex::open(&self.paths)?;
@@ -178,12 +232,20 @@ impl AdiRuntime {
                 ));
             }
         }
-        for prior in context::relevant_prior_sessions(&self.paths, &cleaned, 2).unwrap_or_default()
-        {
-            retrieval.push(prior);
+        if !turn.isolated {
+            retrieval.extend(
+                context::relevant_prior_sessions(&self.paths, &cleaned, 2).unwrap_or_default(),
+            );
         }
-        let budget = self.context_budget();
+        let mut budget = self.context_budget();
+        budget.reserve(ContextBudget::estimate_tokens(turn.attachments));
         let packet = context::assemble(&system_parts, &retrieval, history, &cleaned, &budget);
+
+        let question = if turn.attachments.is_empty() {
+            cleaned
+        } else {
+            format!("{}\n\n{cleaned}", turn.attachments)
+        };
 
         let delay = self
             .rate_limiter
@@ -209,12 +271,14 @@ impl AdiRuntime {
             }
             let mut request = ChatRequest::new(
                 candidate.model.clone(),
-                conversation_messages(packet.system.clone(), &packet.history, cleaned.clone()),
+                conversation_messages(packet.system.clone(), &packet.history, question.clone()),
             );
             if !tools.is_empty() {
                 request.tools = tool_specs(tools);
             }
             request.timeout_ms = Some(self.config.budgets.timeout_ms);
+            request.temperature = turn.temperature;
+            request.max_tokens = turn.max_tokens;
             let started = Instant::now();
             let retries = self
                 .config
@@ -222,15 +286,40 @@ impl AdiRuntime {
                 .get(&candidate.provider)
                 .map(|p| p.max_retries)
                 .unwrap_or(1);
+            let mut answered = false;
+            let mut redactor = StreamRedactor::default();
             let result = if stream {
                 let mut printer = |chunk: StreamChunk| {
-                    if let Some(cb) = on_chunk.as_mut()
-                        && !chunk.delta.is_empty()
-                    {
-                        cb(&chunk.delta);
+                    if chunk.delta.is_empty() {
+                        return;
+                    }
+                    let Some(cb) = on_chunk.as_mut() else { return };
+                    answered = true;
+                    let text = redactor.push(&chunk.delta);
+                    if !text.is_empty() {
+                        cb(&text);
                     }
                 };
-                provider.stream(request.clone(), &mut printer).await
+                let result = match provider.stream(request.clone(), &mut printer).await {
+                    // Some models accept only their own default temperature.
+                    Err(AiError::Provider { message, .. })
+                        if request.temperature.is_some() && message.contains("temperature") =>
+                    {
+                        request.temperature = None;
+                        provider.stream(request.clone(), &mut printer).await
+                    }
+                    result => result,
+                };
+                let rest = match &result {
+                    Ok(_) => redactor.finish(),
+                    Err(_) => redactor.break_off(),
+                };
+                if let Some(cb) = on_chunk.as_mut()
+                    && !rest.is_empty()
+                {
+                    cb(&rest);
+                }
+                result
             } else {
                 reliability::retry(retries, || {
                     let request = request.clone();
@@ -286,6 +375,11 @@ impl AdiRuntime {
                         &format!("{}: {err}", candidate.provider),
                     );
                     last_err = err;
+                    // Part of an answer is already shown, so another model must not
+                    // start a second one after it.
+                    if answered {
+                        break;
+                    }
                 }
             }
         }
@@ -373,7 +467,11 @@ pub fn conversation_messages(
 ) -> Vec<ChatMessage> {
     let mut messages = vec![ChatMessage::system(system)];
     let start = history.len().saturating_sub(MAX_HISTORY_MESSAGES);
-    for message in &history[start..] {
+    // Providers expect the first message after the instructions to be the user's.
+    let recent = history[start..]
+        .iter()
+        .skip_while(|message| message.role == Role::Assistant);
+    for message in recent {
         if message.role == Role::System {
             continue;
         }

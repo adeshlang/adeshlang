@@ -4,8 +4,7 @@ AdeshLang treats bitwise operations as a first-class, width-preserving language
 subsystem. One semantic definition — implemented in the shared runtime ABI
 (`src/runtime/abi/bitwise.rs`) — is consumed by the type checker, the constant
 folder, the interpreter, the bytecode VM, the JIT executor tiers, and the
-native AOT/JIT code generators. The same source program behaves identically on
-every backend that supports an operation.
+native AOT/JIT code generators. Every backend that supports an operation gives the same result.
 
 ## Operators
 
@@ -53,7 +52,7 @@ For a fixed-width type of `N` bits, the shift count must satisfy
 `0 <= count < N`. A count that is negative, equal to the width, or larger is an
 error — not a host-dependent result and not a silently masked shift:
 
-```adesh
+```adesh no-run
 let x: u8 = 1;
 let y = x << 8;   // error: invalid shift amount: expected 0 <= count < 8
 ```
@@ -115,7 +114,7 @@ return new values (they never mutate in place):
 | `bit_insert(x, offset, width, value)` | value with that field replaced |
 | `bit_mask(width)` / `bit_mask_at(offset, width)` | `u64` mask of `width` low bits, optionally shifted |
 
-```adesh
+```adesh jit
 let flags: u32 = 0;
 let flags = std.bit_set(flags, 3);
 let enabled = std.bit_test(flags, 3);      // true
@@ -151,7 +150,7 @@ silent truncation of the language semantics.
 
 ## Examples
 
-```adesh
+```adesh jit
 const READ: u8 = 1u8 << 0;
 const WRITE: u8 = 1u8 << 1;
 const EXECUTE: u8 = 1u8 << 2;
@@ -164,9 +163,15 @@ let flags: u8 = READ | WRITE;
 flags |= EXECUTE;
 flags &= ~WRITE;
 
-print("can read:   {}", has_permission(flags, READ));
-print("can write:  {}", has_permission(flags, WRITE));
-print("set bits:   {}", bit_count(flags));
+print("can read:", has_permission(flags, READ));
+print("can write:", has_permission(flags, WRITE));
+print("set bits:", std.bit_count(flags));
+```
+
+```text output
+can read: true
+can write: false
+set bits: 2
 ```
 
 Runnable examples live in `examples/operators/` and are exercised in debug

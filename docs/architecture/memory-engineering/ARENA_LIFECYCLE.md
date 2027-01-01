@@ -1,5 +1,7 @@
 # Arena Lifecycle
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Surfaces
 
 1. `utils::memory::Arena` / `BumpAllocator` — language tooling + thread-local helpers

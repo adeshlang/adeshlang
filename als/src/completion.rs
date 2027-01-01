@@ -8,11 +8,15 @@
 //! - In expression position → shows visible symbols + builtins
 
 use crate::analysis::{SymbolInfo, SymbolKind};
+use crate::catalog::catalog;
+use crate::type_utils::{builtin_functions, find_namespace_members};
 use adeshlang::semantics::{CompletionCandidate, SemanticIndex, SemanticSymbolKind};
 use adeshlang::typesystem::checker::Ty;
 use lsp_types::{
     CompletionItem, CompletionItemKind, Documentation, InsertTextFormat, MarkupContent, MarkupKind,
 };
+use once_cell::sync::Lazy;
+use std::collections::BTreeMap;
 
 /// Workspace-aware completion entry point used by the LSP server.
 pub fn get_completions_with_config(
@@ -45,7 +49,7 @@ pub fn get_completions_with_config(
                 && prefix.chars().filter(|c| *c == '"' || *c == '\'').count() % 2 == 1
             {
                 let typed = &prefix[quote + 1..];
-                for module in STDLIB_MODULES {
+                for module in stdlib_modules() {
                     if module.name.starts_with(typed) {
                         items.push(namespace_completion(module.name, module.description));
                     }
@@ -67,7 +71,7 @@ pub fn get_completions_with_config(
                     .trim_end_matches(';')
                     .trim()
                     .trim_matches(['"', '\'']);
-                if let Some(module) = STDLIB_MODULES.iter().find(|m| m.name == path) {
+                if let Some(module) = stdlib_modules().iter().find(|m| m.name == path) {
                     items.extend(module.exports.iter().map(spec_completion));
                 } else if let Some(uri) = workspace.resolve_module(&doc.uri, path) {
                     if let Some(module) = workspace.get_index(&uri) {
@@ -90,7 +94,24 @@ pub fn get_completions_with_config(
         }
     }
 
-    let dot = prefix[..word_start].trim_end().strip_suffix('.');
+    if is_in_text(prefix) {
+        return items;
+    }
+    let before_word = prefix[..word_start].trim_end();
+    if before_word.ends_with('@') {
+        items = get_decorator_completions();
+        items.retain(|i| i.label.starts_with(word));
+        return items;
+    }
+    if expects_type(before_word) {
+        items = get_type_completions_semantic(index);
+        items.retain(|i| i.label.to_lowercase().starts_with(&word.to_lowercase()));
+        items.sort_by(|a, b| a.label.cmp(&b.label));
+        items.dedup_by(|a, b| a.label == b.label);
+        return items;
+    }
+
+    let dot = before_word.strip_suffix('.');
     if let Some(before_dot) = dot {
         let receiver = extract_trailing_receiver(before_dot);
         if let Some(specs) = find_namespace_members(&receiver) {
@@ -117,8 +138,8 @@ pub fn get_completions_with_config(
                 );
             }
             let specs = match &ty {
-                Ty::Str => STRING_METHODS,
-                Ty::Array(_) => ARRAY_METHODS,
+                Ty::Str => STRING_METHODS.as_slice(),
+                Ty::Array(_) => ARRAY_METHODS.as_slice(),
                 _ => &[],
             };
             items.extend(specs.iter().map(spec_completion));
@@ -153,12 +174,14 @@ pub fn get_completions_with_config(
         items = get_completions_semantic(index, trigger, None, prefix, line, col);
         items.retain(|i| {
             (config.completion.include_keywords || i.kind != Some(CompletionItemKind::KEYWORD))
-                && (config.completion.include_builtins
-                    || !BUILTINS.iter().any(|(n, _, _)| *n == i.label))
+                && (config.completion.include_builtins || find_builtin_fn(&i.label).is_none())
         });
+        if config.completion.snippets {
+            items.extend(get_snippet_completions());
+        }
         if config.completion.include_builtins {
-            for module in STDLIB_MODULES {
-                items.push(namespace_completion(module.name, module.description));
+            for module in stdlib_modules() {
+                items.push(module_completion(index, module));
             }
         }
         if config.completion.auto_import && !word.is_empty() {
@@ -200,6 +223,51 @@ pub fn get_completions_with_config(
     items
 }
 
+/// Whether the end of `prefix` is inside a string or a line comment.
+fn is_in_text(prefix: &str) -> bool {
+    let mut quote = None;
+    let mut chars = prefix.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(_) if c == '\\' => {
+                chars.next();
+            }
+            // `${` starts code inside a template.
+            Some('`') if c == '$' && chars.peek() == Some(&'{') => quote = None,
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if matches!(c, '"' | '`') => quote = Some(c),
+            None if c == '#' && chars.peek() != Some(&'[') => return true,
+            None if c == '/' && chars.peek() == Some(&'/') => return true,
+            None => {}
+        }
+    }
+    quote.is_some()
+}
+
+/// Whether a type comes next: after the colon of a variable or parameter, or
+/// where a return type goes. A colon elsewhere belongs to an object or `?:`.
+fn expects_type(before: &str) -> bool {
+    if before.ends_with("->") {
+        return true;
+    }
+    let Some(head) = before.strip_suffix(':') else {
+        return false;
+    };
+    let head = head.trim_end().trim_end_matches('?');
+    let words: Vec<&str> = head.split_whitespace().collect();
+    if matches!(words[..], [.., "let" | "const", name] if !name.contains(['(', '{', '='])) {
+        return true;
+    }
+    match head
+        .rfind(" fn ")
+        .or_else(|| head.starts_with("fn ").then_some(0))
+    {
+        Some(function) => !head[function..].contains('{'),
+        None => false,
+    }
+}
+
 fn spec_completion(spec: &crate::type_utils::NamespaceMemberSpec) -> CompletionItem {
     CompletionItem {
         label: spec.name.to_string(),
@@ -219,153 +287,6 @@ fn spec_completion(spec: &crate::type_utils::NamespaceMemberSpec) -> CompletionI
         ..Default::default()
     }
 }
-
-/// Built-in keywords in Adesh (CFG v2.2)
-const KEYWORDS: &[&str] = &[
-    "let",
-    "const",
-    "readonly",
-    "test",
-    "fn",
-    "class",
-    "extend",
-    "raw",
-    "decorator",
-    "if",
-    "else",
-    "elif",
-    "while",
-    "do",
-    "for",
-    "in",
-    "return",
-    "break",
-    "continue",
-    "try",
-    "catch",
-    "throw",
-    "import",
-    "export",
-    "from",
-    "as",
-    "new",
-    "this",
-    "super",
-    "true",
-    "false",
-    "null",
-    "async",
-    "await",
-    "enum",
-    "interface",
-    "extends",
-    "implements",
-    "static",
-    "abstract",
-    "type",
-    "match",
-    "struct",
-    "pub",
-    "mut",
-    "yield",
-    "defer",
-    "where",
-    "is",
-    "typeof",
-    "sizeof",
-    "alignof",
-    "get",
-    "set",
-    "sealed",
-    "on",
-    "region",
-    "unsafe",
-];
-
-/// Built-in functions with signatures
-const BUILTINS: &[(&str, &str, &str)] = &[
-    ("assert", "fn assert(condition: bool, message?: string)", "Fail the test if the condition is false"),
-    ("assert_eq", "fn assert_eq(left, right)", "Fail the test if values are not equal"),
-    ("assert_ne", "fn assert_ne(left, right)", "Fail the test if values are equal"),
-    ("print", "fn print(...args, options?)", "Print values to stdout.\n\nPrints any number of values, converted to strings and separated by a space by default.\n\n**Options** (trailing object literal):\n- `sep: string` — separator between values (default `\" \"`)\n- `end: string` — string appended at the end (default `\"\\n\"`)\n- `file: string` — write to a file instead of stdout\n- `flush: bool` — force-flush the output buffer\n- `color: string` — text color, hex `#RRGGBB` or `#RGB`\n- `background: string` — background color, hex\n- `bold/italic/underline/strikethrough: bool` — text styles\n- `pretty: bool|string` — pretty-print: `true`/`\"full\"`, `\"compact\"`, `\"simple\"`, `\"none\"`\n\n**Examples:**\n```adesh\nprint(\"Hello\", \"World\");                  // Hello World\nprint(\"apple\", \"banana\", { sep: \", \" }); // apple, banana\nprint(\"Error:\", x, { color: \"#FF0000\", bold: true });\nprint(data, { pretty: true });\nprint(\"log\", { file: \"app.log\" });\n```"),
-    ("println", "fn println(...args)", "Print values with newline. Equivalent to `print(..., { end: \"\\n\" })`"),
-    ("input", "fn input(prompt?: string): string", "Read line from stdin"),
-    ("len", "fn len(collection): number", "Get length of array/string"),
-    ("type", "fn type(value): string", "Get type name of value"),
-    ("range", "fn range(start, end, step?): array", "Create numeric range"),
-    ("map", "fn map(arr, fn): array", "Map function over array"),
-    ("filter", "fn filter(arr, fn): array", "Filter array by predicate"),
-    ("reduce", "fn reduce(arr, fn, init): any", "Reduce array to single value"),
-    ("clock", "fn clock(): number", "Get high-resolution timestamp (ns)"),
-    ("sleep", "fn sleep(ms: number)", "Sleep for milliseconds"),
-    ("sizeof", "fn sizeof<T>(): number", "Get size of type in bytes"),
-    ("alignof", "fn alignof<T>(): number", "Get alignment of type in bytes"),
-    ("str", "fn str(value): string", "Convert value to string"),
-    ("max", "fn max(...args): number", "Return maximum value"),
-    ("min", "fn min(...args): number", "Return minimum value"),
-];
-
-/// Math namespace members
-const MATH_MEMBERS: &[(&str, &str, &str)] = &[
-    ("PI", "const PI: number", "π ≈ 3.14159265358979"),
-    ("E", "const E: number", "Euler's number ≈ 2.71828"),
-    ("TAU", "const TAU: number", "τ = 2π ≈ 6.28318"),
-    ("SQRT2", "const SQRT2: number", "√2 ≈ 1.41421"),
-    ("LN2", "const LN2: number", "ln(2) ≈ 0.69314"),
-    ("LN10", "const LN10: number", "ln(10) ≈ 2.30258"),
-    ("abs", "fn abs(x: number): number", "Absolute value"),
-    ("floor", "fn floor(x: number): number", "Floor value"),
-    ("ceil", "fn ceil(x: number): number", "Ceiling value"),
-    (
-        "round",
-        "fn round(x: number): number",
-        "Round to nearest integer",
-    ),
-    ("sqrt", "fn sqrt(x: number): number", "Square root"),
-    ("pow", "fn pow(base, exp): number", "Power function"),
-    ("sin", "fn sin(x: number): number", "Sine (radians)"),
-    ("cos", "fn cos(x: number): number", "Cosine (radians)"),
-    ("tan", "fn tan(x: number): number", "Tangent (radians)"),
-    ("exp", "fn exp(x: number): number", "e^x"),
-    ("log", "fn log(x: number): number", "Natural logarithm"),
-    ("log10", "fn log10(x: number): number", "Base-10 logarithm"),
-    ("random", "fn random(): number", "Random number [0, 1)"),
-    (
-        "randomInt",
-        "fn randomInt(min, max): number",
-        "Random integer [min, max]",
-    ),
-    (
-        "randomRange",
-        "fn randomRange(min, max): number",
-        "Random float [min, max)",
-    ),
-    ("seed", "fn seed(n: number)", "Seed the RNG"),
-    ("min", "fn min(...args): number", "Minimum value"),
-    ("max", "fn max(...args): number", "Maximum value"),
-];
-
-/// Time namespace members
-const TIME_MEMBERS: &[(&str, &str, &str)] = &[
-    ("now", "fn now(): number", "Current time in nanoseconds"),
-    (
-        "nowMs",
-        "fn nowMs(): number",
-        "Current time in milliseconds",
-    ),
-    (
-        "nowUs",
-        "fn nowUs(): number",
-        "Current time in microseconds",
-    ),
-    ("nowSecs", "fn nowSecs(): number", "Current time in seconds"),
-    ("epoch", "fn epoch(): number", "Unix timestamp in seconds"),
-    (
-        "epochNanos",
-        "fn epochNanos(): number",
-        "Unix timestamp in nanoseconds",
-    ),
-];
 
 /// Generate type-aware, context-sensitive completions using the semantic engine.
 pub fn get_completions_semantic(
@@ -404,16 +325,6 @@ pub fn get_completions_semantic(
             items.extend(get_keyword_completions());
             items.extend(get_builtin_completions());
             items.extend(get_symbol_completions_semantic(index));
-
-            // Add namespace suggestions
-            items.push(namespace_completion(
-                "Math",
-                "Mathematical functions and constants",
-            ));
-            items.push(namespace_completion(
-                "time",
-                "High-resolution time functions",
-            ));
 
             // Add type names for constructor context
             items.extend(get_type_name_completions(index));
@@ -456,11 +367,8 @@ fn get_member_completions(
     }
 
     // Check for built-in namespaces first
-    if receiver == "Math" {
-        return get_math_completions();
-    }
-    if receiver == "time" {
-        return get_time_completions();
+    if find_namespace_members(&receiver).is_some() && index.find_declaration(&receiver).is_none() {
+        return get_namespace_completions(&receiver);
     }
 
     // Resolve the receiver's type using the semantic engine
@@ -588,57 +496,45 @@ fn candidate_to_completion_item(candidate: CompletionCandidate) -> CompletionIte
 }
 
 fn get_keyword_completions() -> Vec<CompletionItem> {
+    use crate::reference::{KEYWORDS, RESERVED, TYPES};
     KEYWORDS
         .iter()
-        .map(|kw| CompletionItem {
-            label: (*kw).to_string(),
+        .filter(|(name, _)| !RESERVED.contains(name) && !TYPES.iter().any(|(ty, _)| ty == name))
+        .map(|(name, doc)| CompletionItem {
+            label: (*name).to_string(),
             kind: Some(CompletionItemKind::KEYWORD),
             detail: Some("keyword".to_string()),
+            documentation: Some(markdown(doc.to_string())),
             ..Default::default()
         })
         .collect()
 }
 
+fn markdown(value: String) -> Documentation {
+    Documentation::MarkupContent(MarkupContent {
+        kind: MarkupKind::Markdown,
+        value,
+    })
+}
+
+/// Every function the runtime provides without an import.
 fn get_builtin_completions() -> Vec<CompletionItem> {
-    BUILTINS
+    builtin_functions()
         .iter()
-        .map(|(name, sig, doc)| CompletionItem {
-            label: (*name).to_string(),
-            kind: Some(CompletionItemKind::FUNCTION),
-            detail: Some((*sig).to_string()),
-            documentation: Some(Documentation::MarkupContent(MarkupContent {
-                kind: MarkupKind::Markdown,
-                value: format!("```adesh\n{}\n```\n\n{}", sig, doc),
-            })),
-            insert_text: Some(format!("{}($0)", name)),
-            insert_text_format: Some(InsertTextFormat::SNIPPET),
-            ..Default::default()
-        })
-        .collect()
-}
-
-fn get_math_completions() -> Vec<CompletionItem> {
-    MATH_MEMBERS
-        .iter()
-        .map(|(name, sig, doc)| {
-            let is_const = sig.starts_with("const");
+        .filter(|spec| !catalog().decorators.contains_key(spec.name))
+        .map(|spec| {
+            let (signature, doc) = crate::reference::FUNCTIONS
+                .iter()
+                .find(|(name, ..)| *name == spec.name)
+                .map_or((spec.signature, spec.doc), |(_, signature, doc)| {
+                    (*signature, *doc)
+                });
             CompletionItem {
-                label: (*name).to_string(),
-                kind: Some(if is_const {
-                    CompletionItemKind::CONSTANT
-                } else {
-                    CompletionItemKind::FUNCTION
-                }),
-                detail: Some((*sig).to_string()),
-                documentation: Some(Documentation::MarkupContent(MarkupContent {
-                    kind: MarkupKind::Markdown,
-                    value: format!("```adesh\n{}\n```\n\n{}", sig, doc),
-                })),
-                insert_text: if is_const {
-                    Some((*name).to_string())
-                } else {
-                    Some(format!("{}($0)", name))
-                },
+                label: spec.name.to_string(),
+                kind: Some(CompletionItemKind::FUNCTION),
+                detail: Some(signature.to_string()),
+                documentation: Some(markdown(format!("```adesh\n{signature}\n```\n\n{doc}"))),
+                insert_text: Some(format!("{}($0)", spec.name)),
                 insert_text_format: Some(InsertTextFormat::SNIPPET),
                 ..Default::default()
             }
@@ -646,21 +542,38 @@ fn get_math_completions() -> Vec<CompletionItem> {
         .collect()
 }
 
-fn get_time_completions() -> Vec<CompletionItem> {
-    TIME_MEMBERS
+/// Whole constructs, shared with the VS Code extension.
+fn get_snippet_completions() -> Vec<CompletionItem> {
+    #[derive(serde::Deserialize)]
+    struct Snippet {
+        prefix: String,
+        body: Vec<String>,
+        description: String,
+    }
+    static SNIPPETS: Lazy<Vec<CompletionItem>> = Lazy::new(|| {
+        let all: BTreeMap<String, Snippet> =
+            serde_json::from_str(include_str!("../data/snippets.json"))
+                .expect("the checked-in snippets are valid");
+        all.into_iter()
+            .map(|(name, snippet)| CompletionItem {
+                label: snippet.prefix,
+                kind: Some(CompletionItemKind::SNIPPET),
+                detail: Some(name),
+                documentation: Some(Documentation::String(snippet.description)),
+                insert_text: Some(snippet.body.join("\n")),
+                insert_text_format: Some(InsertTextFormat::SNIPPET),
+                ..Default::default()
+            })
+            .collect()
+    });
+    SNIPPETS.clone()
+}
+
+fn get_namespace_completions(namespace: &str) -> Vec<CompletionItem> {
+    find_namespace_members(namespace)
+        .unwrap_or_default()
         .iter()
-        .map(|(name, sig, doc)| CompletionItem {
-            label: (*name).to_string(),
-            kind: Some(CompletionItemKind::FUNCTION),
-            detail: Some((*sig).to_string()),
-            documentation: Some(Documentation::MarkupContent(MarkupContent {
-                kind: MarkupKind::Markdown,
-                value: format!("```adesh\n{}\n```\n\n{}", sig, doc),
-            })),
-            insert_text: Some(format!("{}()", name)),
-            insert_text_format: Some(InsertTextFormat::SNIPPET),
-            ..Default::default()
-        })
+        .map(spec_completion)
         .collect()
 }
 
@@ -699,31 +612,40 @@ fn namespace_completion(name: &str, doc: &str) -> CompletionItem {
     }
 }
 
+/// A standard module in an expression. Accepting one that is not imported yet
+/// imports it.
+fn module_completion(
+    index: &SemanticIndex,
+    module: &crate::type_utils::StdlibModuleSpec,
+) -> CompletionItem {
+    let mut item = namespace_completion(module.name, module.description);
+    // `std:net` is a path, not a name that code can use.
+    let is_name = crate::type_utils::is_valid_identifier(module.name);
+    let is_known = catalog().globals.contains_key(module.name)
+        || index
+            .imports
+            .iter()
+            .any(|import| import.path == module.name);
+    if is_name && !is_known {
+        item.additional_text_edits = Some(vec![lsp_types::TextEdit {
+            range: lsp_types::Range::default(),
+            new_text: format!("import \"{}\";\n", module.name),
+        }]);
+        item.detail = Some(format!("{} (adds the import)", module.description));
+    }
+    item
+}
+
 /// Get decorator completions (after `@`).
 fn get_decorator_completions() -> Vec<CompletionItem> {
-    const DECORATORS: &[(&str, &str)] = &[
-        ("inline", "Inline the function at call sites"),
-        ("memoize", "Cache function results by arguments"),
-        ("deprecated", "Mark as deprecated"),
-        ("test", "Mark function as a test case"),
-        ("bench", "Mark function as a benchmark"),
-        ("readonly", "Make fields read-only"),
-        ("unsafe", "Mark function as unsafe"),
-        ("pure", "Mark function as pure (no side effects)"),
-        ("tailcall", "Enable tail-call optimization"),
-        ("noalias", "Mark pointer as noalias"),
-        ("derive", "Auto-derive trait implementations"),
-    ];
-
-    DECORATORS
+    catalog()
+        .decorators
         .iter()
         .map(|(name, doc)| CompletionItem {
-            label: (*name).to_string(),
-            kind: Some(CompletionItemKind::KEYWORD),
+            label: name.clone(),
+            kind: Some(CompletionItemKind::FUNCTION),
             detail: Some("decorator".to_string()),
-            documentation: Some(Documentation::String((*doc).to_string())),
-            insert_text: Some(format!("{}($0)", name)),
-            insert_text_format: Some(InsertTextFormat::SNIPPET),
+            documentation: Some(Documentation::String(doc.clone())),
             ..Default::default()
         })
         .collect()
@@ -775,11 +697,7 @@ pub fn get_completions(
     match trigger {
         Some(".") => {
             if let Some(w) = word {
-                if w == "Math" {
-                    items.extend(get_math_completions());
-                } else if w == "time" {
-                    items.extend(get_time_completions());
-                }
+                items.extend(get_namespace_completions(w));
             }
         }
         _ => {

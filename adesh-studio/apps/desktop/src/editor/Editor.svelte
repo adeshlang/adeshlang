@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { diagnosticLines, showDiagnosticLines } from './diagnosticLines';
   import { onMount } from 'svelte';
+  import { breakpointGutter, expressionAt, showDebugging, type EditorDebugging } from './debugging';
   import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
   import { EditorView, Decoration, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
     highlightSpecialChars, highlightWhitespace, drawSelection, dropCursor, hoverTooltip } from '@codemirror/view';
@@ -8,10 +10,12 @@
     addCursorAbove, addCursorBelow, deleteLine, selectLine, insertBlankLine, simplifySelection } from '@codemirror/commands';
   import { bracketMatching, foldGutter, foldKeymap, foldCode, unfoldCode, foldAll, unfoldAll, indentOnInput, indentUnit, matchBrackets } from '@codemirror/language';
   import { searchKeymap, highlightSelectionMatches, openSearchPanel, selectNextOccurrence, selectSelectionMatches } from '@codemirror/search';
-  import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap,
+  import { autocompletion, completionKeymap, snippet, closeBrackets, closeBracketsKeymap,
     type CompletionContext, type Completion, type CompletionResult } from '@codemirror/autocomplete';
-  import { setDiagnostics, type Diagnostic as EditorDiagnostic } from '@codemirror/lint';
-  import { languageId, languageSupport, studioHighlighting } from './languages';
+  import { setDiagnostics, nextDiagnostic, previousDiagnostic, type Diagnostic as EditorDiagnostic } from '@codemirror/lint';
+  import { hasLanguageServer, languageSupport, studioHighlighting } from './languages';
+  import { languageFeatures, refreshLanguage, showInlineDiagnostics, triggerCodeActions, triggerSignature, type LanguageClient } from './languageFeatures';
+  import { completionType, snippetTemplate, type CodeAction } from './lsp';
   import type { LocalDocument } from '../controller';
   import type { Settings } from '../ipc/generated/Settings';
   import type { Diagnostic } from '../ipc/generated/Diagnostic';
@@ -21,13 +25,14 @@
   import { deduplicateLines, joinLines, sortLines, toTitleCase, trimTrailingWhitespace } from './textTransforms';
 
   export type EditorCommandName =
-    | 'find' | 'replace' | 'undo' | 'redo' | 'selectAll'
+    | 'insertText' | 'find' | 'replace' | 'undo' | 'redo' | 'selectAll'
     | 'fold' | 'unfold' | 'foldAll' | 'unfoldAll' | 'comment' | 'selectNext'
     | 'selectAllOccurrences' | 'addCursorAbove' | 'addCursorBelow' | 'cursorsAtLineEnds'
     | 'deleteLine' | 'selectLine' | 'insertLineAbove' | 'jumpToBracket'
     | 'moveLineUp' | 'moveLineDown' | 'copyLineDown' | 'copyLineUp'
     | 'uppercase' | 'lowercase' | 'titleCase'
-    | 'sortLinesAsc' | 'sortLinesDesc' | 'trimTrailingWhitespace' | 'deduplicateLines' | 'joinLines';
+    | 'sortLinesAsc' | 'sortLinesDesc' | 'trimTrailingWhitespace' | 'deduplicateLines' | 'joinLines'
+    | 'nextProblem' | 'previousProblem' | 'codeActions' | 'signature';
 
   interface Props {
     document: LocalDocument;
@@ -37,14 +42,24 @@
     target: { documentId: string; line: number; character: number; token: number } | null;
     readOnly: boolean;
     showMinimap?: boolean;
-    command?: { name: EditorCommandName; token: number } | null;
+    command?: { name: EditorCommandName; token: number; text?: string } | null;
     onchange: (id: string, text: string) => void;
     onsave: () => void;
     onrun: () => void;
     oncursor: (line: number, column: number, count: number) => void;
+    onselection?: (selection: { text: string; from: number; to: number } | null) => void;
     language: (kind: 'hover' | 'complete', id: string, line: number, character: number, text: string) => Promise<unknown>;
+    client?: LanguageClient | null;
+    debugging?: EditorDebugging | null;
+    onbreakpoint?: (line: number) => void;
+    onbreakpointedit?: (line: number) => void;
+    onapply?: (action: CodeAction) => void;
+    ondefinition?: (line: number, character: number) => void;
+    onrename?: () => void;
+    onstatus?: (message: string) => void;
   }
-  let { document: doc, openIds, settings, diagnostics, target, readOnly, showMinimap = true, command, onchange, onsave, onrun, oncursor, language }: Props = $props();
+  let { document: doc, openIds, settings, diagnostics, target, readOnly, showMinimap = true, command, onchange, onsave, onrun, oncursor, onselection, language,
+    client = null, debugging = null, onbreakpoint, onbreakpointedit, onapply, ondefinition, onrename, onstatus }: Props = $props();
   let container: HTMLDivElement;
   let minimapEl = $state<HTMLDivElement | null>(null);
   let sliderTop = $state(0);
@@ -139,30 +154,6 @@
   const closeBracketsConf = new Compartment();
   const foldConf = new Compartment();
   const whitespaceConf = new Compartment();
-  const diagLinesConf = new Compartment();
-
-  const errLineDeco = Decoration.line({ class: 'cm-diag-error-line' });
-  const warnLineDeco = Decoration.line({ class: 'cm-diag-warn-line' });
-  function buildDiagLineDecorations(editor: EditorView, items: Diagnostic[]) {
-    const byLine = new Map<number, number>();
-    for (const d of items) {
-      const ln = d.range.start.line + 1;
-      if (ln < 1 || ln > editor.state.doc.lines) continue;
-      const sev = d.severity ?? 3;
-      if (sev > 2) continue;
-      const prev = byLine.get(ln);
-      if (!prev || sev < prev) byLine.set(ln, sev);
-    }
-    const entries = [...byLine.entries()].sort((a, b) => a[0] - b[0]);
-    return Decoration.set(
-      entries.map(([ln, sev]) => {
-        const line = editor.state.doc.line(ln);
-        return (sev === 1 ? errLineDeco : warnLineDeco).range(line.from);
-      }),
-      true
-    );
-  }
-
   function indentExtensions() {
     const size = settings.tab_size ?? 4;
     const unit = (settings.insert_spaces ?? true) ? ' '.repeat(size) : '\t';
@@ -177,9 +168,11 @@
   }
 
   async function complete(context: CompletionContext): Promise<CompletionResult | null> {
-    if (languageId(doc.relative_path) !== 'adesh') return null;
+    if (!hasLanguageServer(doc.relative_path)) return null;
     const word = context.matchBefore(/\w*/);
-    if (!word || (!context.explicit && word.from === word.to)) return null;
+    if (!word) return null;
+    const trigger = word.from > 0 ? context.state.sliceDoc(word.from - 1, word.from) : '';
+    if (!context.explicit && word.from === word.to && !'.:@'.includes(trigger || ' ')) return null;
     const text = context.state.doc.toString();
     const line = context.state.doc.lineAt(context.pos);
     let response: unknown;
@@ -190,20 +183,39 @@
     const options: Completion[] = [];
     for (const raw of items.slice(0, 1000)) {
       if (!raw || typeof raw !== 'object') continue;
-      const item = raw as { label?: unknown; detail?: unknown; insertText?: unknown; insertTextFormat?: number; textEdit?: { newText?: unknown; range?: { start: { line: number; character: number }; end: { line: number; character: number } } }; additionalTextEdits?: unknown[] };
-      if (typeof item.label !== 'string' || item.insertTextFormat === 2 || item.additionalTextEdits?.length) continue;
+      const item = raw as { label?: unknown; kind?: unknown; detail?: unknown; documentation?: unknown; sortText?: unknown; insertText?: unknown; insertTextFormat?: number; textEdit?: { newText?: unknown; range?: { start: { line: number; character: number }; end: { line: number; character: number } } }; additionalTextEdits?: unknown };
+      if (typeof item.label !== 'string') continue;
       const replacement = item.textEdit?.newText ?? item.insertText ?? item.label;
       if (typeof replacement !== 'string') continue;
       const range = item.textEdit?.range;
       const from = range ? offsetAt(text, range.start.line, range.start.character) : word.from;
       const to = range ? offsetAt(text, range.end.line, range.end.character) : context.pos;
       if (from === null || to === null || from > to) continue;
+      const extra: { from: number; to: number; insert: string }[] = [];
+      const additional = Array.isArray(item.additionalTextEdits) ? item.additionalTextEdits as { newText: string; range: { start: { line: number; character: number }; end: { line: number; character: number } } }[] : [];
+      for (const edit of additional) {
+        const start = offsetAt(text, edit.range.start.line, edit.range.start.character), end = offsetAt(text, edit.range.end.line, edit.range.end.character);
+        // An import above the cursor keeps its position while the word is being typed.
+        if (start !== null && end !== null && start <= end && end <= from) extra.push({ from: start, to: end, insert: edit.newText });
+      }
+      // Without its import the completion would insert code that does not compile.
+      if (extra.length !== additional.length) continue;
+      const documentation = plainHover(item.documentation).slice(0, 8192);
       options.push({
         label: item.label,
+        type: completionType(item.kind),
         detail: typeof item.detail === 'string' ? item.detail : undefined,
-        apply(editor, _completion, defaultFrom, defaultTo) {
-          editor.dispatch({ changes: { from: range ? from : defaultFrom, to: range ? to : defaultTo, insert: replacement },
-            selection: { anchor: (range ? from : defaultFrom) + replacement.length } });
+        sortText: typeof item.sortText === 'string' ? item.sortText : undefined,
+        info: documentation ? () => renderHoverDom(documentation) : undefined,
+        apply(editor, completion, defaultFrom, defaultTo) {
+          let start = range ? from : defaultFrom, end = range ? Math.max(to, defaultTo) : defaultTo;
+          if (extra.length) {
+            const changes = editor.state.changes(extra);
+            editor.dispatch({ changes });
+            start = changes.mapPos(start, 1); end = changes.mapPos(end, 1);
+          }
+          if (item.insertTextFormat === 2) snippet(snippetTemplate(replacement))(editor, completion, start, end);
+          else editor.dispatch({ changes: { from: start, to: end, insert: replacement }, selection: { anchor: start + replacement.length }, userEvent: 'input.complete' });
         },
       });
     }
@@ -211,21 +223,40 @@
   }
 
   const hover = hoverTooltip(async (editor, pos) => {
-    if (languageId(doc.relative_path) !== 'adesh') return null;
+    if (!hasLanguageServer(doc.relative_path)) return null;
     const text = editor.state.doc.toString();
     const line = editor.state.doc.lineAt(pos);
-    try {
-      const data = await language('hover', active, line.number - 1, pos - line.from, text) as { contents?: unknown } | null;
-      const content = plainHover(data?.contents).slice(0, 8192);
-      if (!content || editor.state.doc.toString() !== text) return null;
-      return { pos, above: true, create() {
-        return { dom: renderHoverDom(content) };
-      } };
-    } catch { return null; }
+    const name = debugging?.evaluate ? expressionAt(line.text, pos - line.from) : null;
+    const [value, content] = await Promise.all([
+      name ? debugging!.evaluate!(name.expression).catch(() => null) : null,
+      language('hover', active, line.number - 1, pos - line.from, text).then(data => plainHover((data as { contents?: unknown } | null)?.contents).slice(0, 8192), () => ''),
+    ]);
+    if ((!value && !content) || editor.state.doc.toString() !== text) return null;
+    return { pos, above: true, create() {
+      const dom = document.createElement('div');
+      if (value) {
+        const shown = dom.appendChild(document.createElement('div'));
+        shown.className = 'cm-debug-value';
+        shown.textContent = `${name!.expression} = ${value.value}`;
+      }
+      if (content) dom.append(renderHoverDom(content));
+      return { dom };
+    } };
   }, { hoverTime: 450 });
 
   function createState(text: string) {
+    const documentId = doc.document_id;
     return EditorState.create({ doc: text, extensions: [
+      hasLanguageServer(doc.relative_path) ? languageFeatures({
+        documentId,
+        client: () => client,
+        inlayHints: () => settings.inlay_hints ?? true,
+        inlineDiagnostics: () => settings.inline_diagnostics ?? true,
+        onapply: action => onapply?.(action),
+        ondefinition: (line, character) => ondefinition?.(line, character),
+        onstatus: message => onstatus?.(message),
+      }) : [],
+      onbreakpoint && doc.relative_path.endsWith('.adesh') ? breakpointGutter({ toggle: line => onbreakpoint(line), edit: line => onbreakpointedit?.(line) }) : [],
       gutterConf.of((settings.line_numbers ?? true) ? lineNumbers() : []),
       activeLineConf.of((settings.highlight_active_line ?? true) ? [highlightActiveLine(), highlightActiveLineGutter()] : []),
       highlightSpecialChars(),
@@ -239,7 +270,7 @@
       syntax.of(languageSupport(doc.relative_path)), coloring.of(studioHighlighting(settings.theme)), hover,
       EditorState.allowMultipleSelections.of(true),
       EditorView.clickAddsSelectionRange.of(event => event.altKey),
-      autocompletion({ ...(languageId(doc.relative_path) === 'adesh' ? { override: [complete] } : {}), maxRenderedOptions: 80 }),
+      autocompletion({ ...(hasLanguageServer(doc.relative_path) ? { override: [complete] } : {}), maxRenderedOptions: 80 }),
       keymap.of([
         { key: 'Mod-s', run: () => { onsave(); return true; } },
         { key: 'Mod-Enter', run: () => { onrun(); return true; } },
@@ -252,12 +283,14 @@
         { key: 'Mod-Shift-Enter', run: insertBlankLine },
         { key: 'Mod-Shift-\\', run: editor => jumpToMatchingBracket(editor) },
         { key: 'Escape', run: simplifySelection },
-        indentWithTab, ...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap, ...completionKeymap,
+        { key: 'F8', run: nextDiagnostic, shift: previousDiagnostic },
+        { key: 'F2', run: () => { if (!onrename || !hasLanguageServer(doc.relative_path)) return false; onrename(); return true; } },
+        indentWithTab, ...closeBracketsKeymap, ...defaultKeymap.filter(k => k.key !== 'Alt-ArrowLeft' && k.key !== 'Alt-ArrowRight'), ...historyKeymap, ...searchKeymap.filter(k => k.key !== 'Mod-g'), ...foldKeymap, ...completionKeymap,
       ]),
       wrapping.of(settings.word_wrap ? EditorView.lineWrapping : []),
       indentation.of(indentExtensions()),
       appearance.of(themeExtension()),
-      diagLinesConf.of([]),
+      diagnosticLines,
       editable.of(EditorState.readOnly.of(readOnly)),
       EditorView.contentAttributes.of({ 'aria-label': 'Source editor', 'aria-describedby': 'editor-help', spellcheck: 'false' }),
       EditorView.updateListener.of(update => {
@@ -267,6 +300,7 @@
           const pos = update.state.selection.main.head;
           const line = update.state.doc.lineAt(pos);
           oncursor(line.number, pos - line.from + 1, update.state.selection.ranges.length);
+          reportSelection(update.state);
         }
       }),
     ] });
@@ -301,8 +335,18 @@
         active = document.document_id;
         editor.setState(states.get(active) ?? createState(document.text));
         editor.focus();
+        const { selection, doc: text } = editor.state, line = text.lineAt(selection.main.head);
+        oncursor(line.number, selection.main.head - line.from + 1, selection.ranges.length);
+        reportSelection(editor.state);
       }
-      if (editor.state.doc.toString() !== document.text) editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: document.text } });
+      const old = editor.state.doc.toString(), text = document.text;
+      if (old !== text) {
+        // Replace only the part that differs: the cursor, folds and scroll position stay where they are.
+        let from = 0, end = old.length, to = text.length;
+        while (from < end && from < to && old[from] === text[from]) from++;
+        while (end > from && to > from && old[end - 1] === text[to - 1]) { end--; to--; }
+        editor.dispatch({ changes: { from, to: end, insert: text.slice(from, to) } });
+      }
     } finally { updating = false; }
   });
 
@@ -336,22 +380,35 @@
         severity: diagnostic.severity === 1 ? 'error' : diagnostic.severity === 2 ? 'warning' : 'info' });
     }
     view.dispatch(setDiagnostics(view.state, marks));
-    view.dispatch({ effects: diagLinesConf.reconfigure(EditorView.decorations.of(buildDiagLineDecorations(view, diagnostics))) });
+    if (hasLanguageServer(doc.relative_path)) showInlineDiagnostics(view, diagnostics);
+    view.dispatch(showDiagnosticLines(view.state, diagnostics));
+  });
+
+  $effect(() => { void doc; if (view && debugging && doc.relative_path.endsWith('.adesh')) showDebugging(view, debugging); });
+
+  $effect(() => {
+    // Read the inputs here: the extension reads them later, outside this effect.
+    void client; void settings.inlay_hints;
+    if (view && hasLanguageServer(doc.relative_path)) view.dispatch({ effects: refreshLanguage.of(null) });
   });
 
   $effect(() => {
     for (const id of states.keys()) if (!openIds.includes(id)) states.delete(id);
   });
 
+  let reached = 0;
   $effect(() => {
-    if (!view || !target || target.documentId !== doc.document_id) return;
+    // Typing changes the document too: without the token it would pull the cursor back here.
+    if (!view || !target || target.token === reached || target.documentId !== doc.document_id) return;
+    reached = target.token;
     const offset = offsetAt(doc.text, target.line, target.character);
-    if (offset !== null) { view.dispatch({ selection: { anchor: offset }, scrollIntoView: true }); view.focus(); }
+    if (offset !== null) { view.dispatch({ selection: { anchor: offset }, effects: EditorView.scrollIntoView(offset, { yMargin: 90 }) }); view.focus(); }
   });
 
   $effect(() => {
     if (!view || !command) return;
     switch (command.name) {
+      case 'insertText': if (!readOnly && command.text) view.dispatch(view.state.replaceSelection(command.text)); break;
       case 'find':
       case 'replace': openSearchPanel(view); break;
       case 'undo': undo(view); break;
@@ -383,9 +440,18 @@
       case 'trimTrailingWhitespace': applyTransform(view, trimTrailingWhitespace, true); break;
       case 'deduplicateLines': applyTransform(view, deduplicateLines); break;
       case 'joinLines': applyTransform(view, joinLines); break;
+      case 'nextProblem': nextDiagnostic(view); break;
+      case 'previousProblem': previousDiagnostic(view); break;
+      case 'codeActions': triggerCodeActions(view); return;
+      case 'signature': triggerSignature(view); break;
     }
     view.focus();
   });
+
+  function reportSelection(state: EditorState) {
+    const { from, to, empty } = state.selection.main;
+    onselection?.(empty ? null : { text: state.doc.sliceString(from, to), from: state.doc.lineAt(from).number, to: state.doc.lineAt(to).number });
+  }
 
   function applyTransform(editor: EditorView, fn: (input: string) => string, wholeDocIfEmpty = false) {
     if (readOnly) return;

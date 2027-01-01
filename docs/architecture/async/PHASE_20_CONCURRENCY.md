@@ -1,5 +1,7 @@
 # Phase 20 — Concurrency, Channels, Synchronization & Memory Model
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## 1. Structured Concurrency & Cancellation (`scope.rs`)
 
 - **`AsyncCancellationToken`**: Hierarchical parent-child cancellation tree (`child_token()`). Cancelling a parent atomically propagates to all descendants and wakes all registered `cancelled()` futures.

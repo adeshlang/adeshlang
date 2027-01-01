@@ -8,6 +8,7 @@
 //!   `unsafe`, `region`, decorators, keywords, literals, and operators.
 
 use crate::analysis::SymbolInfo;
+use crate::catalog::catalog;
 use crate::document::Document;
 use crate::type_utils::find_builtin_fn;
 use adeshlang::parsing::ast::TokenKind;
@@ -240,7 +241,17 @@ fn build_semantic_tokens(
 
     // Classify every lexer token
     let tokens = &index.tokens;
+    let mut brackets: Vec<&TokenKind> = Vec::new();
     for (i, tok) in tokens.iter().enumerate() {
+        match tok.kind {
+            TokenKind::LeftBrace | TokenKind::LeftParen | TokenKind::LeftBracket => {
+                brackets.push(&tok.kind);
+            }
+            TokenKind::RightBrace | TokenKind::RightParen | TokenKind::RightBracket => {
+                brackets.pop();
+            }
+            _ => {}
+        }
         if tok.line == 0 || tok.col == 0 || tok.lexeme.is_empty() {
             continue;
         }
@@ -293,21 +304,21 @@ fn build_semantic_tokens(
                     } else {
                         Some((TT_PROPERTY, 0))
                     }
-                } else if matches!(
-                    tok.lexeme.as_str(),
-                    "Math"
-                        | "time"
-                        | "JSON"
-                        | "IO"
-                        | "HTTP"
-                        | "Env"
-                        | "Path"
-                        | "Crypto"
-                        | "Random"
-                        | "Process"
-                        | "Encoding"
-                        | "Compression"
-                ) {
+                } else if matches!(next_kind, Some(TokenKind::Colon))
+                    && matches!(brackets.last(), Some(TokenKind::LeftBrace))
+                    && matches!(
+                        prev_kind,
+                        Some(
+                            TokenKind::LeftBrace
+                                | TokenKind::RightBrace
+                                | TokenKind::Comma
+                                | TokenKind::Semicolon
+                        )
+                    )
+                {
+                    // A field of a type or a key of an object.
+                    Some((TT_PROPERTY, 0))
+                } else if catalog().modules.contains_key(&tok.lexeme) {
                     Some((TT_NAMESPACE, MOD_DEFAULT_LIBRARY))
                 } else if is_builtin_type_name(&tok.lexeme) {
                     Some((TT_TYPE, MOD_DEFAULT_LIBRARY))
@@ -351,6 +362,7 @@ fn build_semantic_tokens(
             | TokenKind::Test
             | TokenKind::Region
             | TokenKind::Unsafe => Some((TT_KEYWORD, 0)),
+            TokenKind::Int | TokenKind::Uint => Some((TT_TYPE, MOD_DEFAULT_LIBRARY)),
             _ if crate::type_utils::is_reserved_keyword(&tok.lexeme) => Some((TT_KEYWORD, 0)),
             _ => None,
         };

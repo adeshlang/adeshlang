@@ -6,6 +6,23 @@ Initial Phase 0 baseline: 2026-12-30; updated with implemented v1 status (`studi
 Source paths below are relative to the parent repository. Full evidence and
 probe limitations: [AUDIT.md](AUDIT.md).
 
+## Status on 2027-01-01
+
+Seen in the desktop app itself, debug build, Linux only, with `adesh`, `als` 0.5.0 and
+a local test server in place of a model provider:
+
+| Works | Not yet |
+|---|---|
+| Run, check, test, engine comparison | Debugging of compiled programs and of threads other than the main one |
+| Debugger on the interpreter: breakpoints, stepping, pause, errors, stack, variables, watches, hover | Standard input for a program in the debugger |
+| Error and warning lines, hover, highlighting, inlay hints, rename, find references, Back | Input to a running program: runs close standard input and end after 60 s; use the terminal |
+| Compiler Lab graph and stages | Problems of files that are not open |
+| ADI setup, chat, stop, retry, history, delete, tools | ADI against a real provider; an untrusted folder in the app |
+| Unsaved edits after a crash | Windows and macOS; release builds |
+
+The tables below are the baseline from before this work. Rows marked there as probed on
+the installed ALS 0.1.0 describe that version.
+
 Legend: **O** observed locally; **S** implementation inspected, not run here;
 **P** partial/experimental; **B** blocked/absent interface; **D** designed only.
 Documentation calling something stable does not upgrade S/P to O.
@@ -58,9 +75,9 @@ Documentation calling something stable does not upgrade S/P to O.
 | Artifact / visualization | Toolchain state | Delivery condition |
 |---|---|---|
 | Source | Ordinary document | Phase 2 real editor |
-| AST/HIR/LIR/VIR text | S, dump_ir | Phase 7, non-executing export prerequisite |
-| CFG text | S, dump formatter | Same prerequisite; not a graph schema |
-| AST tree / CFG graph / stage comparison | B for stable structured export | Compiler-owned versioned schema first |
+| AST/HIR/MIR/LIR/VIR/MLIR text | O, `adesh inspect-ir` | Done: Compiler Lab |
+| CFG graph | O, `adesh inspect-ir --stage cfg --format json` | Done: Compiler Lab |
+| AST tree / stage comparison | B for stable structured export | Compiler-owned versioned schema first |
 | Tokens | B for verified stable external export | No IDE lexer masquerading as compiler tokens |
 | Ownership MIR / borrow graph | P, MIR flag not normal dump dispatch | Upstream artifact interface; do not confuse Machine IR with MIR |
 | Machine IR | Internal representation S, external interface not established | Upstream export first |
@@ -89,7 +106,7 @@ All rows below are D/planned, **not implementation status**.
 | Terminal/tasks | Real PTY, multiple sessions/profiles, ANSI, resizing, input/output, cwd/env, terminate, cancellable TOML tasks | 5 |
 | Git reads | Detection, branch, status/ignore, diff/history, conflict presentation | 6 |
 | Git writes | Stage/unstage, commit, branch listing/switching, pull/push with review and error reporting | 6 |
-| Debug | Breakpoints/conditional, stepping/continue/pause, stack/locals/watches, exception/crash reports, configurations | 8, blocked until real adapter |
+| Debug | Breakpoints/conditional, stepping/continue/pause, stack/locals/watches, exception/crash reports, configurations | Interpreter: done, through `adesh debug-adapter`. Native code: 8, needs the symbols named in ARCHITECTURE.md; launch configurations: 8 |
 | Testing UI | Discovery, results, failed-test navigation when location exists, output/cancellation | 4 execution, 8 richer UI |
 | Observatory | CPU/memory/events/duration/stage timings, backend comparison/history, exports/profiler | 8, only actual measurements |
 | Extensions | Manifest/version/permissions/settings/lifecycle, local install/enable/disable/discovery/update | 9 |

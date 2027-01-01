@@ -5,7 +5,7 @@ description: AdeshLang execution backends (Interpreter, Adesh Native JIT, Cranel
 
 # AdeshLang Backends, Linker & Cross-Targets
 
-**Authoritative sources:** `src/backends/`, `linker/`, `docs/backends-guide.md`, `docs/TARGETS.md`, `docs/TOOLCHAIN_CAPABILITIES.md`, `docs/ADESH_LINKER_TOOLCHAIN.md`, `docs/OBJECT_FORMAT.md`, `docs/WASM_STANDALONE.md`, `docs/three-engine-audit/`.
+**Authoritative sources:** `src/backends/`, `linker/`, `docs/compiler-and-runtime/backends-guide.md`, `doc_status/TARGETS.md`, `doc_status/TOOLCHAIN_CAPABILITIES.md`, `docs/toolchain/ADESH_LINKER_TOOLCHAIN.md`, `docs/architecture/OBJECT_FORMAT.md`, `docs/compiler-and-runtime/WASM_STANDALONE.md`, `doc_status/three-engine-audit/`.
 
 ## 1. Execution Backends
 

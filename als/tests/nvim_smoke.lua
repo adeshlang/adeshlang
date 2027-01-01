@@ -8,6 +8,32 @@ vim.bo.filetype = 'adl'
 assert(vim.v.errmsg == '', vim.v.errmsg)
 assert(module.als_config.settings.adesh.completion.autoImport)
 assert(module.als_config.settings.adesh.inlayHints.showParameterNames)
+-- Every group the syntax uses, at a place where it must apply.
+vim.cmd.enew()
+vim.api.nvim_buf_set_lines(0, 0, -1, false, {
+  'class User { name: string; }',
+  'let x = a.type + 0xFFu8; # note',
+  'let t = `a ${f(1)} b`; // note',
+  "let c = 'x'; let r = r\"\\d\"; let n = true;",
+})
+vim.cmd('syntax on')
+vim.bo.filetype = 'adesh'
+vim.wait(200, function() return vim.b.current_syntax == 'adesh' end)
+local function group(line, text)
+  local at = vim.api.nvim_buf_get_lines(0, line - 1, line, true)[1]:find(text, 1, true)
+  return vim.fn.synIDattr(vim.fn.synID(line, at, 1), 'name')
+end
+for _, case in ipairs({
+  { 1, 'class', 'adeshKeyword' }, { 1, 'User', 'adeshTypeName' }, { 1, 'string', 'adeshType' },
+  { 2, 'type', 'adeshMember' }, { 2, '0xFF', 'adeshNumber' }, { 2, '# note', 'adeshComment' },
+  { 3, 'a $', 'adeshString' }, { 3, 'f(1)', 'adeshFunction' }, { 3, ' b`', 'adeshString' },
+  { 3, '// note', 'adeshComment' }, { 4, "'x'", 'adeshString' }, { 4, 'r"', 'adeshString' },
+  { 4, 'true', 'adeshConstant' },
+}) do
+  local found = group(case[1], case[2])
+  assert(found == case[3], case[2] .. ' is ' .. found .. ', not ' .. case[3])
+end
+vim.bo.modified = false
 local filename = vim.fn.tempname() .. '.adesh'
 vim.fn.writefile({ 'class User {', '    name: string;', '}', 'let u: User = User();', 'u.na' }, filename)
 vim.cmd.edit(vim.fn.fnameescape(filename))

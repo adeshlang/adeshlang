@@ -431,6 +431,7 @@ struct TimerEntry {
 // Trait used to allow native builtin closures to accept either the main
 // Interpreter or an Exec instance running a user function. This keeps the
 // native function ABI consistent while avoiding duplicating builtin logic.
+use crate::execution::runtime_core::debug;
 use crate::parsing::ast::BuiltinEnv;
 use chrono::{Datelike, Timelike};
 use std::io::Read;
@@ -499,6 +500,7 @@ impl BuiltinEnv for Interpreter {
                     self.envs[fn_env].insert_value(u.params[1].0.clone(), reject_fn.clone());
                 }
                 let mut executor_error: Option<String> = None;
+                let _frame = debug::enter(&u);
                 for s in u.body.iter() {
                     match self.exec_stmt(
                         s,
@@ -1129,6 +1131,24 @@ fn eval_accumulator_preserving_type(
         }
         _ => None,
     }
+}
+
+/// The static method `name` of the class that has the name of its module:
+/// `Env.get` is a method of the class `Env` in the module `Env`.
+fn static_of_module(
+    members: &crate::utils::collections::ObjectMap<Value>,
+    path: &str,
+    name: &str,
+) -> Option<Value> {
+    let module = path.strip_prefix("std:").unwrap_or(path);
+    let class = members
+        .iter()
+        .find_map(|(key, value)| key.eq_ignore_ascii_case(module).then_some(value))?;
+    let Value::Class(class) = class else {
+        return None;
+    };
+    let method = class.static_methods.get(name)?.first()?;
+    Some(Value::UserFunction(method.clone()))
 }
 
 impl Interpreter {
@@ -5003,6 +5023,15 @@ impl Interpreter {
         );
     }
 
+    /// Every name bound in the global scope, with its value.
+    pub(crate) fn global_values(&self) -> Vec<(String, Value)> {
+        self.envs[self.global]
+            .values
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect()
+    }
+
     fn install_stdlib_registry(&mut self) {
         let registry = crate::stdlib::create_stdlib();
         for name in registry.all_names() {
@@ -5867,6 +5896,7 @@ impl Interpreter {
                                             );
                                         }
                                         // execute body statements
+                                        let _frame = debug::enter(&fun);
                                         for s in fun.body.iter() {
                                             let _ = interp.exec_stmt(
                                                 s,
@@ -5892,6 +5922,7 @@ impl Interpreter {
                                                 Value::UserFunction(fun.clone()),
                                             );
                                         }
+                                        let _frame = debug::enter(&fun);
                                         for s in fun.body.iter() {
                                             let _ = interp.exec_stmt(
                                                 s,
@@ -6101,7 +6132,13 @@ impl Interpreter {
         loader: &mut ModuleLoader,
         id: Option<String>,
     ) -> Result<(), String> {
-        let optimized = crate::parsing::recurrence::optimize(program, Some(&mut self.recurrences));
+        // The debugger shows the program as it is written.
+        let _frame = debug::begin(&self.envs[self.global]);
+        let optimized = if crate::debugger::is_enabled() {
+            None
+        } else {
+            crate::parsing::recurrence::optimize(program, Some(&mut self.recurrences))
+        };
         let program = optimized.as_ref().unwrap_or(program);
         // set current module so throws can attach file info
         let module_id = id.unwrap_or("<module>".into());
@@ -6244,6 +6281,7 @@ impl Interpreter {
                     self.envs[self.global].values.get("main")
                 {
                     let main_func = main_func.clone();
+                    debug::leave_module_code();
                     match self.call_user_function(&main_func, vec![]) {
                         Ok(val) => {
                             if let Value::Promise(pid) = val {
@@ -6407,6 +6445,13 @@ impl Interpreter {
         loader: &mut ModuleLoader,
         module_id: &str,
     ) -> Result<Flow, RunErr> {
+        if crate::debugger::is_enabled()
+            && let Some(result) = debug::run(self, s, env, Some(module_id), |interpreter| {
+                interpreter.exec_stmt(s, env, loader, module_id)
+            })
+        {
+            return result;
+        }
         match &s.kind {
             StmtKind::LetTuple { .. } => self.exec_let_tuple_stmt(s, env, loader, module_id),
 
@@ -14380,6 +14425,15 @@ impl Interpreter {
 
     /// Executes [`StmtKind::Return`].
     #[inline(never)]
+    /// Evaluates something for the debugger, which leaves an error that is on its
+    /// way alone.
+    pub(super) fn without_pending_error<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let pending = self.pending_throw.take();
+        let result = run(self);
+        self.pending_throw = pending;
+        result
+    }
+
     fn exec_return_stmt(
         &mut self,
         s: &Stmt,
@@ -14399,6 +14453,7 @@ impl Interpreter {
                     let spread = call_args
                         .iter()
                         .any(|a| matches!(a.kind, ExprKind::Spread(_)));
+                    let spread = spread || debug::keeps_frames();
                     if !spread
                         && self.tail_call_blockers == 0
                         && self.tco_current_fn.as_ref() == Some(name)
@@ -14753,6 +14808,12 @@ impl Interpreter {
             return Ok(Flow::Next);
         }
         if path == "JSON" || path == "std:JSON" || path == "json" || path == "std:json" {
+            // `JSON` is already a global, so only another name needs a binding.
+            if alias != "JSON"
+                && let Some(json) = self.envs[self.global].values.get("JSON").cloned()
+            {
+                self.define_at(env, alias.clone(), json, None);
+            }
             return Ok(Flow::Next);
         }
         if path == "Regex" || path == "std:Regex" || path == "regex" || path == "std:regex" {
@@ -15439,6 +15500,12 @@ impl Interpreter {
             return Ok(Flow::Next);
         }
         if path == "JSON" || path == "std:JSON" || path == "json" || path == "std:json" {
+            // `JSON` is already a global, so only another name needs a binding.
+            if alias != "JSON"
+                && let Some(json) = self.envs[self.global].values.get("JSON").cloned()
+            {
+                self.define_at(env, alias.clone(), json, None);
+            }
             return Ok(Flow::Next);
         }
         if path == "Regex" || path == "std:Regex" || path == "regex" || path == "std:regex" {
@@ -16096,6 +16163,50 @@ impl Interpreter {
             }
             return Ok(Flow::Next);
         }
+        // These have no branch of their own here: import them whole, and take the
+        // names from that.
+        if matches!(
+            path.strip_prefix("std:").unwrap_or(path),
+            "Math"
+                | "cmath"
+                | "Collections"
+                | "collections"
+                | "Simd"
+                | "simd"
+                | "Parallel"
+                | "parallel"
+                | "Process"
+                | "process"
+                | "Env"
+                | "env"
+                | "Time"
+        ) {
+            const MODULE: &str = "__module";
+            let module_env = push_env(&mut self.envs, Some(self.global));
+            let import = Stmt {
+                kind: StmtKind::Import {
+                    path: path.clone(),
+                    alias: MODULE.to_string(),
+                },
+                span: s.span.clone(),
+            };
+            self.exec_import_stmt(&import, module_env, loader, module_id)?;
+            let Some(Value::Object(members)) = self.envs[module_env].values.get(MODULE).cloned()
+            else {
+                return Err(RunErr::Msg(format!("module '{path}' has no members")));
+            };
+            for name in names {
+                let value = members
+                    .get(name.as_str())
+                    .cloned()
+                    .or_else(|| static_of_module(&members, path, name))
+                    .ok_or_else(|| {
+                        RunErr::Msg(format!("module '{path}' has no export named '{name}'"))
+                    })?;
+                self.define_at(env, name.clone(), value, None);
+            }
+            return Ok(Flow::Next);
+        }
         let full = if path == "fs" || path == "std:fs" || path == "FS" || path == "std:FS" {
             "stdlib:fs".to_string()
         } else if path == "Path" || path == "std:Path" || path == "path" || path == "std:path" {
@@ -16396,8 +16507,9 @@ impl Interpreter {
         };
         if let Value::Object(m) = obj {
             for n in names {
-                if let Some(v) = m.get(n.as_str()) {
-                    self.define_at(env, n.clone(), v.clone(), None);
+                let value = m.get(n.as_str()).cloned();
+                if let Some(v) = value.or_else(|| static_of_module(&m, path, n)) {
+                    self.define_at(env, n.clone(), v, None);
                 } else {
                     return Err(RunErr::Msg(format!(
                         "module '{}' has no export named '{}'\n[at {}]",
@@ -18198,6 +18310,7 @@ impl Interpreter {
         exec.envs[global].values = self.capture_env_values(env);
         let fn_env = push_env(&mut exec.envs, Some(global));
         exec.current = fn_env;
+        let _frame = debug::enter_hidden();
         match exec.exec_block(&prog) {
             Ok(ExecFlow::Return(Some(v))) => Ok(v),
             Ok(ExecFlow::Return(None)) => Ok(Value::Null),
@@ -18414,6 +18527,7 @@ impl Interpreter {
             // Execute body
             let module_id = current_module.clone().unwrap_or("<async>".into());
             let mut ret: Option<Value> = None;
+            let _frame = debug::enter(&fun);
             for s in fun.body.iter() {
                 match interp.exec_stmt(s, fn_env, &mut loader, &module_id) {
                     Ok(Flow::Next) => {}
@@ -18569,6 +18683,7 @@ impl Interpreter {
         // such as fib(35) from evaluating tens of millions of calls and
         // growing the environment arena without bound.
         let memo_key = if args.len() == 1
+            && !crate::debugger::is_enabled()
             && !u.name.is_empty()
             && u.name != "<anon>"
             && u.params.iter().all(|(_, _, typ)| typ.is_none())
@@ -18814,6 +18929,7 @@ impl Interpreter {
             if tco_eligible && current_args.capacity() <= 64 {
                 self.tco_args = current_args;
             }
+            let _frame = debug::enter(u);
             for stmt in u.body.iter() {
                 match self.exec_stmt(stmt, fn_env, &mut loader, &module_id) {
                     Ok(Flow::Return(Some(v))) => {
@@ -19150,6 +19266,7 @@ impl Interpreter {
             if tco_eligible && current_args.capacity() <= 64 {
                 self.tco_args = current_args;
             }
+            let _frame = debug::enter(u);
             for stmt in u.body.iter() {
                 match self.exec_stmt(stmt, fn_env, &mut loader, &module_id) {
                     Ok(Flow::Return(Some(v))) => {
@@ -19289,6 +19406,7 @@ impl Interpreter {
         // Execute body
         let module_id = self.current_module.clone().unwrap_or("<timer_cb>".into());
         let mut result: Value = Value::Null;
+        let _frame = debug::enter(&fun);
         for s in fun.body.iter() {
             match self.exec_stmt(s, fn_env, &mut loader, &module_id) {
                 Ok(Flow::Return(Some(v))) => {
@@ -19925,6 +20043,7 @@ pub(crate) fn call_user_with_this(
         v
     }));
     check_stack(&u.name)?;
+    let _frame = debug::enter(&u);
     let flow_res = exec.exec_block(&u.body);
     if let Some(prev) = prev_unsafe {
         UNSAFE_DEPTH.with(|c| c.set(prev));
@@ -20082,6 +20201,7 @@ pub(crate) fn call_user_with_this_value(
     }
 
     check_stack(&u.name)?;
+    let _frame = debug::enter(&u);
     let flow = exec.exec_block(&u.body)?;
     let result = match flow {
         ExecFlow::Return(Some(v)) => v,

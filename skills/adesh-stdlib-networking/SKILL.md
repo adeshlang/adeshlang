@@ -5,7 +5,7 @@ description: All 15 src/stdlib/*.adesh modules, prelude globals (JSON, std.* bit
 
 # AdeshLang Standard Library & Networking
 
-**Authoritative sources:** `src/stdlib/`, `src/runtime/stdlib_src/`, `docs/stdlib-guide.md`, `docs/networking-guide.md`, `docs/http-guide.md`, `docs/phase-21/`, `examples/Libraries/`, `examples/phase-21-networking/`, `examples/ATP/`.
+**Authoritative sources:** `src/stdlib/`, `src/runtime/stdlib_src/`, `docs/stdlib-and-networking/stdlib-guide.md`, `docs/stdlib-and-networking/networking-guide.md`, `docs/stdlib-and-networking/http-guide.md`, `docs/stdlib-and-networking/phase-21/`, `examples/Libraries/`, `examples/phase-21-networking/`, `examples/ATP/`.
 
 ## 1. Import Styles
 

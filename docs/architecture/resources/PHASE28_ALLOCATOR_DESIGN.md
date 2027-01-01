@@ -1,5 +1,7 @@
 # Phase 28 Allocator Design
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Existing allocator families
 
 The repository currently has more than one allocator surface:

@@ -1,9 +1,10 @@
 //! Google Gemini generateContent adapter.
 
 use super::AiProvider;
-use super::http::{HttpClient, join_url, send_json, send_stream};
+use super::http::{HttpClient, join_url, map_reqwest, send_json, send_stream};
+use super::sse::{LineBuffer, stream_error};
 use crate::credentials::Secret;
-use crate::error::{AiError, Result};
+use crate::error::Result;
 use crate::types::*;
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -32,12 +33,12 @@ impl AiProvider for GeminiProvider {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>> {
-        let url = format!(
-            "{}?key={}",
-            join_url(&self.base_url, "v1beta/models"),
-            self.api_key.expose()
-        );
-        let req = self.http.client().get(url);
+        let url = join_url(&self.base_url, "v1beta/models");
+        let req = self
+            .http
+            .client()
+            .get(url)
+            .header("x-goog-api-key", self.api_key.expose());
         let value = send_json(&self.http, &self.id, self.local, req).await?;
         let mut models = Vec::new();
         if let Some(arr) = value.get("models").and_then(|v| v.as_array()) {
@@ -64,15 +65,16 @@ impl AiProvider for GeminiProvider {
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {
-        let url = format!(
-            "{}?key={}",
-            join_url(
-                &self.base_url,
-                &format!("v1beta/models/{}:generateContent", request.model)
-            ),
-            self.api_key.expose()
+        let url = join_url(
+            &self.base_url,
+            &format!("v1beta/models/{}:generateContent", request.model),
         );
-        let req = self.http.client().post(url).json(&gemini_body(&request));
+        let req = self
+            .http
+            .client()
+            .post(url)
+            .header("x-goog-api-key", self.api_key.expose())
+            .json(&gemini_body(&request));
         let value = send_json(&self.http, &self.id, self.local, req).await?;
         parse_gemini(&self.id, &request.model, &value)
     }
@@ -83,23 +85,35 @@ impl AiProvider for GeminiProvider {
         on_chunk: &mut (dyn FnMut(StreamChunk) + Send),
     ) -> Result<ChatResponse> {
         let url = format!(
-            "{}?alt=sse&key={}",
+            "{}?alt=sse",
             join_url(
                 &self.base_url,
                 &format!("v1beta/models/{}:streamGenerateContent", request.model)
-            ),
-            self.api_key.expose()
+            )
         );
-        let req = self.http.client().post(url).json(&gemini_body(&request));
+        let req = self
+            .http
+            .client()
+            .post(url)
+            .header("x-goog-api-key", self.api_key.expose())
+            .json(&gemini_body(&request));
         let response = send_stream(&self.http, &self.id, self.local, req).await?;
         let mut stream = response.bytes_stream();
-        let mut buffer = String::new();
+        let mut buffer = LineBuffer::default();
+        let mut usage = TokenUsage::default();
+        let mut finish_reason = None;
         let mut content = String::new();
         while let Some(item) = stream.next().await {
-            let bytes = item.map_err(|e| AiError::Http(e.to_string()))?;
-            buffer.push_str(&String::from_utf8_lossy(&bytes));
-            for data in super::sse::parse_sse_data_lines(&mut buffer) {
+            let bytes = item.map_err(|e| map_reqwest(&self.id, e))?;
+            buffer.push(&bytes);
+            for data in buffer.sse_data() {
                 let value: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+                stream_error(&self.id, &value)?;
+                let chunk = parse_gemini(&self.id, &request.model, &value)?;
+                if chunk.usage.prompt_tokens.is_some() {
+                    usage = chunk.usage;
+                }
+                finish_reason = chunk.finish_reason.or(finish_reason);
                 if let Some(text) = gemini_text(&value) {
                     content.push_str(&text);
                     on_chunk(StreamChunk {
@@ -115,32 +129,33 @@ impl AiProvider for GeminiProvider {
             delta: String::new(),
             tool_calls: Vec::new(),
             done: true,
-            usage: None,
+            usage: Some(usage.clone()),
         });
         Ok(ChatResponse {
             content,
             tool_calls: Vec::new(),
-            usage: TokenUsage::default(),
+            usage,
             provider: self.id.clone(),
             model: request.model,
-            finish_reason: Some("stop".into()),
+            finish_reason,
         })
     }
 
     async fn embed(&self, request: EmbeddingRequest) -> Result<EmbeddingResponse> {
         let mut vectors = Vec::new();
         for input in &request.inputs {
-            let url = format!(
-                "{}?key={}",
-                join_url(
-                    &self.base_url,
-                    &format!("v1beta/models/{}:embedContent", request.model)
-                ),
-                self.api_key.expose()
+            let url = join_url(
+                &self.base_url,
+                &format!("v1beta/models/{}:embedContent", request.model),
             );
-            let req = self.http.client().post(url).json(&json!({
-                "content": { "parts": [{ "text": input }] }
-            }));
+            let req = self
+                .http
+                .client()
+                .post(url)
+                .header("x-goog-api-key", self.api_key.expose())
+                .json(&json!({
+                    "content": { "parts": [{ "text": input }] }
+                }));
             let value = send_json(&self.http, &self.id, self.local, req).await?;
             let vec = value
                 .pointer("/embedding/values")
@@ -187,16 +202,27 @@ fn gemini_body(request: &ChatRequest) -> Value {
         body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
     }
     if request.json_mode {
-        body["generationConfig"] = json!({ "responseMimeType": "application/json" });
+        body["generationConfig"]["responseMimeType"] = json!("application/json");
+    }
+    if let Some(temperature) = request.temperature {
+        body["generationConfig"]["temperature"] = json!(temperature);
+    }
+    if let Some(max) = request.max_tokens {
+        body["generationConfig"]["maxOutputTokens"] = json!(max);
     }
     body
 }
 
 fn gemini_text(value: &Value) -> Option<String> {
-    value
-        .pointer("/candidates/0/content/parts/0/text")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
+    let parts = value
+        .pointer("/candidates/0/content/parts")
+        .and_then(|v| v.as_array())?;
+    Some(
+        parts
+            .iter()
+            .filter_map(|part| part.get("text")?.as_str())
+            .collect(),
+    )
 }
 
 fn parse_gemini(provider: &str, model: &str, value: &Value) -> Result<ChatResponse> {

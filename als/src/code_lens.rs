@@ -8,6 +8,7 @@
 
 use crate::config::AlsConfig;
 use crate::document::Document;
+use crate::references::References;
 use crate::workspace::WorkspaceIndex;
 use adeshlang::parsing::ast::StmtKind;
 use adeshlang::semantics::{SemanticIndex, SemanticSymbolKind};
@@ -93,12 +94,11 @@ pub fn get_code_lenses(
         );
 
         if config.code_lens.references {
-            let all_refs = workspace.find_references_workspace(&sym.name);
-            // Exclude the declaration itself
-            let ref_count = all_refs
-                .iter()
-                .filter(|(u, l, c, _)| !(u == &doc.uri && *l == sym.line && *c == sym.col))
-                .count();
+            let Some(found) = References::find(workspace, &doc.uri, range.start) else {
+                continue;
+            };
+            let uses = found.certain.iter().filter(|l| !found.is_declaration(l));
+            let ref_count = uses.count();
             let title = if ref_count == 1 {
                 "1 reference".to_string()
             } else {

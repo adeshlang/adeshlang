@@ -5,7 +5,7 @@ description: Complete map of d:\Projects\AdeshLang\src, exact compiler pipeline 
 
 # AdeshLang Compiler Internals (`src/`)
 
-**Authoritative sources:** `src/lib.rs`, `src/main.rs`, `docs/ARCHITECTURE.md`, `docs/NATIVE_QUALITY_GUIDE.md`.
+**Authoritative sources:** `src/lib.rs`, `src/main.rs`, `docs/architecture/ARCHITECTURE.md`, `docs/compiler-and-runtime/NATIVE_QUALITY_GUIDE.md`.
 
 ## 1. Repository `src/` Module Map
 
@@ -56,4 +56,4 @@ description: Complete map of d:\Projects\AdeshLang\src, exact compiler pipeline 
 5. **Global allocator placement** — `#[global_allocator]` lives ONLY in binary crates (`src/main.rs`, `src/bin/adl.rs`), never in `src/lib.rs`.
 6. **WASM editor guards** — gate native-only modules behind `#[cfg(not(target_arch = "wasm32"))]`.
 7. **GPU backend is debug-only** — gated behind `#[cfg(debug_assertions)]`.
-8. **Validation rule (`AGENTS.md`)** — use **debug builds only** (`cargo build`, `cargo test`) during development. Never run `--release` unless explicitly asked. Follow Part 2 of `docs/NATIVE_QUALITY_GUIDE.md` for compiler/runtime/linker changes.
+8. **Validation rule (`AGENTS.md`)** — use **debug builds only** (`cargo build`, `cargo test`) during development. Never run `--release` unless explicitly asked. Follow Part 2 of `docs/compiler-and-runtime/NATIVE_QUALITY_GUIDE.md` for compiler/runtime/linker changes.

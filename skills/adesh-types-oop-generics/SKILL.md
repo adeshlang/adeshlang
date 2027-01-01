@@ -5,7 +5,7 @@ description: AdeshLang type system, primitives, collections, type aliases, struc
 
 # AdeshLang Types, OOP, `extend` & Generics
 
-**Authoritative sources:** `src/typesystem/`, `docs/type-system-guide.md`, `docs/oop-guide.md`, `examples/advanced_types/`, `examples/structures/`, `examples/enum/`, `examples/oop/`, `examples/interfaces/`, `examples/extend/`, `examples/generics/`, `examples/errors/`.
+**Authoritative sources:** `src/typesystem/`, `docs/language/type-system-guide.md`, `docs/language/oop-guide.md`, `examples/advanced_types/`, `examples/structures/`, `examples/enum/`, `examples/oop/`, `examples/interfaces/`, `examples/extend/`, `examples/generics/`, `examples/errors/`.
 
 ## 1. Type System Overview
 

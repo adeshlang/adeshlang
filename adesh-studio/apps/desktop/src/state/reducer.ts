@@ -16,6 +16,7 @@ import type { AdlStatus } from '../ipc/generated/AdlStatus';
 import type { BuildRunRecord } from '../ipc/generated/BuildRunRecord';
 import type { BoardProfile } from '../ipc/generated/BoardProfile';
 import type { TestRunReport } from '../ipc/generated/TestRunReport';
+import type { EngineComparison } from '../engines';
 import { canonicalUri, workspaceFileUri } from './uris';
 
 export type StudioAction =
@@ -29,6 +30,7 @@ export type StudioAction =
   | { type: 'buildHistoryLoaded'; workspaceId: string; runs: BuildRunRecord[] }
   | { type: 'boardsLoaded'; boards: BoardProfile[] }
   | { type: 'testReportLoaded'; report: TestRunReport | null }
+  | { type: 'enginesChanged'; comparison: EngineComparison | null }
   | { type: 'settingsSaved'; settings: Settings }
   | { type: 'directoryLoaded'; directory: string; workspaceId: string; page: EntryPage; offset: number }
   | { type: 'directoryToggled'; directory: string }
@@ -39,7 +41,8 @@ export type StudioAction =
   | { type: 'documentReloaded'; document: DocumentSnapshot }
   | { type: 'documentRecovered'; document: DocumentSnapshot; revision: number }
   | { type: 'documentSelected' | 'documentClosed'; id: string }
-  | { type: 'operationStarted' | 'operationFinished'; id: string }
+  | { type: 'operationStarted'; id: string; background?: boolean }
+  | { type: 'operationFinished'; id: string }
   | { type: 'errorReported'; message: string | null }
   | { type: 'statusChanged'; message: string }
   | { type: 'languageRequested' | 'languageStopped' }
@@ -75,6 +78,7 @@ const modeLabels: Record<RunMode, string> = {
   build_dev: 'build -O0',
   check: 'check',
   test: 'test',
+  test_report: 'test',
 };
 
 export function initialState(): StudioState {
@@ -82,7 +86,7 @@ export function initialState(): StudioState {
     workspace: null, documents: { byId: {}, order: [], activeId: null }, explorer: { pages: {}, expanded: [] },
     language: { phase: 'stopped', generation: 0 }, diagnostics: {}, references: null,
     jobs: { byId: {}, activeId: null, starting: false },
-    runMode: 'interpreter', buildHistory: [], boards: [], testReport: null, git: null, gitLog: [], gitDiff: null, github: null,
+    runMode: 'interpreter', buildHistory: [], boards: [], testReport: null, engines: null, git: null, gitLog: [], gitDiff: null, github: null,
     adl: null, adlOutput: '', adlGraphOpen: false, codeGraph: null, adob: null, doctor: null,
     recents: [], tools: [], settings: { ...DEFAULT_SETTINGS },
     operations: {}, error: null, status: 'Ready', readyMs: null, closing: false,
@@ -103,6 +107,7 @@ export function reduceStudio(state: StudioState, action: StudioAction): StudioSt
     case 'buildHistoryLoaded': return state.workspace?.workspace_id === action.workspaceId ? { ...state, buildHistory: action.runs } : state;
     case 'boardsLoaded': return { ...state, boards: action.boards };
     case 'testReportLoaded': return { ...state, testReport: action.report };
+    case 'enginesChanged': return { ...state, engines: action.comparison };
     case 'referencesLoaded': return { ...state, references: action.references };
     case 'gitLoaded': return state.workspace?.workspace_id === action.workspaceId ? { ...state, git: action.status } : state;
     case 'gitLogLoaded': return state.workspace?.workspace_id === action.workspaceId ? { ...state, gitLog: action.commits } : state;
@@ -140,14 +145,14 @@ export function reduceStudio(state: StudioState, action: StudioAction): StudioSt
       const clean = initialState();
       return { ...state, workspace: action.workspace, documents: clean.documents, explorer: clean.explorer,
         diagnostics: {}, references: null, jobs: clean.jobs, git: null, gitLog: [], gitDiff: null, github: null,
-        adl: null, adlOutput: '', adlGraphOpen: false, adob: null,
+        adl: null, adlOutput: '', adlGraphOpen: false, adob: null, codeGraph: null, testReport: null, engines: null,
         terminals: { ...clean.terminals, created: state.terminals.created }, language: { phase: 'stopped', generation: state.language.generation + 1 },
         status: action.workspace.trusted ? 'Trusted workspace opened' : 'Workspace opened in restricted mode' };
     }
     case 'workspaceClosed': {
       const clean = initialState();
       return { ...state, workspace: null, documents: clean.documents, explorer: clean.explorer, diagnostics: {}, references: null, jobs: clean.jobs,
-        buildHistory: [], git: null, gitLog: [], gitDiff: null, github: null, adl: null, adlOutput: '', adlGraphOpen: false, adob: null,
+        buildHistory: [], git: null, gitLog: [], gitDiff: null, github: null, adl: null, adlOutput: '', adlGraphOpen: false, adob: null, codeGraph: null, testReport: null, engines: null,
         terminals: clean.terminals, language: { phase: 'stopped', generation: state.language.generation + 1 }, status: 'Folder closed' };
     }
     case 'entriesChanged': {
@@ -235,7 +240,7 @@ export function reduceStudio(state: StudioState, action: StudioAction): StudioSt
       const order = state.documents.order.filter(id => id !== action.id);
       return { ...state, diagnostics, documents: { byId, order, activeId: state.documents.activeId === action.id ? order.at(-1) ?? null : state.documents.activeId } };
     }
-    case 'operationStarted': return { ...state, operations: { ...state.operations, [action.id]: true }, error: null };
+    case 'operationStarted': return { ...state, operations: { ...state.operations, [action.id]: action.background ?? false }, error: null };
     case 'operationFinished': {
       const operations = { ...state.operations }; delete operations[action.id];
       return { ...state, operations };
@@ -259,7 +264,7 @@ export function reduceStudio(state: StudioState, action: StudioAction): StudioSt
       return { ...state, diagnostics: { ...state.diagnostics, [id]: { version: doc.server.version, items: action.event.diagnostics } } };
     }
     case 'jobRequested': return { ...state, jobs: { byId: {}, activeId: null, starting: true }, status: 'Starting run' };
-    case 'jobFailed': return { ...state, jobs: { ...state.jobs, starting: false } };
+    case 'jobFailed': return { ...state, jobs: { ...state.jobs, starting: false }, status: 'Not started' };
     case 'jobStarted': {
       const job = state.jobs.byId[action.id] ?? { phase: 'running', output: '', result: null };
       const label = modeLabels[action.mode ?? state.runMode];

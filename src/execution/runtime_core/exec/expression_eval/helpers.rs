@@ -16,7 +16,8 @@ use super::super::core::Exec;
 /// recursion memoization.
 pub(crate) fn is_pure_user_fn(u: &crate::parsing::ast::UserFn) -> bool {
     use crate::parsing::ast::{Expr, ExprKind, Stmt, StmtKind};
-    if u.is_async || u.captured.is_some() {
+    // The debugger shows every call.
+    if u.is_async || u.captured.is_some() || crate::debugger::is_enabled() {
         return false;
     }
 
@@ -300,6 +301,7 @@ impl Exec {
 
         // Execute
         self.current = fn_env;
+        let _frame = crate::execution::runtime_core::debug::enter(u);
         let flow = self.exec_block(&u.body)?;
         let result = match flow {
             ExecFlow::Return(Some(v)) => v,
@@ -389,6 +391,7 @@ impl Exec {
 
         // Execute
         self.current = fn_env;
+        let _frame = crate::execution::runtime_core::debug::enter(u);
         let flow = self.exec_block(&u.body)?;
         let result = match flow {
             ExecFlow::Return(Some(v)) => v,

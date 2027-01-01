@@ -22,8 +22,6 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("Adesh Studio could not initialize")
         .run(|app, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                if let Some(state) = app.try_state::<Application>() { state.cancel_all(); }
-            }
+            if matches!(event, tauri::RunEvent::Exit) && let Some(state) = app.try_state::<Application>() { state.cancel_all(); }
         });
 }

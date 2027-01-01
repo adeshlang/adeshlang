@@ -1,0 +1,45 @@
+import Math;
+
+const LIMIT = 3;
+
+fn add(a: int, b: int): int {
+    return a + b;
+}
+
+class User {
+    name: string;
+    constructor(name: string) { this.name = name; }
+    greet() { return `Hello, ${this.name}`; }
+}
+
+class Admin extends User {
+    constructor(name: string) { super(name); }
+}
+
+let double = (x) => x * 2;
+let label = match LIMIT { 1 => "one", _ => "many" };
+print(new Admin("Ada").greet(), label, Math.sqrt(16));
+
+for (let i = 0; i < LIMIT; i += 1) {
+    print(add(i, double(i)));
+}
+for (item in ["a", "b"]) {
+    print(item.toUpperCase());
+}
+
+try {
+    throw "a message";
+} catch (error) {
+    print(error);
+}
+
+async fn load() { return 1; }
+async fn main() {
+    let value = await load();
+    print(value);
+}
+main();
+
+test fn adds_numbers() {
+    assert_eq(add(2, 3), 5);
+}

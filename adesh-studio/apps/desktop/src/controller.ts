@@ -1,3 +1,5 @@
+import { AdiChat } from './adi/chat';
+import { Debugger } from './debug/debugger';
 import { createStudioStore } from './state/store';
 import type { Transport } from './ipc/client';
 import type { Action } from './ipc/generated/Action';
@@ -7,6 +9,11 @@ import type { Settings } from './ipc/generated/Settings';
 import type { RunMode } from './ipc/generated/RunMode';
 import type { AdobMode } from './ipc/generated/AdobMode';
 import type { AdlCommand } from './ipc/generated/AdlCommand';
+import type { IrStage } from './ipc/generated/IrStage';
+import type { LanguageClient } from './editor/languageFeatures';
+import { applyTextEdits, type FileEdits } from './editor/lsp';
+import { canonicalUri, workspaceFileUri } from './state/uris';
+import { ENGINES, waitingResults, type EngineResult } from './engines';
 export type { LocalDocument, DiffState, AdobState, DoctorState, ReferencesState } from './state/types';
 
 function expect<K extends Value['kind']>(value: Value, kind: K): Extract<Value, { kind: K }> {
@@ -14,17 +21,29 @@ function expect<K extends Value['kind']>(value: Value, kind: K): Extract<Value, 
   return value as Extract<Value, { kind: K }>;
 }
 
+type JobFinished = Extract<StudioEvent, { kind: 'job_finished' }>;
+/** One run whose output is wanted by more than the Output panel. */
+interface Capture { jobId: string | null; stdout: string; stderr: string; truncated: boolean; quiet: boolean; finish: (event: JobFinished | null) => void }
+
+const MAX_EDIT_FILES = 100;
+
 export class StudioController {
+  private capture: Capture | null = null;
   private readonly store = createStudioStore();
   readonly state = this.store.view;
+  readonly adi = new AdiChat(action => this.rpc(action));
+  readonly debugger = new Debugger(action => this.rpc(action), error => this.report(error));
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private inFlight = new Map<string, Promise<void>>();
-  private earlyDiagnostics = new Map<string, Extract<StudioEvent, { kind: 'diagnostics' }>>();
+  /** The newest problems per file. They can arrive before their file is in the store. */
+  private heldDiagnostics = new Map<string, Extract<StudioEvent, { kind: 'diagnostics' }>>();
   private earlyStops = new Set<string>();
   private disposed = false;
 
-  constructor(private transport: Transport) {}
+  constructor(private transport: Transport) {
+    this.state.subscribe(state => this.debugger.openWorkspace(state.workspace?.root ?? null));
+  }
   private get current() { return this.store.snapshot; }
   private rpc(action: Action, workspaceId = this.current.workspace?.workspace_id ?? null) { return this.transport(action, workspaceId); }
   private report(error: unknown) {
@@ -34,6 +53,7 @@ export class StudioController {
 
   dispose() {
     this.disposed = true;
+    this.capture?.finish(null);
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.clearAutoSaveTimers();
@@ -108,29 +128,10 @@ export class StudioController {
     return expect(await this.rpc({ kind: 'flash_firmware', request }), 'flash_output').result;
   }
 
-  async adiAgents() {
-    return expect(await this.rpc({ kind: 'adi_agents' }), 'adi_agents').agents;
-  }
-
-  async adiRun(request: {
-    kind: string;
-    prompt: string;
-    file_path: string | null;
-    agent: string | null;
-    subcommand: string | null;
-    stage: string | null;
-    mode: string | null;
-    provider: string | null;
-    model: string | null;
-    base_url: string | null;
-    api_key_env: string | null;
-  }) {
-    return expect(await this.rpc({ kind: 'adi_run', request }), 'adi_output').result;
-  }
-
-  async perform(work: () => Promise<void>) {
+  /** `background` keeps the editor and the file tree usable while the work runs. */
+  async perform(work: () => Promise<void>, { background = false } = {}) {
     const id = crypto.randomUUID();
-    this.store.dispatch({ type: 'operationStarted', id });
+    this.store.dispatch({ type: 'operationStarted', id, background });
     try { await work(); } catch (error) { this.report(error); }
     finally { this.store.dispatch({ type: 'operationFinished', id }); }
   }
@@ -146,6 +147,14 @@ export class StudioController {
       }
       this.store.dispatch({ type: 'toolsLoaded', tools: expect(await this.rpc({ kind: 'tools' }), 'tools').tools });
     });
+    this.autoStartAls();
+  }
+
+  /** Starts the language server of a trusted workspace when the setting is on and ALS is installed. */
+  private autoStartAls() {
+    const { workspace, settings, language, tools } = this.current;
+    if (!workspace?.trusted || !(settings.auto_start_als ?? true) || language.phase !== 'stopped' || !tools.some(t => t.name === 'als')) return;
+    void this.perform(() => this.connectAls(), { background: true });
   }
 
   async flushAll() {
@@ -172,18 +181,21 @@ export class StudioController {
   private async openWorkspace(action: Action) {
     const value = await this.rpc(action);
     if (value.kind === 'cancelled') return;
+    this.capture?.finish(null);
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
-    this.earlyDiagnostics.clear();
+    this.heldDiagnostics.clear();
     this.store.dispatch({ type: 'workspaceOpened', workspace: expect(value, 'workspace').workspace });
     await this.list('');
     this.store.dispatch({ type: 'recentsLoaded', recents: expect(await this.rpc({ kind: 'state' }), 'state').recents });
+    this.autoStartAls();
   }
 
   async closeWorkspace() {
     await this.prepareWorkspaceChange();
     await this.rpc({ kind: 'close_workspace' });
-    this.earlyDiagnostics.clear();
+    this.capture?.finish(null);
+    this.heldDiagnostics.clear();
     this.store.dispatch({ type: 'workspaceClosed' });
   }
 
@@ -220,12 +232,24 @@ export class StudioController {
     if (entry && !isDirectory) await this.open(entry.entry_id);
   }
 
+  private pathOf(entryId: string) {
+    for (const page of Object.values(this.current.explorer.pages)) {
+      const entry = page.entries.find(entry => entry.entry_id === entryId);
+      if (entry) return entry.relative_path;
+    }
+    return null;
+  }
+
   async renameEntry(entryId: string, name: string) {
-    await this.mutateEntry({ kind: 'rename_entry', entry_id: entryId, name }, true);
+    const path = this.pathOf(entryId);
+    const entry = await this.mutateEntry({ kind: 'rename_entry', entry_id: entryId, name }, true);
+    if (path && entry) this.debugger.moved(path, entry.relative_path);
   }
 
   async deleteEntry(entryId: string) {
+    const path = this.pathOf(entryId);
     await this.mutateEntry({ kind: 'delete_entry', entry_id: entryId }, true);
+    if (path) this.debugger.moved(path, null);
   }
 
   async list(directory: string, offset = 0) {
@@ -245,6 +269,7 @@ export class StudioController {
     if (!workspaceId) return;
     const document = expect(await this.rpc({ kind: 'open', entry_id: entryId }, workspaceId), 'document').document;
     this.store.dispatch({ type: 'documentOpened', document, workspaceId });
+    this.replayDiagnostics();
     this.select(document.document_id);
   }
   select(id: string) {
@@ -256,6 +281,8 @@ export class StudioController {
   }
 
   edit(id: string, text: string) {
+    const document = this.current.documents.byId[id];
+    if (document) this.debugger.edited(document.server.relative_path, document.text, text);
     this.store.dispatch({ type: 'documentEdited', id, text });
     clearTimeout(this.timers.get(id));
     this.timers.set(id, setTimeout(() => { void this.flush(id).catch(error => this.report(error)); }, 250));
@@ -302,9 +329,8 @@ export class StudioController {
         if (this.current.settings.trim_trailing_whitespace_on_save) {
           next = next.replace(/[ \t]+(?=\r?\n|$)/g, '');
         }
-        if (this.current.settings.insert_final_newline_on_save && next.length > 0 && !next.endsWith('\n')) {
-          next += current.server.newline === 'crlf' ? '\r\n' : '\n';
-        }
+        // Buffers hold LF only; the host restores CRLF when it writes the file.
+        if (this.current.settings.insert_final_newline_on_save && next.length > 0 && !next.endsWith('\n')) next += '\n';
         if (next !== current.text) this.edit(id, next);
       }
     }
@@ -321,6 +347,7 @@ export class StudioController {
     if (!workspaceId) throw new Error('Open a workspace folder first.');
     const document = expect(await this.rpc({ kind: 'open_path', relative_path: relativePath }, workspaceId), 'document').document;
     this.store.dispatch({ type: 'documentOpened', document, workspaceId });
+    this.replayDiagnostics();
     return document;
   }
 
@@ -330,6 +357,7 @@ export class StudioController {
     this.timers.delete(id);
     this.clearAutoSaveTimer(id);
     const document = expect(await this.rpc({ kind: 'reload_document', document_id: id, discard }), 'document').document;
+    this.debugger.edited(document.relative_path, this.current.documents.byId[id]?.text ?? document.text, document.text);
     this.store.dispatch({ type: 'documentReloaded', document });
   }
 
@@ -496,6 +524,59 @@ export class StudioController {
     }), 'language_result').data;
   }
 
+  /** What the editor asks the language server, for the connected session. */
+  languageClient(): LanguageClient {
+    const language = this.current.language;
+    return {
+      capabilities: language.phase === 'connected' ? language.info.capabilities : null,
+      semanticTokens: id => this.semanticTokens(id),
+      inlayHints: (id, start, end) => this.inlayHints(id, start, end),
+      foldingRanges: id => this.foldingRanges(id),
+      documentHighlight: (id, line, character) => this.documentHighlight(id, line, character),
+      signature: async (id, line, character) => {
+        await this.flush(id);
+        const document = this.current.documents.byId[id];
+        return document ? expect(await this.rpc({ kind: 'signature_help', document_id: id, version: document.server.version, line, character }), 'language_result').data : null;
+      },
+      codeActions: (id, range) => this.codeActions(id, range.start.line, range.start.character, range.end.line, range.end.character),
+    };
+  }
+
+  /**
+   * Applies edits across files. Every file is opened and every edit checked
+   * before the first change, so a failure leaves all of them as they were.
+   */
+  async applyEdits(files: readonly FileEdits[]) {
+    const workspace = this.current.workspace, active = this.current.documents.activeId;
+    if (!workspace) throw new Error('Open a workspace folder first.');
+    if (files.length > MAX_EDIT_FILES) throw new Error(`This edit changes ${files.length} files; the limit is ${MAX_EDIT_FILES}.`);
+    const rootUri = workspaceFileUri(workspace.root, '');
+    const depth = new URL(rootUri).pathname.split('/').length - 1;
+    const planned: { id: string; revision: number; text: string }[] = [];
+    try {
+      for (const file of files) {
+        if (!canonicalUri(file.uri)?.startsWith(canonicalUri(rootUri)!)) throw new Error('This edit changes a file outside the workspace. Nothing was changed.');
+        const path = new URL(file.uri).pathname.split('/').slice(depth).map(decodeURIComponent).join('/');
+        const { document_id: id } = await this.openPath(path);
+        await this.flush(id);
+        const document = this.current.documents.byId[id];
+        if (document.server.recovery_text !== null) throw new Error(`Resolve the recovered edits in ${path} first. Nothing was changed.`);
+        planned.push({ id, revision: document.revision, text: applyTextEdits(document.text, file.edits) });
+      }
+    } finally { if (active && this.current.documents.byId[active]) this.store.dispatch({ type: 'documentSelected', id: active }); }
+    if (planned.some(p => this.current.documents.byId[p.id]?.revision !== p.revision)) throw new Error('A file changed while the edit was prepared. Nothing was changed.');
+    for (const { id, text } of planned) this.edit(id, text);
+    const edits = files.reduce((sum, file) => sum + file.edits.length, 0);
+    this.setStatus(`Applied ${edits} edit${edits === 1 ? '' : 's'} in ${planned.length} file${planned.length === 1 ? '' : 's'}. Save all to keep them.`);
+  }
+
+  async inspectIr(id: string, stage: IrStage) {
+    await this.flush(id);
+    const document = this.current.documents.byId[id];
+    if (!document) throw new Error('The document is no longer open.');
+    return expect(await this.rpc({ kind: 'inspect_ir', document_id: id, version: document.server.version, stage }), 'ir_artifact').artifact;
+  }
+
   closeAdob() { this.store.dispatch({ type: 'adobClosed' }); }
   setAdlGraphOpen(open: boolean) { this.store.dispatch({ type: 'adlGraphToggled', open }); }
   closeCodeGraph() { this.store.dispatch({ type: 'codeGraphClosed' }); }
@@ -530,6 +611,7 @@ export class StudioController {
   async trust() {
     const value = await this.rpc({ kind: 'trust' });
     if (value.kind === 'workspace') this.store.dispatch({ type: 'workspaceTrusted', workspace: value.workspace });
+    this.autoStartAls();
   }
 
   async restrict() {
@@ -539,21 +621,26 @@ export class StudioController {
     for (const id of [...this.current.terminals.order]) this.store.dispatch({ type: 'terminalClosed', id });
   }
 
+  /** The store ignores problems of another session, file or version. */
+  private replayDiagnostics() {
+    for (const event of this.heldDiagnostics.values()) this.store.dispatch({ type: 'diagnosticsReceived', event });
+  }
+
   async connectAls() {
     if (this.current.language.phase === 'connecting') throw new Error('ALS is already connecting.');
     await this.flushAll();
-    this.earlyDiagnostics.clear(); this.earlyStops.clear();
+    this.heldDiagnostics.clear(); this.earlyStops.clear();
     this.store.dispatch({ type: 'languageRequested' });
     const generation = this.current.language.generation;
     try {
       const info = expect(await this.rpc({ kind: 'connect_als' }), 'language').info;
       this.store.dispatch({ type: 'languageConnected', generation, info });
-      for (const event of this.earlyDiagnostics.values()) this.store.dispatch({ type: 'diagnosticsReceived', event });
+      this.replayDiagnostics();
       if (this.earlyStops.has(info.session_id)) this.store.dispatch({ type: 'languageExited', sessionId: info.session_id, message: 'ALS stopped while connecting. Restart it to reconnect.' });
     } catch (error) {
       this.store.dispatch({ type: 'languageFailed', generation });
       throw error;
-    } finally { this.earlyDiagnostics.clear(); this.earlyStops.clear(); }
+    } finally { this.earlyStops.clear(); }
   }
 
   async stopAls() {
@@ -578,7 +665,79 @@ export class StudioController {
     this.store.dispatch({ type: 'runModeChanged', mode });
   }
 
+  /** Runs the active file and resolves when the process ends. `quiet` keeps stdout out of the Output panel. */
+  private async runToEnd(mode: RunMode, args: string[], quiet = false) {
+    if (this.capture) throw new Error('Stop the current run before starting another.');
+    let finish!: Capture['finish'];
+    const finished = new Promise<JobFinished | null>(resolve => { finish = resolve; });
+    const capture: Capture = { jobId: null, stdout: '', stderr: '', truncated: false, quiet, finish };
+    this.capture = capture;
+    try {
+      await this.run(mode, args);
+      const event = await finished;
+      if (!event) throw new Error('The run ended because the workspace closed.');
+      return { ...capture, event };
+    } finally { this.capture = null; }
+  }
+
+  /** Runs the file on every engine, one after another, so that their times are comparable. */
+  async compareEngines(args: string[] = []) {
+    const document = this.current.documents.activeId ? this.current.documents.byId[this.current.documents.activeId] : undefined;
+    if (!document) return;
+    let results = waitingResults();
+    const update = (mode: RunMode, change: Partial<EngineResult>) => {
+      results = results.map(r => r.mode === mode ? { ...r, ...change } : r);
+      this.store.dispatch({ type: 'enginesChanged', comparison: { path: document.server.relative_path, results } });
+    };
+    for (const { mode } of ENGINES) {
+      update(mode, { phase: 'running' });
+      let run;
+      try { run = await this.runToEnd(mode, args); }
+      catch (error) { this.store.dispatch({ type: 'enginesChanged', comparison: null }); throw error; }
+      const { event } = run;
+      update(mode, { phase: 'done', stdout: run.stdout, stderr: run.stderr, exitCode: event.exit_code, wallMs: event.wall_duration_ms,
+        interrupted: event.cancelled ? 'cancelled' : event.timed_out ? 'timed out' : run.truncated ? 'output limit' : null });
+      if (event.cancelled) {
+        for (const rest of results.filter(r => r.phase === 'waiting')) update(rest.mode, { phase: 'done', interrupted: 'cancelled' });
+        return;
+      }
+    }
+  }
+
+  async runTests() {
+    this.store.dispatch({ type: 'testReportLoaded', report: null });
+    const { stdout, stderr, event } = await this.runToEnd('test_report', [], true);
+    if (event.cancelled) return;
+    if (event.timed_out) throw new Error('The tests did not finish within the time limit.');
+    // Output of a test can precede the report.
+    const start = stdout.startsWith('{') ? 0 : stdout.indexOf('\n{') + 1;
+    if (!stdout.startsWith('{', start)) throw new Error(stderr.trim().split('\n').slice(-3).join(' ') || 'The test runner returned no report. See the Output panel.');
+    await this.parseTestReport(stdout.slice(start));
+  }
+
   async run(mode: RunMode = this.current.runMode, args: string[] = []) {
+    await this.launch(mode, (document_id, version) => mode === 'interpreter' && args.length === 0
+      ? this.rpc({ kind: 'run', document_id, version }).then(value => expect(value, 'job').job_id)
+      : this.rpc({ kind: 'run_task', document_id, version, mode, args }).then(value => expect(value, 'job').job_id));
+  }
+
+  /** Runs the open file in the debugger. */
+  async debug(args: string[] = [], stopOnEntry = false) {
+    await this.launch('interpreter', (id, version) => this.debugger.start(id, version, args, stopOnEntry));
+    if (this.debugger.view.phase !== 'off') this.setStatus('Debugging');
+  }
+
+  /** Returns when the program is gone, so that another one can start. */
+  async stopDebugging() {
+    if (this.debugger.view.phase === 'off') return;
+    await this.cancelRun();
+    await new Promise<void>((resolve, reject) => {
+      const limit = setTimeout(() => { unsubscribe(); reject(new Error('The program did not stop in time.')); }, 5000);
+      const unsubscribe = this.debugger.state.subscribe(view => { if (view.phase === 'off') { clearTimeout(limit); queueMicrotask(() => unsubscribe()); resolve(); } });
+    });
+  }
+
+  private async launch(mode: RunMode, start: (documentId: string, version: number) => Promise<string>) {
     const id = this.current.documents.activeId;
     if (!id) return;
     if (this.current.jobs.starting || (this.current.jobs.activeId && this.current.jobs.byId[this.current.jobs.activeId]?.phase === 'running')) {
@@ -589,10 +748,7 @@ export class StudioController {
     if (!document || document.server.version !== document.server.saved_version) throw new Error('Save the current document before running.');
     this.store.dispatch({ type: 'jobRequested' });
     try {
-      const value = mode === 'interpreter' && args.length === 0
-        ? expect(await this.rpc({ kind: 'run', document_id: id, version: document.server.version }), 'job')
-        : expect(await this.rpc({ kind: 'run_task', document_id: id, version: document.server.version, mode, args }), 'job');
-      this.store.dispatch({ type: 'jobStarted', id: value.job_id, mode });
+      this.store.dispatch({ type: 'jobStarted', id: await start(id, document.server.version), mode });
     } catch (error) { this.store.dispatch({ type: 'jobFailed' }); throw error; }
   }
 
@@ -773,19 +929,38 @@ export class StudioController {
 
   event(event: StudioEvent) {
     if (this.disposed) return;
+    const capture = this.capture;
+    if (capture && (event.kind === 'output' || event.kind === 'job_finished')) {
+      // Output can arrive before the reply that names the job.
+      capture.jobId ??= event.job_id;
+      if (capture.jobId === event.job_id) {
+        if (event.kind === 'output') {
+          if (event.truncated) capture.truncated = true;
+          else if (event.stream === 'stdout') capture.stdout += event.text;
+          else capture.stderr += event.text;
+          if (capture.quiet && event.stream === 'stdout') return;
+        } else capture.finish(event);
+      }
+    }
     switch (event.kind) {
       case 'close_requested': void this.prepareClose(event.close_id); break;
+      case 'adi_turn': this.adi.handle(event.turn_id, event.event); break;
       case 'output': this.store.dispatch({ type: 'jobEvent', event }); break;
       case 'job_finished':
         this.store.dispatch({ type: 'jobEvent', event });
+        this.debugger.handle(event);
         void this.loadBuildHistory().catch(() => {});
         break;
+      case 'debug_stopped':
+      case 'debug_placed': this.debugger.handle(event); break;
       case 'language_stopped':
         if (this.current.language.phase === 'connecting' && this.earlyStops.size < 16) this.earlyStops.add(event.session_id);
         this.store.dispatch({ type: 'languageExited', sessionId: event.session_id, message: event.message });
         break;
       case 'diagnostics':
-        if (this.current.language.phase === 'connecting' && this.earlyDiagnostics.size < 16 && JSON.stringify(event).length <= 65536) this.earlyDiagnostics.set(event.uri, event);
+        this.heldDiagnostics.delete(event.uri);
+        if (this.heldDiagnostics.size >= 256) this.heldDiagnostics.delete(this.heldDiagnostics.keys().next().value!);
+        this.heldDiagnostics.set(event.uri, event);
         this.store.dispatch({ type: 'diagnosticsReceived', event });
     }
   }

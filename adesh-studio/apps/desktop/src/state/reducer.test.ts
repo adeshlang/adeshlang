@@ -186,7 +186,7 @@ describe('git, github, and run mode transitions', () => {
     };
     const report = {
       schema_version: null, total: 1, passed: 1, failed: 0, skipped: 0,
-      tests: [{ name: 'ok_test', status: 'passed' as const, duration_ms: 1.0, message: null, stack_trace: null, file: null, line: null }],
+      tests: [{ name: 'ok_test', status: 'passed' as const, duration_ms: 1.0, message: null, stack_trace: null, file: null, line: null, backends: [] }],
     };
     let state = reduceStudio(loaded(), { type: 'boardsLoaded', boards: [board] });
     expect(selectUiState(state).boards).toEqual([board]);

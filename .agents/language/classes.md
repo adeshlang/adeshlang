@@ -1,6 +1,6 @@
 # AdeshLang Classes & OOP
 
-Authoritative sources: `docs/oop-guide.md`, `examples/oop/`.
+Authoritative sources: `docs/language/oop-guide.md`, `examples/oop/`.
 
 - Constructors use either `ClassName(...)` or `fn init(...)`; subclass constructors call `super(...)`.
 - Instance field access uses `this` (almost all examples; `self` is also a reserved keyword).

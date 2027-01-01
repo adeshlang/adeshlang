@@ -1,10 +1,10 @@
 //! OpenAI and OpenAI-compatible adapters.
 
 use super::AiProvider;
-use super::http::{HttpClient, join_url, send_json, send_stream};
-use super::sse::parse_sse_data_lines;
+use super::http::{HttpClient, join_url, map_reqwest, send_json, send_stream};
+use super::sse::{LineBuffer, stream_error};
 use crate::credentials::Secret;
-use crate::error::{AiError, Result};
+use crate::error::Result;
 use crate::types::*;
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -60,7 +60,7 @@ impl AiProvider for OpenAiProvider {
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {
-        let body = openai_body(&request, false);
+        let body = openai_body(&request, false, &self.kind_label);
         let mut req = self
             .http
             .client()
@@ -78,7 +78,7 @@ impl AiProvider for OpenAiProvider {
         request: ChatRequest,
         on_chunk: &mut (dyn FnMut(StreamChunk) + Send),
     ) -> Result<ChatResponse> {
-        let body = openai_body(&request, true);
+        let body = openai_body(&request, true, &self.kind_label);
         let mut req = self
             .http
             .client()
@@ -89,14 +89,15 @@ impl AiProvider for OpenAiProvider {
         }
         let response = send_stream(&self.http, &self.id, self.local, req).await?;
         let mut stream = response.bytes_stream();
-        let mut buffer = String::new();
+        let mut buffer = LineBuffer::default();
+        let mut finish_reason = None;
         let mut content = String::new();
         let mut usage = TokenUsage::default();
         let mut tool_acc: Vec<ToolCall> = Vec::new();
         while let Some(item) = stream.next().await {
-            let bytes = item.map_err(|e| AiError::Http(e.to_string()))?;
-            buffer.push_str(&String::from_utf8_lossy(&bytes));
-            for data in parse_sse_data_lines(&mut buffer) {
+            let bytes = item.map_err(|e| map_reqwest(&self.id, e))?;
+            buffer.push(&bytes);
+            for data in buffer.sse_data() {
                 if data == "[DONE]" {
                     on_chunk(StreamChunk {
                         delta: String::new(),
@@ -110,10 +111,17 @@ impl AiProvider for OpenAiProvider {
                         usage,
                         provider: self.id.clone(),
                         model: request.model.clone(),
-                        finish_reason: Some("stop".into()),
+                        finish_reason,
                     });
                 }
                 let value: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+                stream_error(&self.id, &value)?;
+                if let Some(reason) = value
+                    .pointer("/choices/0/finish_reason")
+                    .and_then(|v| v.as_str())
+                {
+                    finish_reason = Some(reason.to_string());
+                }
                 if let Some(delta) = value
                     .pointer("/choices/0/delta/content")
                     .and_then(|v| v.as_str())
@@ -138,7 +146,7 @@ impl AiProvider for OpenAiProvider {
                         usage: None,
                     });
                 }
-                if let Some(u) = value.get("usage") {
+                if let Some(u) = value.get("usage").filter(|u| !u.is_null()) {
                     usage = parse_usage(u);
                 }
             }
@@ -149,7 +157,7 @@ impl AiProvider for OpenAiProvider {
             usage,
             provider: self.id.clone(),
             model: request.model,
-            finish_reason: Some("stop".into()),
+            finish_reason,
         })
     }
 
@@ -189,7 +197,7 @@ impl AiProvider for OpenAiProvider {
     }
 }
 
-fn openai_body(request: &ChatRequest, stream: bool) -> Value {
+fn openai_body(request: &ChatRequest, stream: bool, kind: &str) -> Value {
     let messages: Vec<Value> = request
         .messages
         .iter()
@@ -214,7 +222,16 @@ fn openai_body(request: &ChatRequest, stream: bool) -> Value {
         body["temperature"] = json!(t);
     }
     if let Some(max) = request.max_tokens {
-        body["max_tokens"] = json!(max);
+        // OpenAI's newer models refuse `max_tokens`; other servers know only that.
+        let name = if kind == "openai" {
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        body[name] = json!(max);
+    }
+    if stream && kind == "openai" {
+        body["stream_options"] = json!({"include_usage": true});
     }
     if request.json_mode {
         body["response_format"] = json!({"type": "json_object"});

@@ -497,6 +497,10 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
     // This allows backends (like Native JIT) to allocate storage for them
     for stmt in &hir.statements {
         match stmt {
+            // Functions are lowered before the top-level code that imports.
+            HirStmt::Import { path, alias } | HirStmt::ImportDefault { path, alias } => {
+                lir.imports.insert(alias.clone(), path.clone());
+            }
             HirStmt::Let { name, ty, .. } => {
                 let lir_type = super::types::hir_type_to_lir(ty.as_ref());
                 lir.globals.insert(name.clone(), lir_type);

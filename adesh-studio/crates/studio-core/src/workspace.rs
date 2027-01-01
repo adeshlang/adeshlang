@@ -316,6 +316,11 @@ impl Workspace {
         self.open_relative_internal(relative, storage)
     }
 
+    /// The absolute path of a file that need not exist any more.
+    pub fn source_path(&self, relative_path: &str) -> StudioResult<PathBuf> {
+        Ok(self.root.join(Self::relative(relative_path)?))
+    }
+
     pub fn folder_path(&self, relative_folder: &str) -> StudioResult<(PathBuf, String)> {
         let trimmed = relative_folder.trim().replace('\\', "/");
         if trimmed.is_empty() || trimmed == "." {

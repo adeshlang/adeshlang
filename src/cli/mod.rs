@@ -28,6 +28,7 @@ pub mod directives;
 pub mod editor_launcher;
 pub mod import_linking;
 pub mod import_safety;
+pub mod inspect_ir;
 pub mod ir_utils;
 mod literal_output;
 pub mod memory_stats;

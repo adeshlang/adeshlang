@@ -422,14 +422,7 @@ fn operand_type(operand: &MirOperand, mir_func: &crate::ir::mir::MirFunction) ->
     match operand {
         MirOperand::Move(place) | MirOperand::Copy(place) => {
             if (place.local as usize) < mir_func.locals.len() {
-                let ty = mir_func.locals[place.local as usize].ty.clone();
-                if cfg!(debug_assertions) {
-                    eprintln!(
-                        "[operand_type] local {} ({:?}) type: {:?}",
-                        place.local, mir_func.locals[place.local as usize].name, ty
-                    );
-                }
-                ty
+                mir_func.locals[place.local as usize].ty.clone()
             } else {
                 MirTypeEnum::I64
             }

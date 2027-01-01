@@ -1,5 +1,7 @@
 # Destructor / Unwind Panic Policy (Phase 28)
 
+> Design record from the time this was built. For what works today, see [status](../../status.md).
+
 ## Rule (all engines)
 
 1. **Never unwind out of a destructor / `Drop` / cleanup pad into foreign frames.**

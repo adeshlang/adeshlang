@@ -11,7 +11,6 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase", default)]
 pub struct AlsConfig {
     pub format: FormatSettings,
-    pub borrow_checker: BorrowCheckerSettings,
     #[serde(rename = "unsafe")]
     pub unsafe_cfg: UnsafeSettings,
     pub inlay_hints: InlayHintSettings,
@@ -41,24 +40,6 @@ impl Default for FormatSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
-pub struct BorrowCheckerSettings {
-    pub enabled: bool,
-    pub show_ownership_hints: bool,
-    pub highlight_borrows: bool,
-}
-
-impl Default for BorrowCheckerSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            show_ownership_hints: true,
-            highlight_borrows: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
 pub struct UnsafeSettings {
     pub warn_on_usage: bool,
 }
@@ -79,8 +60,6 @@ pub struct InlayHintSettings {
     pub show_parameter_names: bool,
     pub show_return_types: bool,
     pub show_ownership: bool,
-    pub show_borrow_state: bool,
-    pub show_chaining_hints: bool,
     pub max_length: usize,
 }
 
@@ -92,8 +71,6 @@ impl Default for InlayHintSettings {
             show_parameter_names: true,
             show_return_types: true,
             show_ownership: true,
-            show_borrow_state: false,
-            show_chaining_hints: true,
             max_length: 32,
         }
     }
@@ -107,6 +84,8 @@ pub struct CompletionSettings {
     pub include_builtins: bool,
     pub auto_import: bool,
     pub postfix: bool,
+    /// Whole constructs such as `class` and `try`. Editors that ship their own turn it off.
+    pub snippets: bool,
 }
 
 impl Default for CompletionSettings {
@@ -117,6 +96,7 @@ impl Default for CompletionSettings {
             include_builtins: true,
             auto_import: true,
             postfix: true,
+            snippets: true,
         }
     }
 }
@@ -148,7 +128,6 @@ impl Default for DiagnosticsSettings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TypeAssistanceSettings {
-    pub enabled: bool,
     pub show_inferred_types: bool,
     pub strict_mode: bool,
 }
@@ -156,7 +135,6 @@ pub struct TypeAssistanceSettings {
 impl Default for TypeAssistanceSettings {
     fn default() -> Self {
         Self {
-            enabled: true,
             show_inferred_types: true,
             strict_mode: false,
         }
@@ -240,7 +218,7 @@ mod tests {
             }
         }));
         assert!(cfg.type_assistance.strict_mode);
-        assert!(cfg.type_assistance.enabled);
+        assert!(cfg.type_assistance.show_inferred_types);
         assert!(!cfg.inlay_hints.show_parameter_names);
         assert!(cfg.inlay_hints.enabled);
     }

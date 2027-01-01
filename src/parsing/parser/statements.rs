@@ -78,8 +78,12 @@ impl Parser {
 
     pub(super) fn statement(&mut self) -> PResult<Stmt> {
         self.enter_recursion()?;
-        let res = self.statement_inner();
+        let start = self.debugged_start();
+        let mut res = self.statement_inner();
         self.leave_recursion();
+        if let (Some(start), Ok(statement)) = (start, &mut res) {
+            self.record_start(&start, std::slice::from_mut(statement));
+        }
         res
     }
 
