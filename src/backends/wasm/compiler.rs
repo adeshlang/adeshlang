@@ -2609,11 +2609,7 @@ fn emit_wasm_file_write_str_call(
     );
 }
 
-fn intern_wasm_value_strings(
-    val: &Value,
-    strings: &mut Vec<(String, u32)>,
-    cur_off: &mut u32,
-) {
+fn intern_wasm_value_strings(val: &Value, strings: &mut Vec<(String, u32)>, cur_off: &mut u32) {
     match val {
         Value::Str(s) => add_wasm_string(s, strings, cur_off),
         Value::Array(items) | Value::Tuple(items) | Value::Set(items) => {
@@ -2905,9 +2901,7 @@ fn wasm_value_sizeof(val: &Value) -> usize {
             }
         }
         Value::Str(s) => s.len(),
-        Value::Array(arr) => {
-            crate::parsing::ast::DynamicArray::new(arr.clone()).total_bytes()
-        }
+        Value::Array(arr) => crate::parsing::ast::DynamicArray::new(arr.clone()).total_bytes(),
         Value::Tuple(tup) => 24 + tup.iter().map(wasm_value_sizeof).sum::<usize>(),
         Value::Set(set) => 24 + set.iter().map(wasm_value_sizeof).sum::<usize>(),
         Value::Object(obj) => {
@@ -3107,9 +3101,7 @@ fn resolve_wasm_type_name_expr(arg: &Expr, var_values: &FastMap<String, Value>) 
             let clean = clean_type_name(name);
             if let Some(vt) = WASM_FN_TYPES.with(|cell| {
                 let map = cell.borrow();
-                map.get(name)
-                    .cloned()
-                    .or_else(|| map.get(clean).cloned())
+                map.get(name).cloned().or_else(|| map.get(clean).cloned())
             }) {
                 let cleaned = clean_type_name(&vt);
                 if cleaned.eq_ignore_ascii_case("number") {
@@ -3605,7 +3597,8 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
                     }
                     return Some(Value::Bool(false));
                 }
-            } else if let Some((_, result)) = super::compile_eval::eval_call(callee, args, var_values)
+            } else if let Some((_, result)) =
+                super::compile_eval::eval_call(callee, args, var_values)
             {
                 return Some(result);
             } else if let ExprKind::Get(target, method) = &callee.kind {
@@ -4908,7 +4901,18 @@ fn emit_wasm_array_get_f64(
 fn wasm_cast_is_int(ty: &str) -> bool {
     matches!(
         ty.trim().to_ascii_lowercase().as_str(),
-        "int" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8" | "i64" | "u64" | "i128" | "u128" | "bool"
+        "int"
+            | "i32"
+            | "i16"
+            | "i8"
+            | "u32"
+            | "u16"
+            | "u8"
+            | "i64"
+            | "u64"
+            | "i128"
+            | "u128"
+            | "bool"
     )
 }
 
@@ -5000,7 +5004,7 @@ fn emit_wasm_store_throw_value(
 
 fn emit_wasm_throw(e: &Expr, out: &mut Vec<u8>, ctx: &mut CompilerContext) -> Result<(), String> {
     emit_wasm_store_throw_value(e, out, ctx)?;
-    if ctx.ctrl_stack.iter().any(|c| *c == WasmCtrl::Catch) {
+    if ctx.ctrl_stack.contains(&WasmCtrl::Catch) {
         return Ok(());
     }
     if ctx.is_main {
@@ -5023,7 +5027,7 @@ fn emit_wasm_throw(e: &Expr, out: &mut Vec<u8>, ctx: &mut CompilerContext) -> Re
 }
 
 fn emit_wasm_catch_check(out: &mut Vec<u8>, ctx: &CompilerContext) -> Result<(), String> {
-    if !ctx.ctrl_stack.iter().any(|c| *c == WasmCtrl::Catch) {
+    if !ctx.ctrl_stack.contains(&WasmCtrl::Catch) {
         return Ok(());
     }
     emit_i32_load_slot(out, THROW_FLAG_SLOT);
@@ -7490,10 +7494,7 @@ pub(crate) fn compile_ast_to_file_with_options(
                     if super::compile_eval::is_collections_module_name(path)
                         || super::compile_eval::is_collections_module_name(alias)
                     {
-                        var_values.insert(
-                            alias.clone(),
-                            super::compile_eval::collections_module(),
-                        );
+                        var_values.insert(alias.clone(), super::compile_eval::collections_module());
                     }
                 }
                 StmtKind::Let(name, Some(init), ..) => {
@@ -7566,7 +7567,11 @@ pub(crate) fn compile_ast_to_file_with_options(
                                                     .insert(tname.clone(), Value::Array(new_arr));
                                             }
                                         }
-                                    } else if let (Some(Value::Object(map)), Some(key_val), Some(v)) = (
+                                    } else if let (
+                                        Some(Value::Object(map)),
+                                        Some(key_val),
+                                        Some(v),
+                                    ) = (
                                         var_values.get(tname).cloned(),
                                         expr_to_value_env(idx, var_values),
                                         expr_to_value_env(rhs, var_values),
@@ -7574,9 +7579,9 @@ pub(crate) fn compile_ast_to_file_with_options(
                                         let mut new_map = (*map).clone();
                                         let key = match key_val {
                                             Value::Str(s) => s,
-                                            other => crate::execution::runtime_core::format::fmt(
-                                                &other,
-                                            ),
+                                            other => {
+                                                crate::execution::runtime_core::format::fmt(&other)
+                                            }
                                         };
                                         new_map.insert(key, v);
                                         var_values.insert(
@@ -9056,10 +9061,7 @@ pub(super) fn is_string_expr(e: &Expr, ctx: &CompilerContext) -> bool {
             if let ExprKind::Get(target, method) = &callee.kind {
                 if let ExprKind::Variable(recv) = &target.kind {
                     if super::collections_rt::collection_kind(recv, ctx).is_some()
-                        && matches!(
-                            method.as_str(),
-                            "popFront" | "popBack" | "pop" | "get"
-                        )
+                        && matches!(method.as_str(), "popFront" | "popBack" | "pop" | "get")
                         && ctx
                             .locals_types
                             .get(recv)

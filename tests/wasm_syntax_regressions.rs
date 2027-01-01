@@ -237,7 +237,7 @@ fn c_style_for_continue_tuple_and_typeof() {
 #[test]
 fn comma_assign_cast_runtime_array_strings_try_and_assert() {
     assert_eq!(
-        run(r#"
+        run(r##"
         let i = 0;
         let j = 10;
         while (i < j) {
@@ -271,7 +271,7 @@ fn comma_assign_cast_runtime_array_strings_try_and_assert() {
         } catch (e) {
             print(e);
         }
-        "#),
+        "##),
         "5 5\n45\n #\n2\ncaught\n"
     );
 }

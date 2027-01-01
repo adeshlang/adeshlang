@@ -202,8 +202,16 @@ fn eval_array_method(
                 .map(|n| n as isize)
                 .unwrap_or(items.len() as isize);
             let len = items.len() as isize;
-            let start = if start < 0 { (len + start).max(0) } else { start.min(len) } as usize;
-            let end = if end < 0 { (len + end).max(0) } else { end.min(len) } as usize;
+            let start = if start < 0 {
+                (len + start).max(0)
+            } else {
+                start.min(len)
+            } as usize;
+            let end = if end < 0 {
+                (len + end).max(0)
+            } else {
+                end.min(len)
+            } as usize;
             Value::Array(items.get(start..end.max(start)).unwrap_or(&[]).to_vec())
         }
         "join" => {
@@ -277,11 +285,11 @@ fn eval_object_method(
 ) -> Option<(Value, Value)> {
     match method {
         "len" | "length" => {
-            let n = map
-                .keys()
-                .filter(|k| !k.starts_with("__"))
-                .count();
-            Some((Value::Object(Arc::new(map.clone())), Value::Number(n as f64)))
+            let n = map.keys().filter(|k| !k.starts_with("__")).count();
+            Some((
+                Value::Object(Arc::new(map.clone())),
+                Value::Number(n as f64),
+            ))
         }
         "hasKey" | "containsKey" => None,
         _ => None,

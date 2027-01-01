@@ -282,11 +282,36 @@ fn infer_array_layout(values: &[RuntimeValue]) -> (usize, usize) {
                     all_f32 = false;
                 }
             }
-            RuntimeValue::Int(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
-            RuntimeValue::I8(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
-            RuntimeValue::I16(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
-            RuntimeValue::I32(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
-            RuntimeValue::I64(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
+            RuntimeValue::Int(n) => note_int(
+                *n as i128,
+                &mut min_signed,
+                &mut max_signed,
+                &mut max_unsigned,
+            ),
+            RuntimeValue::I8(n) => note_int(
+                *n as i128,
+                &mut min_signed,
+                &mut max_signed,
+                &mut max_unsigned,
+            ),
+            RuntimeValue::I16(n) => note_int(
+                *n as i128,
+                &mut min_signed,
+                &mut max_signed,
+                &mut max_unsigned,
+            ),
+            RuntimeValue::I32(n) => note_int(
+                *n as i128,
+                &mut min_signed,
+                &mut max_signed,
+                &mut max_unsigned,
+            ),
+            RuntimeValue::I64(n) => note_int(
+                *n as i128,
+                &mut min_signed,
+                &mut max_signed,
+                &mut max_unsigned,
+            ),
             RuntimeValue::U8(n) => note_uint(*n as u128, &mut max_unsigned),
             RuntimeValue::U16(n) => note_uint(*n as u128, &mut max_unsigned),
             RuntimeValue::U32(n) => note_uint(*n as u128, &mut max_unsigned),
@@ -2434,7 +2459,7 @@ fn pretty_print_inner(
         RuntimeValue::BigInt(n) => {
             let _ = write!(output, "{n}");
         }
-            RuntimeValue::F32(n) => print_typed_num(output, &ShownFloat(*n), "f32", options),
+        RuntimeValue::F32(n) => print_typed_num(output, &ShownFloat(*n), "f32", options),
         RuntimeValue::F64(n) => print_typed_num(output, &ShownFloat(*n), "f64", options),
         RuntimeValue::Array(arr) => {
             if arr.is_empty() {

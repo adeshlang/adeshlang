@@ -2,11 +2,11 @@ pub mod async_sm;
 pub mod atomics;
 pub mod autovec;
 pub mod bulk_memory;
+mod collections_rt;
+mod compile_eval;
 pub mod compiler;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod component;
-mod compile_eval;
-mod collections_rt;
 mod dates;
 pub mod encoder;
 pub mod features;

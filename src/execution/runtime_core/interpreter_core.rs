@@ -168,7 +168,12 @@ pub(in crate::execution::runtime_core) fn cast_value(val: Value, target_ty: &str
     let input = match &val {
         // A whole Number is an integer literal. Integer casts wrap; only
         // explicit floats saturate, matching the native engines.
-        Value::Number(n) if n.is_finite() && n.fract() == 0.0 && *n >= i128::MIN as f64 && *n <= u128::MAX as f64 => {
+        Value::Number(n)
+            if n.is_finite()
+                && n.fract() == 0.0
+                && *n >= i128::MIN as f64
+                && *n <= u128::MAX as f64 =>
+        {
             if *n < 0.0 {
                 NumInput::Signed(*n as i128)
             } else {

@@ -477,12 +477,9 @@ impl NativeJitCompiler {
                 LirType::Bool => {
                     Self::call_runtime_fn_1(&mut builder, module, "jit_is_truthy", word)?
                 }
-                LirType::Void => Self::call_runtime_fn_1(
-                    &mut builder,
-                    module,
-                    "jit_box_untyped_word",
-                    word,
-                )?,
+                LirType::Void => {
+                    Self::call_runtime_fn_1(&mut builder, module, "jit_box_untyped_word", word)?
+                }
                 LirType::Ptr => word,
                 _ => Self::call_runtime_fn_1(&mut builder, module, "jit_unwrap_if_int", word)?,
             });
@@ -1575,8 +1572,7 @@ impl NativeJitCompiler {
                     };
                     // An untyped result keeps the value's type. Returning the
                     // raw word would make `typeof(id(1u32))` report `u8`.
-                    let final_val = if func.ret_type
-                        == crate::backends::common::lir::LirType::Void
+                    let final_val = if func.ret_type == crate::backends::common::lir::LirType::Void
                     {
                         Self::box_untyped_argument(
                             builder,
@@ -1756,7 +1752,9 @@ impl NativeJitCompiler {
                                 }
                                 // Keep the handle: unwrapping would drop a
                                 // declared integer width (`1u32` became `u8`).
-                                AotValueType::Handle | AotValueType::BigInt if param_is_untyped => v,
+                                AotValueType::Handle | AotValueType::BigInt if param_is_untyped => {
+                                    v
+                                }
                                 _ if param_is_untyped => Self::box_untyped_argument(
                                     builder,
                                     module,
@@ -4581,12 +4579,8 @@ impl NativeJitCompiler {
                             .and_then(|id| value_map.get(id))
                             .copied()
                             .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                        let word = Self::call_runtime_fn_1(
-                            builder,
-                            module,
-                            "jit_bigint_low_word",
-                            value,
-                        )?;
+                        let word =
+                            Self::call_runtime_fn_1(builder, module, "jit_bigint_low_word", value)?;
                         value_map.insert(*dst, word);
                         value_types.insert(*dst, AotValueType::Int);
                     }

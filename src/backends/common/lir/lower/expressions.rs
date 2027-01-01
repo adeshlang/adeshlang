@@ -1010,8 +1010,7 @@ fn lower_expr_parts(
                             ) => a.checked_add(*b).map(literal_int_type),
                             _ => None,
                         };
-                        ctx.value_types
-                            .insert(result, sum_ty.unwrap_or(left_type));
+                        ctx.value_types.insert(result, sum_ty.unwrap_or(left_type));
                         return Ok(result);
                     }
                     func.push_to_block(
