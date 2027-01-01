@@ -1,5 +1,9 @@
 # ALS Update Validation Summary - CFG v2.1/v2.2 + ARC
 
+> This is a record of an earlier version. Several words it lists, such as `owned`,
+> `borrowed`, `move` and `copy`, are not Adesh keywords. See [README.md](README.md)
+> for what the server does now.
+
 ## Overview
 
 This document summarizes the ALS (Adesh Language Server) updates for AdeshLang CFG v2.1/v2.2 compatibility, including all syntax additions, features, and example-driven validation.

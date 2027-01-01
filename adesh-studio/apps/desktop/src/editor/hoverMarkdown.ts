@@ -1,3 +1,4 @@
+import { ADESH_KEYWORDS } from './languages';
 export type InlineNode =
   | { kind: 'text'; text: string }
   | { kind: 'strong'; children: InlineNode[] }
@@ -17,14 +18,7 @@ export interface CodeToken {
   text: string;
 }
 
-const CODE_KEYWORDS = new Set([
-  'fn', 'let', 'mut', 'const', 'var', 'if', 'else', 'for', 'while', 'do', 'loop', 'in',
-  'return', 'break', 'continue', 'match', 'switch', 'case', 'default', 'struct', 'enum',
-  'impl', 'trait', 'type', 'pub', 'use', 'import', 'export', 'from', 'as', 'async', 'await',
-  'try', 'catch', 'finally', 'throw', 'new', 'class', 'extends', 'self', 'super', 'mod',
-]);
-
-const CODE_LITERALS = new Set(['true', 'false', 'null', 'nil', 'None', 'Some', 'Ok', 'Err', 'undefined']);
+const CODE_LITERALS = new Set(['true', 'false', 'null']);
 
 export function tokenizeCode(code: string): CodeToken[] {
   const tokens: CodeToken[] = [];
@@ -86,7 +80,7 @@ export function tokenizeCode(code: string): CodeToken[] {
       let j = i + 1;
       while (j < len && /[A-Za-z0-9_]/.test(code[j])) j++;
       const word = code.slice(i, j);
-      if (CODE_KEYWORDS.has(word)) {
+      if (ADESH_KEYWORDS.has(word)) {
         push('keyword', word);
       } else if (CODE_LITERALS.has(word)) {
         push('bool', word);

@@ -65,10 +65,21 @@ pub fn compute_diagnostics_semantic_with_config(
         diagnostics.push(diag);
     }
 
+    // The standard library's own sources call native functions through names
+    // that other files do not see.
+    let is_stdlib = file_path.as_deref().is_some_and(|path| {
+        path.replace('\\', "/")
+            .rsplit_once('/')
+            .is_some_and(|(folder, _)| folder.ends_with("src/stdlib"))
+    });
+
     // 3. Names nothing declares, and constants assigned to. A file with syntax errors has lost some of its
     // declarations, so it is not searched.
     if index.errors.is_empty() {
         for finding in check_names(&index.statements) {
+            if is_stdlib && matches!(finding.problem, NameProblem::Undefined) {
+                continue;
+            }
             let mut diag = name_finding_to_diagnostic(&finding, doc);
             if matches!(finding.problem, NameProblem::Undefined) {
                 enrich_undefined_diagnostic(index, workspace, &mut diag);
@@ -76,6 +87,7 @@ pub fn compute_diagnostics_semantic_with_config(
             diagnostics.push(diag);
         }
         diagnostics.extend(check_unresolved_imports(index, workspace, doc));
+        diagnostics.extend(check_named_imports(index, doc));
     }
 
     // 4. Semantic static analysis passes
@@ -89,7 +101,7 @@ pub fn compute_diagnostics_semantic_with_config(
     if config.diagnostics.arity_checks {
         diagnostics.extend(check_call_arities(index, workspace, doc));
     }
-    if config.diagnostics.member_checks {
+    if config.diagnostics.member_checks && !is_stdlib {
         diagnostics.extend(check_unknown_members(index, workspace, doc));
     }
 
@@ -253,6 +265,34 @@ fn check_unresolved_imports(
                 code: Some(NumberOrString::String("unresolved-import".to_string())),
                 source: Some("als".to_string()),
                 message: format!("Cannot find module `{}`", import.path),
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+/// `import { sqrt } from "Math";` stops the program: these modules are only
+/// imported whole.
+fn check_named_imports(index: &SemanticIndex, doc: &Document) -> Vec<Diagnostic> {
+    index
+        .imports
+        .iter()
+        .filter(|import| {
+            !import.names.is_empty() && catalog().is_whole_import_only(&import.path)
+        })
+        .map(|import| {
+            let line = import.line.saturating_sub(1) as u32;
+            let text = doc.get_line(line as usize).unwrap_or("");
+            let module = import.path.strip_prefix("std:").unwrap_or(&import.path);
+            Diagnostic {
+                range: find_name_range_on_line(line, text, &import.path),
+                severity: Some(DiagnosticSeverity::ERROR),
+                code: Some(NumberOrString::String("whole-module-import".to_string())),
+                source: Some("als".to_string()),
+                message: format!(
+                    "`{module}` cannot be imported by name. Write `import \"{module}\";` and use `{module}.{}`",
+                    import.names[0]
+                ),
                 ..Default::default()
             }
         })

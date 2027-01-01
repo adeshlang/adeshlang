@@ -1,3 +1,4 @@
+import { classHighlighter, highlightTree } from '@lezer/highlight';
 import { describe, expect, it } from 'vitest';
 import { EditorState } from '@codemirror/state';
 import { ensureSyntaxTree } from '@codemirror/language';
@@ -19,5 +20,36 @@ describe('file language support', () => {
   it('parses JavaScript using its grammar rather than the Adesh lexer', () => {
     const state = EditorState.create({ doc: 'const f = (x) => x + 1;', extensions: [languageSupport('a.js')] });
     expect(ensureSyntaxTree(state, state.doc.length)?.toString()).toContain('ArrowFunction');
+  });
+});
+
+describe('Adesh highlighting', () => {
+  /** `text:class` for every highlighted piece. */
+  function highlight(doc: string): string[] {
+    const state = EditorState.create({ doc, extensions: languageSupport('a.adesh') });
+    const found: string[] = [];
+    highlightTree(ensureSyntaxTree(state, doc.length, 5000)!, classHighlighter, (from, to, classes) => {
+      found.push(`${doc.slice(from, to)}:${classes.split(' ')[0]!.replace('tok-', '')}`);
+    });
+    return found;
+  }
+
+  it('follows the words and literals of the compiler', () => {
+    expect(highlight('let x = 0xFFu8; # note')).toEqual(expect.arrayContaining(['let:keyword', '0xFFu8:number', '# note:comment']));
+    expect(highlight('r"\\d" \'c\' true')).toEqual(expect.arrayContaining(['r"\\d":string', "'c':string", 'true:bool']));
+    expect(highlight('mut yield is switch').filter(part => part.endsWith(':keyword'))).toEqual([]);
+  });
+
+  it('does not colour a member named like a keyword', () => {
+    expect(highlight('value.type')).toContain('type:propertyName');
+  });
+
+  it('colours the code inside a template and continues the text after it', () => {
+    const parts = highlight('`a ${ { b: 1 }.b + 2 } c` + null\n`two\nlines` let');
+    expect(parts).toEqual(expect.arrayContaining(['`a :string', '1:number', '2:number', ' c`:string', 'lines`:string', 'let:keyword']));
+  });
+
+  it('separates a range from a number', () => {
+    expect(highlight('0..10')).toEqual(['0:number', '..:operator', '10:number']);
   });
 });

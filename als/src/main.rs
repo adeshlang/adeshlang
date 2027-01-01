@@ -24,7 +24,10 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         .format_timestamp(None)
         .init();
 
-    info!("Starting Adesh Language Server (ALS) v0.1.0");
+    info!(
+        "Starting Adesh Language Server (ALS) v{}",
+        env!("CARGO_PKG_VERSION")
+    );
 
     // Create LSP connection over stdio
     let (connection, io_threads) = Connection::stdio();
@@ -188,7 +191,7 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         capabilities: serde_json::from_value(server_capabilities)?,
         server_info: Some(lsp_types::ServerInfo {
             name: "Adesh Language Server".to_string(),
-            version: Some("0.1.0".to_string()),
+            version: Some(env!("CARGO_PKG_VERSION").to_string()),
         }),
     };
 

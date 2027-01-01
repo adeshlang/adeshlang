@@ -1,8 +1,8 @@
 {
   "name": "adesh-vscode",
   "displayName": "Adesh Language Support",
-  "description": "Visual Studio Code extension for AdeshLang — ALS Language Server, CFG ownership & borrow checking, type inference, ADL manifests, and smart auto-completion.",
-  "version": "0.4.0",
+  "description": "Adesh language support: diagnostics, completion, navigation, refactoring, tests, compiler stages and ADL manifests.",
+  "version": "0.5.0",
   "publisher": "adesh-lang-org",
   "author": {
     "name": "Ajay Tainwala",
@@ -12,12 +12,13 @@
   "homepage": "https://adeshlang.org",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ajaytainwala-dev/mylang"
+    "url": "https://github.com/adeshlang/adeshlang",
+    "directory": "als-vscode"
   },
   "bugs": {
-    "url": "https://github.com/ajaytainwala-dev/mylang/issues"
+    "url": "https://github.com/adeshlang/adeshlang/issues"
   },
-  "qna": "https://github.com/ajaytainwala-dev/mylang/discussions",
+  "qna": "https://github.com/adeshlang/adeshlang/discussions",
   "pricing": "Free",
   "galleryBanner": {
     "color": "#161b22",
@@ -31,25 +32,30 @@
     },
     {
       "url": "https://img.shields.io/badge/License-MIT-green.svg",
-      "href": "https://github.com/ajaytainwala-dev/mylang/blob/main/LICENSE",
+      "href": "https://github.com/adeshlang/adeshlang/blob/main/LICENSE",
       "description": "MIT License"
     }
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": true,
-      "description": "Syntax highlighting, snippets, and language configuration are available. Language server features require a trusted workspace."
+      "supported": "limited",
+      "description": "Highlighting and snippets work. The language server, tests, tasks and compiler stages need a trusted workspace.",
+      "restrictedConfigurations": [
+        "adesh.serverPath",
+        "adesh.executablePath"
+      ]
     },
     "virtualWorkspaces": false
   },
   "engines": {
-    "vscode": "^1.75.0"
+    "vscode": "^1.91.0"
   },
   "categories": [
     "Programming Languages",
     "Linters",
     "Formatters",
-    "Snippets"
+    "Snippets",
+    "Testing"
   ],
   "keywords": [
     "adesh",
@@ -129,16 +135,6 @@
       {
         "language": "adl",
         "path": "./snippets/adl.json"
-      }
-    ],
-    "jsonValidation": [
-      {
-        "fileMatch": "adesh.adl",
-        "url": "./schemas/adl-schema.json"
-      },
-      {
-        "fileMatch": "*.adl",
-        "url": "./schemas/adl-schema.json"
       }
     ],
     "semanticTokenTypes": [
@@ -263,7 +259,7 @@
         "adesh.serverPath": {
           "type": "string",
           "default": "",
-          "description": "Path to the ALS (Adesh Language Server) executable. If empty, will search in PATH."
+          "description": "Path to the language server (`als`). Empty looks next to the compiler, in the workspace build, then in PATH."
         },
         "adesh.server.enabled": {
           "type": "boolean",
@@ -300,21 +296,6 @@
           "default": true,
           "description": "Enable formatting support for Adesh files."
         },
-        "adesh.borrowChecker.enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Enable CFG-based borrow checking diagnostics."
-        },
-        "adesh.borrowChecker.showOwnershipHints": {
-          "type": "boolean",
-          "default": true,
-          "description": "Show ownership state hints on hover."
-        },
-        "adesh.borrowChecker.highlightBorrows": {
-          "type": "boolean",
-          "default": true,
-          "description": "Highlight borrowed and moved variables with semantic tokens."
-        },
         "adesh.unsafe.warnOnUsage": {
           "type": "boolean",
           "default": true,
@@ -330,11 +311,6 @@
           "default": true,
           "description": "Show ownership status in inlay hints."
         },
-        "adesh.inlayHints.showBorrowState": {
-          "type": "boolean",
-          "default": false,
-          "description": "Show borrow state (Unborrowed, Shared, Exclusive) in inlay hints."
-        },
         "adesh.completion.enabled": {
           "type": "boolean",
           "default": true,
@@ -348,7 +324,7 @@
         "adesh.completion.includeBuiltins": {
           "type": "boolean",
           "default": true,
-          "description": "Include built-in functions and namespaces (print, Math, etc.) in completions."
+          "description": "Offer built-in functions and standard modules."
         },
         "adesh.diagnostics.enabled": {
           "type": "boolean",
@@ -360,11 +336,6 @@
           "default": true,
           "description": "Re-run full diagnostics on save."
         },
-        "adesh.typeAssistance.enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Enable TypeScript-like type assistance: type checking, type inference, and type-based completions."
-        },
         "adesh.typeAssistance.showInferredTypes": {
           "type": "boolean",
           "default": true,
@@ -375,105 +346,80 @@
           "default": false,
           "description": "Enable strict type checking mode (report implicit any, untyped parameters, etc.)."
         },
-        "adesh.adl.validate.enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Enable validation for ADL manifest files"
-        },
-        "adesh.adl.validate.requireProjectSection": {
-          "type": "boolean",
-          "default": true,
-          "description": "Require [project] section in manifests"
-        },
-        "adesh.adl.completion.suggestVersions": {
-          "type": "boolean",
-          "default": true,
-          "description": "Suggest version numbers in dependency completions"
-        },
-        "adesh.adl.format.alignKeys": {
-          "type": "boolean",
-          "default": true,
-          "description": "Align key-value pairs within sections"
-        },
-        "adesh.adl.format.sortSections": {
-          "type": "boolean",
-          "default": false,
-          "description": "Sort sections alphabetically when formatting"
-        },
         "adesh.executablePath": {
           "type": "string",
           "default": "adesh",
-          "description": "Path to the Adesh compiler used by Run and Test commands."
+          "description": "Path to the Adesh compiler used to run, check and test files."
         },
         "adesh.completion.autoImport": {
           "type": "boolean",
           "default": true,
-          "description": "Configure completion.autoImport."
+          "description": "Offer names from other files and standard modules, adding the import."
         },
         "adesh.completion.postfix": {
           "type": "boolean",
           "default": true,
-          "description": "Configure completion.postfix."
+          "description": "Offer templates after a value, such as `items.for`."
         },
         "adesh.inlayHints.showTypes": {
           "type": "boolean",
           "default": true,
-          "description": "Configure inlayHints.showTypes."
+          "description": "Show inferred types."
         },
         "adesh.inlayHints.showParameterNames": {
           "type": "boolean",
           "default": true,
-          "description": "Configure inlayHints.showParameterNames."
+          "description": "Show parameter names at calls."
         },
         "adesh.inlayHints.showReturnTypes": {
           "type": "boolean",
           "default": true,
-          "description": "Configure inlayHints.showReturnTypes."
+          "description": "Show inferred return types."
         },
         "adesh.inlayHints.maxLength": {
           "type": "number",
           "default": 32,
-          "description": "Configure inlayHints.maxLength."
+          "description": "Longest inlay hint, in characters."
         },
         "adesh.diagnostics.unusedWarnings": {
           "type": "boolean",
           "default": true,
-          "description": "Configure diagnostics.unusedWarnings."
+          "description": "Mark unused variables and imports."
         },
         "adesh.diagnostics.unreachableWarnings": {
           "type": "boolean",
           "default": true,
-          "description": "Configure diagnostics.unreachableWarnings."
+          "description": "Mark code that cannot run."
         },
         "adesh.diagnostics.arityChecks": {
           "type": "boolean",
           "default": true,
-          "description": "Configure diagnostics.arityChecks."
+          "description": "Report calls with the wrong number of arguments."
         },
         "adesh.diagnostics.memberChecks": {
           "type": "boolean",
           "default": true,
-          "description": "Configure diagnostics.memberChecks."
+          "description": "Report members that do not exist."
         },
         "adesh.codeLens.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Configure codeLens.enabled."
+          "description": "Show actions and counts above declarations."
         },
         "adesh.codeLens.references": {
           "type": "boolean",
           "default": true,
-          "description": "Configure codeLens.references."
+          "description": "Show how often a declaration is used."
         },
         "adesh.codeLens.implementations": {
           "type": "boolean",
           "default": true,
-          "description": "Configure codeLens.implementations."
+          "description": "Show how many classes implement an interface."
         },
         "adesh.codeLens.runTests": {
           "type": "boolean",
           "default": true,
-          "description": "Configure codeLens.runTests."
+          "description": "Show Run above tests and `main`."
         }
       }
     },
@@ -490,7 +436,7 @@
           "strings": true
         },
         "editor.suggestSelection": "first",
-        "editor.wordBasedSuggestions": "allDocuments",
+        "editor.wordBasedSuggestions": "off",
         "editor.parameterHints.enabled": true,
         "editor.hover.enabled": true,
         "editor.inlayHints.enabled": "all",
@@ -529,83 +475,126 @@
     "commands": [
       {
         "command": "adesh.restartServer",
-        "title": "Adesh: Restart Language Server"
+        "title": "Restart Language Server",
+        "category": "Adesh"
       },
       {
         "command": "adesh.formatDocument",
-        "title": "Adesh: Format Document"
+        "title": "Format Document",
+        "category": "Adesh"
       },
       {
         "command": "adesh.stopServer",
-        "title": "Adesh: Stop Language Server"
-      },
-      {
-        "command": "adesh.showBorrowInfo",
-        "title": "Adesh: Show Borrow Information"
-      },
-      {
-        "command": "adesh.showOwnershipGraph",
-        "title": "Adesh: Show Ownership Graph"
-      },
-      {
-        "command": "adesh.runBorrowCheck",
-        "title": "Adesh: Run Borrow Checker"
+        "title": "Stop Language Server",
+        "category": "Adesh"
       },
       {
         "command": "adesh.showOutput",
-        "title": "Adesh: Show Server Output"
+        "title": "Show Server Output",
+        "category": "Adesh"
       },
       {
         "command": "adesh.toggleCompletion",
-        "title": "Adesh: Toggle Auto-Completion"
+        "title": "Toggle Auto-Completion",
+        "category": "Adesh"
       },
       {
         "command": "adesh.toggleDiagnostics",
-        "title": "Adesh: Toggle Diagnostics"
-      },
-      {
-        "command": "adesh.validateAdl",
-        "title": "Adesh: Validate ADL Manifest"
-      },
-      {
-        "command": "adesh.createLockfile",
-        "title": "Adesh: Create Lockfile Template"
+        "title": "Toggle Diagnostics",
+        "category": "Adesh"
       },
       {
         "command": "adesh.addDependency",
-        "title": "Adesh: Add Dependency"
+        "title": "Add Dependency",
+        "category": "Adesh"
       },
       {
         "command": "adesh.runFile",
-        "title": "Adesh: Run File"
+        "title": "Run File",
+        "category": "Adesh",
+        "icon": "$(play)"
+      },
+      {
+        "command": "adesh.checkFile",
+        "title": "Check File",
+        "category": "Adesh",
+        "icon": "$(check)"
+      },
+      {
+        "command": "adesh.showCompilerStage",
+        "title": "Show Compiler Stage",
+        "category": "Adesh",
+        "icon": "$(layers)"
       },
       {
         "command": "adesh.runTest",
-        "title": "Adesh: Run Test"
+        "title": "Run Tests in File",
+        "category": "Adesh",
+        "icon": "$(beaker)"
       },
       {
         "command": "adesh.showReferences",
-        "title": "Adesh: Show References"
+        "title": "Show References",
+        "category": "Adesh"
       },
       {
         "command": "adesh.showImplementations",
-        "title": "Adesh: Show Implementations"
+        "title": "Show Implementations",
+        "category": "Adesh"
       },
       {
         "command": "adesh.organizeImports",
-        "title": "Adesh: Organize Imports"
+        "title": "Organize Imports",
+        "category": "Adesh"
       },
       {
         "command": "adesh.toggleInlayHints",
-        "title": "Adesh: Toggle Inlay Hints"
+        "title": "Toggle Inlay Hints",
+        "category": "Adesh"
       }
     ],
     "menus": {
+      "editor/title/run": [
+        {
+          "command": "adesh.runFile",
+          "when": "resourceLangId == adesh",
+          "group": "navigation@1"
+        },
+        {
+          "command": "adesh.checkFile",
+          "when": "resourceLangId == adesh",
+          "group": "navigation@2"
+        },
+        {
+          "command": "adesh.runTest",
+          "when": "resourceLangId == adesh",
+          "group": "navigation@3"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "adesh.showCompilerStage",
+          "when": "resourceLangId == adesh",
+          "group": "adesh"
+        }
+      ],
       "editor/context": [
         {
-          "command": "adesh.showBorrowInfo",
+          "command": "adesh.showCompilerStage",
           "when": "editorLangId == adesh",
           "group": "adesh"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "adesh.runFile",
+          "when": "resourceLangId == adesh",
+          "group": "adesh@1"
+        },
+        {
+          "command": "adesh.checkFile",
+          "when": "resourceLangId == adesh",
+          "group": "adesh@2"
         }
       ],
       "commandPalette": [
@@ -616,36 +605,81 @@
         {
           "command": "adesh.showImplementations",
           "when": "false"
+        },
+        {
+          "command": "adesh.addDependency",
+          "when": "editorLangId == adl"
+        },
+        {
+          "command": "adesh.runFile",
+          "when": "editorLangId == adesh"
+        },
+        {
+          "command": "adesh.checkFile",
+          "when": "editorLangId == adesh"
+        },
+        {
+          "command": "adesh.runTest",
+          "when": "editorLangId == adesh"
+        },
+        {
+          "command": "adesh.showCompilerStage",
+          "when": "editorLangId == adesh"
         }
       ]
     },
-    "colors": [
+    "taskDefinitions": [
       {
-        "id": "adesh.borrowedVariable",
-        "description": "Color for borrowed variables",
-        "defaults": {
-          "dark": "#4EC9B0",
-          "light": "#008080",
-          "highContrast": "#4EC9B0"
+        "type": "adesh",
+        "required": [
+          "action",
+          "file"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "run",
+              "check",
+              "test"
+            ],
+            "description": "What to do with the file."
+          },
+          "file": {
+            "type": "string",
+            "description": "The Adesh file, relative to the workspace folder."
+          },
+          "testName": {
+            "type": "string",
+            "description": "Run only this test."
+          }
         }
-      },
+      }
+    ],
+    "problemMatchers": [
       {
-        "id": "adesh.movedVariable",
-        "description": "Color for moved (consumed) variables",
-        "defaults": {
-          "dark": "#808080",
-          "light": "#808080",
-          "highContrast": "#808080"
-        }
-      },
-      {
-        "id": "adesh.unsafeBlock",
-        "description": "Background tint for unsafe blocks",
-        "defaults": {
-          "dark": "#FF000010",
-          "light": "#FF000008",
-          "highContrast": "#FF000020"
-        }
+        "name": "adesh",
+        "label": "Adesh compiler",
+        "owner": "adesh",
+        "source": "adesh",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": [
+          {
+            "regexp": "^(?:\\x1b\\[[0-9;]*m)*(error|warning)(?:\\[([A-Z]+\\d+)\\])?(?:\\x1b\\[[0-9;]*m)*:\\s*(.*?)(?:\\x1b\\[[0-9;]*m)*$",
+            "severity": 1,
+            "code": 2,
+            "message": 3
+          },
+          {
+            "regexp": "^\\s*(?:\\x1b\\[[0-9;]*m)*-->(?:\\x1b\\[[0-9;]*m)*\\s*(.+?):(\\d+):(\\d+)",
+            "file": 1,
+            "line": 2,
+            "column": 3
+          }
+        ]
       }
     ]
   },
@@ -661,7 +695,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@types/vscode": "^1.150.0",
+    "@types/vscode": "~1.91.0",
     "typescript": "^7.0.2",
     "@vscode/vsce": "^4.1.1"
   }

@@ -1,6 +1,6 @@
 [package]
 name = "als"
-version = "0.1.0"
+version = "0.5.0"
 edition = "2021"
 description = "Adesh Language Server - LSP implementation for the Adesh programming language"
 license = "MIT"

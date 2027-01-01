@@ -21,11 +21,13 @@ import {
     TransportKind,
     State,
 } from 'vscode-languageclient/node';
+import { registerCompilerStages } from './compilerStages';
+import { registerTestExplorer } from './testExplorer';
 
 let client: LanguageClient | undefined;
 let serverStarting = false;
 let statusBarItem: vscode.StatusBarItem | undefined;
-let outputChannel: vscode.OutputChannel | undefined;
+let outputChannel: vscode.LogOutputChannel | undefined;
 
 /**
  * Create or update the status bar item.
@@ -55,7 +57,7 @@ function updateStatusBar(state: 'starting' | 'running' | 'stopped' | 'error', de
             break;
         case 'running':
             bar.text = '$(check) Adesh';
-            bar.tooltip = 'Adesh Language Server is running';
+            bar.tooltip = `Adesh Language Server ${detail ?? ''} is running`.replace('  ', ' ');
             bar.backgroundColor = undefined;
             break;
         case 'stopped':
@@ -75,8 +77,8 @@ function updateStatusBar(state: 'starting' | 'running' | 'stopped' | 'error', de
  * Search for the ALS binary in common locations.
  * Order of preference:
  * 1. User-configured `adesh.serverPath`
- * 2. Workspace `als/target/release/als`
- * 3. Workspace `als/target/debug/als`
+ * 2. Next to a configured `adesh.executablePath`, where the download puts it
+ * 3. A build of the compiler repository in the workspace
  * 4. `als` in PATH (system PATH lookup)
  */
 function findServerExecutable(): { command: string; args?: string[] } | undefined {
@@ -93,7 +95,11 @@ function findServerExecutable(): { command: string; args?: string[] } | undefine
         return { command: configuredPath };
     }
 
-    // 2 & 3. Look in workspace folders
+    const name = process.platform === 'win32' ? 'als.exe' : 'als';
+    const beside = path.join(path.dirname(compilerPath()), name);
+    if (path.isAbsolute(beside) && fs.existsSync(beside)) { return { command: beside }; }
+
+    // 3. Look in workspace folders
     const workspaceFolders = vscode.workspace.workspaceFolders;
     if (workspaceFolders) {
         for (const folder of workspaceFolders) {
@@ -156,34 +162,72 @@ function findServerExecutable(): { command: string; args?: string[] } | undefine
 function serverSettings(): Record<string, unknown> {
     const config = vscode.workspace.getConfiguration('adesh');
     const settings: Record<string, unknown> = {};
-    for (const group of ['format', 'borrowChecker', 'unsafe', 'inlayHints', 'completion', 'diagnostics', 'typeAssistance', 'codeLens']) {
+    for (const group of ['format', 'unsafe', 'inlayHints', 'completion', 'diagnostics', 'typeAssistance', 'codeLens']) {
         settings[group] = config.get(group, {});
     }
+    // The extension contributes the same snippets itself.
+    settings.completion = { ...(settings.completion as object), snippets: false };
     return settings;
 }
 
-async function runAdesh(uri: string | undefined, test: boolean, name?: string): Promise<void> {
+function compilerPath(): string {
+    return vscode.workspace.getConfiguration('adesh').get<string>('executablePath', '').trim() || 'adesh';
+}
+
+type Action = 'run' | 'test' | 'check';
+
+function adeshTask(action: Action, file: string, scope: vscode.WorkspaceFolder | vscode.TaskScope, testName?: string): vscode.Task {
+    const args: string[] = [action, file];
+    if (testName) { args.push('--test-name', testName, '--exact'); }
+    const task = new vscode.Task(
+        { type: 'adesh', action, file, ...(testName ? { testName } : {}) },
+        scope, testName ? `${action} ${testName}` : `${action} ${path.basename(file)}`, 'Adesh',
+        new vscode.ProcessExecution(compilerPath(), args, { cwd: path.dirname(file) }),
+        '$adesh',
+    );
+    if (action === 'check') { task.group = vscode.TaskGroup.Build; }
+    if (action === 'test') { task.group = vscode.TaskGroup.Test; }
+    return task;
+}
+
+async function runAdesh(uri: string | vscode.Uri | undefined, action: Action, name?: string): Promise<void> {
     if (!vscode.workspace.isTrusted) {
         vscode.window.showWarningMessage('Trust this workspace before running Adesh code.');
         return;
     }
-    const target = uri ? vscode.Uri.parse(uri) : vscode.window.activeTextEditor?.document.uri;
-    if (!target || target.scheme !== 'file' || !/\.(adesh|vy)$/i.test(target.fsPath)) { return; }
+    const target = typeof uri === 'string' ? vscode.Uri.parse(uri) : uri ?? vscode.window.activeTextEditor?.document.uri;
+    if (!target || target.scheme !== 'file' || !/\.(adesh|vy)$/i.test(target.fsPath)) {
+        vscode.window.showWarningMessage('Open an Adesh file first.');
+        return;
+    }
     const document = await vscode.workspace.openTextDocument(target);
     if (!(await document.save())) { return; }
-    const args = [test ? 'test' : 'run', target.fsPath];
-    if (test && name) { args.push('--test-name', name, '--exact'); }
-    const task = new vscode.Task(
-        { type: 'adesh', file: target.fsPath, test },
-        vscode.workspace.getWorkspaceFolder(target) || vscode.TaskScope.Workspace,
-        test ? 'Adesh test' : 'Adesh run', 'Adesh',
-        new vscode.ProcessExecution(vscode.workspace.getConfiguration('adesh').get<string>('executablePath', 'adesh'), args,
-            { cwd: path.dirname(target.fsPath) })
-    );
-    await vscode.tasks.executeTask(task);
+    const scope = vscode.workspace.getWorkspaceFolder(target) || vscode.TaskScope.Workspace;
+    await vscode.tasks.executeTask(adeshTask(action, target.fsPath, scope, name));
 }
+
+/** Offers the actions for the open file, and fills in those from tasks.json. */
+const taskProvider: vscode.TaskProvider = {
+    provideTasks() {
+        const document = vscode.window.activeTextEditor?.document;
+        if (document?.languageId !== 'adesh' || document.uri.scheme !== 'file') { return []; }
+        const scope = vscode.workspace.getWorkspaceFolder(document.uri) || vscode.TaskScope.Workspace;
+        return (['run', 'check', 'test'] as const).map(action => adeshTask(action, document.uri.fsPath, scope));
+    },
+    resolveTask(task) {
+        const { action, file, testName } = task.definition as { action?: Action; file?: string; testName?: string } & vscode.TaskDefinition;
+        if (!file || !action || !['run', 'check', 'test'].includes(action)) { return undefined; }
+        const folder = typeof task.scope === 'object' ? task.scope.uri.fsPath : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+        const resolved = path.resolve(folder ?? '.', file.replace('${workspaceFolder}', folder ?? '.'));
+        const filled = adeshTask(action, resolved, task.scope as vscode.WorkspaceFolder ?? vscode.TaskScope.Workspace, testName);
+        // VS Code matches the result by the definition it asked about.
+        filled.definition = task.definition;
+        return filled;
+    },
+};
+
 export function activate(context: vscode.ExtensionContext) {
-    outputChannel = vscode.window.createOutputChannel('Adesh Language Server');
+    outputChannel = vscode.window.createOutputChannel('Adesh Language Server', { log: true });
     context.subscriptions.push(outputChannel);
 
     outputChannel.appendLine('[Adesh] Extension activating...');
@@ -193,8 +237,10 @@ export function activate(context: vscode.ExtensionContext) {
     updateStatusBar('stopped');
 
     context.subscriptions.push(
-        vscode.commands.registerCommand('adesh.runFile', (uri?: string) => runAdesh(uri, false)),
-        vscode.commands.registerCommand('adesh.runTest', (uri?: string, name?: string) => runAdesh(uri, true, name)),
+        vscode.commands.registerCommand('adesh.runFile', (uri?: string | vscode.Uri) => runAdesh(uri, 'run')),
+        vscode.commands.registerCommand('adesh.checkFile', (uri?: string | vscode.Uri) => runAdesh(uri, 'check')),
+        vscode.tasks.registerTaskProvider('adesh', taskProvider),
+        vscode.commands.registerCommand('adesh.runTest', (uri?: string | vscode.Uri, name?: string) => runAdesh(uri, 'test', name)),
         vscode.commands.registerCommand('adesh.toggleInlayHints', async () => {
             const config = vscode.workspace.getConfiguration('adesh');
             await config.update('inlayHints.enabled', !config.get<boolean>('inlayHints.enabled', true), vscode.ConfigurationTarget.Global);
@@ -216,6 +262,9 @@ export function activate(context: vscode.ExtensionContext) {
             await vscode.commands.executeCommand('editor.action.showReferences', target, pos, locations);
         })
     );
+    registerTestExplorer(context, compilerPath);
+    registerCompilerStages(context, compilerPath);
+
     // Register commands
     context.subscriptions.push(
         vscode.commands.registerCommand('adesh.restartServer', async () => {
@@ -247,39 +296,6 @@ export function activate(context: vscode.ExtensionContext) {
     );
 
     context.subscriptions.push(
-        vscode.commands.registerCommand('adesh.showBorrowInfo', async () => {
-            const editor = vscode.window.activeTextEditor;
-            if (!editor || editor.document.languageId !== 'adesh') {
-                vscode.window.showWarningMessage('Open an Adesh file first.');
-                return;
-            }
-            // Trigger hover at the current position
-            await vscode.commands.executeCommand('editor.action.showHover');
-        })
-    );
-
-    context.subscriptions.push(
-        vscode.commands.registerCommand('adesh.showOwnershipGraph', async () => {
-            vscode.window.showInformationMessage(
-                'Ownership graph visualization requires the ALS with CFG analysis. Use "Adesh: Run Borrow Checker" for diagnostics.'
-            );
-        })
-    );
-
-    context.subscriptions.push(
-        vscode.commands.registerCommand('adesh.runBorrowCheck', async () => {
-            const editor = vscode.window.activeTextEditor;
-            if (!editor || editor.document.languageId !== 'adesh') {
-                vscode.window.showWarningMessage('Open an Adesh file first.');
-                return;
-            }
-            // Save the document to trigger diagnostics refresh
-            await editor.document.save();
-            vscode.window.showInformationMessage('Borrow checker: diagnostics refreshed.');
-        })
-    );
-
-    context.subscriptions.push(
         vscode.commands.registerCommand('adesh.toggleCompletion', () => {
             const config = vscode.workspace.getConfiguration('adesh');
             const current = config.get<boolean>('completion.enabled', true);
@@ -298,49 +314,6 @@ export function activate(context: vscode.ExtensionContext) {
             vscode.window.showInformationMessage(
                 `Adesh diagnostics ${!current ? 'enabled' : 'disabled'}`
             );
-        })
-    );
-
-    // ADL: Validate manifest command
-    context.subscriptions.push(
-        vscode.commands.registerCommand('adesh.validateAdl', async () => {
-            const editor = vscode.window.activeTextEditor;
-            if (!editor || editor.document.languageId !== 'adl') {
-                vscode.window.showWarningMessage('Open an ADL file first.');
-                return;
-            }
-            await editor.document.save();
-            vscode.window.showInformationMessage('ADL manifest validation triggered. Check the Problems panel for diagnostics.');
-        })
-    );
-
-    // ADL: Create lockfile template command
-    context.subscriptions.push(
-        vscode.commands.registerCommand('adesh.createLockfile', async () => {
-            const editor = vscode.window.activeTextEditor;
-            if (!editor) {
-                vscode.window.showWarningMessage('Open a project directory first.');
-                return;
-            }
-            const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
-            if (!workspaceFolder) {
-                vscode.window.showWarningMessage('Open a workspace folder first.');
-                return;
-            }
-            const lockfilePath = vscode.Uri.joinPath(workspaceFolder.uri, 'adesh.lock.adl');
-            const lockfileTemplate = `lock {
-  version = "1"
-  generated-at = "${new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')}"
-  compiler-version = "0.4.0"
-  adl-version = "0.4.0"
-  package-id = "${workspaceFolder.name}"
-  dependencies = []
-  signature = "0000000000000000"
-}
-`;
-            await vscode.workspace.fs.writeFile(lockfilePath, Buffer.from(lockfileTemplate, 'utf-8'));
-            await vscode.commands.executeCommand('vscode.open', lockfilePath);
-            vscode.window.showInformationMessage('Created adesh.lock.adl template.');
         })
     );
 
@@ -363,27 +336,20 @@ export function activate(context: vscode.ExtensionContext) {
                 value: '^1.0.0',
             });
             if (!version) return;
-            const text = editor.document.getText();
-            const lines = text.split('\n');
-            // Find [dependencies] section or add one
-            let depLineIndex = lines.findIndex(l => l.trim() === '[dependencies]');
-            if (depLineIndex === -1) {
-                // Add [dependencies] section at the end
-                lines.push('');
-                lines.push('[dependencies]');
-                depLineIndex = lines.length - 1;
+            const document = editor.document;
+            const lines = document.getText().split(/\r?\n/);
+            const isSection = (line: string) => line.trim().startsWith('[');
+            const section = lines.findIndex(line => line.trim() === '[dependencies]');
+            const entry = `${packageName} = "${version}"`;
+            let at = lines.length;
+            if (section !== -1) {
+                const next = lines.findIndex((line, i) => i > section && isSection(line));
+                if (next !== -1) { at = next; }
+                while (at > section + 1 && !lines[at - 1].trim()) { at -= 1; }
             }
-            // Find the end of the dependencies section
-            let insertIndex = depLineIndex + 1;
-            while (insertIndex < lines.length && !lines[insertIndex].trim().startsWith('[')) {
-                insertIndex++;
-            }
-            const depLine = `${packageName} = "${version}"`;
-            lines.splice(insertIndex, 0, depLine);
-            const newText = lines.join('\n');
-            await editor.edit(edit => {
-                edit.replace(new vscode.Range(0, 0, editor.document.lineCount, 0), newText);
-            });
+            const newText = section === -1 ? `\n\n[dependencies]\n${entry}\n` : `\n${entry}`;
+            const position = document.lineAt(Math.min(at, document.lineCount) - 1).range.end;
+            await editor.edit(edit => edit.insert(position, newText));
             vscode.window.showInformationMessage(`Added dependency: ${packageName} = "${version}"`);
         })
     );
@@ -483,7 +449,7 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
                 vscode.window.showErrorMessage(
                     'Adesh Language Server failed to initialize. ' +
                     'Check the output channel for details. ' +
-                    'Set "adesh.serverPath" to the ALS binary or build it with `cargo build --release` in the als/ directory.'
+                    'Set "adesh.serverPath" to the ALS binary.'
                 );
                 return false;
             },
@@ -535,7 +501,7 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
 
         try {
             await Promise.race([startPromise, timeoutPromise]);
-            updateStatusBar('running');
+            updateStatusBar('running', client.initializeResult?.serverInfo?.version);
             outputChannel?.appendLine('[Adesh] Language Server started successfully');
             context.subscriptions.push(client);
         } finally {
@@ -548,26 +514,21 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
         outputChannel?.appendLine(`[Adesh] Failed to start language server: ${message}`);
         updateStatusBar('error', message);
 
-        // Show a helpful warning with action buttons
+        // Only the compiler repository can build the server.
+        const source = vscode.workspace.workspaceFolders?.find(f => fs.existsSync(path.join(f.uri.fsPath, 'als', 'Cargo.toml')));
         const action = await vscode.window.showWarningMessage(
             `Adesh Language Server unavailable: ${message}`,
-            'Build Server',
+            ...(source ? ['Build Server'] : []),
             'Set Server Path',
             'Disable Server'
         );
 
-        if (action === 'Build Server') {
-            // Open a terminal to build the server
-            const terminal = vscode.window.createTerminal('Build ALS');
+        if (action === 'Build Server' && source) {
+            const terminal = vscode.window.createTerminal({ name: 'Build ALS', cwd: source.uri });
             terminal.show();
-            const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '.';
-            if (process.platform === 'win32') {
-                terminal.sendText(`cd "${workspacePath}\\als" && cargo build --release`);
-            } else {
-                terminal.sendText(`cd "${workspacePath}/als" && cargo build --release`);
-            }
+            terminal.sendText('cargo build -p als');
             vscode.window.showInformationMessage(
-                'After the build completes, run "Adesh: Restart Language Server" or reload the window.'
+                'After the build completes, run "Adesh: Restart Language Server".'
             );
         } else if (action === 'Set Server Path') {
             await vscode.commands.executeCommand('workbench.action.openSettings', 'adesh.serverPath');

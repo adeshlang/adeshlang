@@ -22,6 +22,7 @@
 //! - Source Actions:
 //!   - Organize Imports (`source.organizeImports`)
 
+use crate::catalog::catalog;
 use crate::document::Document;
 use crate::type_utils::{
     find_block_end_line, format_ty, infer_function_return_type, is_concrete_ty, stdlib_modules,
@@ -365,6 +366,33 @@ fn add_smart_import_actions(
                 import_stmt,
                 true,
             )));
+        } else if std_mod.exports.iter().any(|e| e.name == ident)
+            && catalog().is_whole_import_only(std_mod.name)
+        {
+            // The member is reached through the module, so both change.
+            let mut action = make_single_edit_action(
+                format!("Import \"{0}\" and use `{0}.{ident}`", std_mod.name),
+                CodeActionKind::QUICKFIX,
+                Some(vec![diag.clone()]),
+                &doc.uri,
+                diag.range,
+                format!("{}.{ident}", std_mod.name),
+                false,
+            );
+            let is_imported = index.imports.iter().any(|i| i.path == std_mod.name);
+            if let Some(edits) = action
+                .edit
+                .as_mut()
+                .and_then(|edit| edit.changes.as_mut())
+                .and_then(|changes| changes.get_mut(&doc.uri))
+                .filter(|_| !is_imported)
+            {
+                edits.push(TextEdit {
+                    range: Range::new(insert_pos, insert_pos),
+                    new_text: format!("import \"{}\";\n", std_mod.name),
+                });
+            }
+            actions.push(CodeActionOrCommand::CodeAction(action));
         } else if std_mod.exports.iter().any(|e| e.name == ident) {
             let import_stmt = format!("import {{ {} }} from \"{}\";\n", ident, std_mod.name);
             actions.push(CodeActionOrCommand::CodeAction(make_single_edit_action(

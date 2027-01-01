@@ -26,7 +26,7 @@ test('client settings, discovery, commands, and trusted process tasks', async ()
     const values = new Map([['server.enabled', true], ['inlayHints', { showParameterNames: false }]]);
     const folder = { uri: { fsPath: path.resolve('fixture') }, name: 'fixture' };
     const binary = path.join(folder.uri.fsPath, 'target', 'release', process.platform === 'win32' ? 'als.exe' : 'als');
-    let options, serverOptions, changeConfig;
+    let options, serverOptions, changeConfig, taskProvider;
     const disposable = { dispose() {} };
     const config = {
         get(key, fallback) { return values.has(key) ? values.get(key) : fallback; },
@@ -61,7 +61,11 @@ test('client settings, discovery, commands, and trusted process tasks', async ()
             registerCommand(name, callback) { commands.set(name, callback); return disposable; },
             async executeCommand() { return []; },
         },
-        tasks: { async executeTask(task) { tasks.push(task); } },
+        tasks: {
+            async executeTask(task) { tasks.push(task); },
+            registerTaskProvider(_type, provider) { taskProvider = provider; return disposable; },
+        },
+        TaskGroup: { Build: 1, Test: 2 },
         Uri: { parse() { return target; } },
         TaskScope: { Workspace: 1 }, StatusBarAlignment: { Right: 2 },
         ConfigurationTarget: { Global: 1 },
@@ -81,6 +85,7 @@ test('client settings, discovery, commands, and trusted process tasks', async ()
         require(name) {
             if (name === 'vscode') return vscode;
             if (name === 'vscode-languageclient/node') return { LanguageClient, TransportKind: { stdio: 0 }, State: {} };
+            if (name.startsWith('./')) return { registerTestExplorer() {}, registerCompilerStages() {} };
             if (name === 'fs') return { existsSync(candidate) { return candidate === binary; } };
             return require(name);
         },
@@ -89,6 +94,14 @@ test('client settings, discovery, commands, and trusted process tasks', async ()
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(serverOptions.run.command, binary);
     assert.equal(options.initializationOptions.adesh.inlayHints.showParameterNames, false);
+    assert.equal(options.initializationOptions.adesh.completion.snippets, false, 'the extension has its own');
+    const contributed = require('../package.json').contributes.commands.map(c => c.command);
+    for (const command of contributed.filter(c => c !== 'adesh.showCompilerStage')) {
+        assert.ok(commands.has(command), `${command} is offered but does nothing`);
+    }
+    const fromFile = taskProvider.resolveTask({ definition: { type: 'adesh', action: 'check', file: 'src/a.adesh' }, scope: folder });
+    assert.deepEqual(Array.from(fromFile.execution.args), ['check', path.join(folder.uri.fsPath, 'src', 'a.adesh')]);
+    assert.equal(taskProvider.resolveTask({ definition: { type: 'adesh', action: 'format', file: 'a' } }), undefined);
     for (const command of ['runFile', 'runTest', 'showReferences', 'showImplementations', 'organizeImports', 'toggleInlayHints']) {
         assert.ok(commands.has('adesh.' + command), command);
     }

@@ -1,63 +1,27 @@
-# ALS for Sublime Text
+# Adesh for Sublime Text
 
-AdeshLang Language Server support for Sublime Text using the LSP package.
+Highlighting for `.adesh` and `.adl` files, and the language server through the
+[LSP](https://packagecontrol.io/packages/LSP) package. Needs Sublime Text 4.
 
-## Features
+## Install
 
-- Syntax highlighting
-- Auto-completion
-- Hover information
-- Go-to-definition
-- Find references
-- Document symbols
-- Code formatting
-- Diagnostics (errors, warnings)
-- Semantic tokens (ownership/borrowing visualization)
-
-## Prerequisites
-
-1. **Sublime Text 4** (or Sublime Text 3 Build 3124+)
-2. **Package Control** - Install from [packagecontrol.io](https://packagecontrol.io/installation)
-
-## Installation
-
-### 1. Install LSP Package
-
-Open Command Palette (`Ctrl+Shift+P` or `Cmd+Shift+P`) and run:
-```
-Package Control: Install Package
-```
-
-Search for and install: **LSP**
-
-### 2. Install ALS
-
-Build the ALS language server:
+`als` comes with the Adesh download. From a checkout of this repository:
 
 ```bash
-cd als
-cargo build --release
+cargo build -p als
 ```
 
-Note the absolute path to the `als` binary.
+builds `target/debug/als`. Put it in `PATH`, or use its full path below.
 
-### 3. Configure LSP for AdeshLang
+1. Copy `Adesh.tmLanguage` and `Adl.tmLanguage` to an `Adesh` folder inside the
+   one that Preferences > Browse Packages opens.
+2. Install the LSP package with Package Control.
+3. Merge [`LSP.sublime-settings`](LSP.sublime-settings) into Preferences >
+   Package Settings > LSP > Settings. The [ALS README](../als/README.md#settings)
+   describes each server setting.
 
-Open LSP settings via Command Palette:
+`Adesh.tmLanguage` is written from the VS Code grammar. After changing that one:
+
+```bash
+python3 als-sublime/build_syntax.py
 ```
-Preferences: LSP Settings
-```
-
-Add the following to your LSP settings (available in this directory as `LSP.sublime-settings`).
-
-## Usage
-
-See full documentation in README.md
-
-The ALS server now completes native annotation types including `set`, `tuple`,
-`object`, `complex`, and fixed-width numeric types. Imaginary literals use the
-`5j` syntax.
-
-## License
-
-MIT License

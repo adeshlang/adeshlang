@@ -16,30 +16,68 @@ import { powerShell } from '@codemirror/legacy-modes/mode/powershell';
 import { toml } from '@codemirror/legacy-modes/mode/toml';
 import { sql } from '@codemirror/legacy-modes/mode/sql';
 
-const keywords = new Set('let const var fn fun func function class struct enum interface implements extend extern module use import from export as pub private public if else match case switch for while loop in break continue return throw try catch finally defer async await new self this static share strong weak unsafe region where yield spawn is and or not type void print'.split(' '));
-const types = new Set('int float string bool void char byte double any Int Int8 Int16 Int32 Int64 UInt UInt8 UInt16 UInt32 UInt64 Float Float32 Float64 Double String Bool Char Byte Void Any Self Option Result Vec Map Set Promise Channel'.split(' '));
+// BEGIN adesh keywords (checked against the compiler by als/tests/catalog.rs)
+export const ADESH_KEYWORDS = new Set('type abstract sealed interface implements struct enum let const fn return if else elif do while break continue jump extend extends extern private protected public pub super on for in of and or not instanceof typeof class new this self static constructor get set operator import as export from default try catch throw async await spawn match decorator readonly thread_local atomic raw vec region defer unsafe share strong weak alloc free compile runtime typecheck emit require proceed test ignore expect_fail'.split(' '));
+const ADESH_ATOMS = new Set('true false null'.split(' '));
+const ADESH_TYPES = new Set('int uint Int i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 float number bigint bool string char complex void any never'.split(' '));
+// END adesh keywords
 const adesh = StreamLanguage.define({
-  startState: () => ({ comment: false }),
+  startState: () => ({ comment: false, member: false, template: false, braces: [] as number[] }),
+  copyState: state => ({ ...state, braces: [...state.braces] }),
   token(stream, state) {
     if (state.comment) {
       if (stream.skipTo('*/')) { stream.match('*/'); state.comment = false; }
       else stream.skipToEnd();
       return 'comment';
     }
-    if (stream.eatSpace()) return null;
-    if (stream.match('//')) { stream.skipToEnd(); return 'comment'; }
-    if (stream.match('/*')) { state.comment = true; return 'comment'; }
-    if (stream.match(/"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|`(?:[^`\\]|\\.)*`?/)) return 'string';
-    if (stream.match(/@[\w]+/)) return 'meta';
-    if (stream.match(/\b(?:0[xX][\da-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)\b/)) return 'number';
-    if (stream.match('...')) return 'operator';
-    if (stream.match(/[A-Za-z_]\w*/)) {
-      const word = stream.current();
-      if (/^(true|false|null|none|Some|None|Ok|Err)$/.test(word)) return 'atom';
-      if (types.has(word)) return 'typeName';
-      return keywords.has(word) ? 'keyword' : stream.match(/^\s*\(/, false) ? 'function(variableName)' : 'variableName';
+    if (state.template) {
+      if (stream.match('${')) { state.template = false; state.braces.push(0); return 'punctuation'; }
+      while (!stream.eol()) {
+        if (stream.match('${', false)) return 'string';
+        const char = stream.next();
+        if (char === '\\') stream.next();
+        else if (char === '`') { state.template = false; return 'string'; }
+      }
+      return 'string';
     }
-    if (stream.match(/[+\-*/%=!<>|&?:]+/)) return 'operator';
+    if (stream.eatSpace()) return null;
+    if (stream.match('//') || stream.match(/^#(?!\[)/)) { stream.skipToEnd(); return 'comment'; }
+    if (stream.match('/*')) { state.comment = true; return 'comment'; }
+    const raw = stream.match(/^[rR](#*)"/) as RegExpMatchArray | null;
+    if (raw) {
+      if (stream.skipTo(`"${raw[1]}`)) stream.match(`"${raw[1]}`);
+      else stream.skipToEnd();
+      return 'string';
+    }
+    if (stream.match(/^"(?:[^"\\]|\\.)*"?|^'(?:\\.[^']*|[^'\\])'/)) return 'string';
+    if (stream.match('`')) { state.template = true; return 'string'; }
+    if (stream.match(/^@\w+/)) return 'meta';
+    if (stream.match(/^(?:0[xX][\da-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)(?:[iu](?:8|16|32|64|128)|f(?:32|64)|n|j)?\b/)) return 'number';
+    if (stream.match(/^\.\.[.=]?/)) return 'operator';
+    // A member may be named like a keyword: `value.type`.
+    if (stream.match(/^\??\.(?=[A-Za-z_])/)) { state.member = true; return 'punctuation'; }
+    if (state.member) {
+      state.member = false;
+      stream.match(/^\w+/);
+      return stream.match(/^\s*\(/, false) ? 'function(propertyName)' : 'propertyName';
+    }
+    if (stream.match(/^[A-Za-z_]\w*/)) {
+      const word = stream.current();
+      if (ADESH_ATOMS.has(word)) return word === 'null' ? 'null' : 'bool';
+      if (ADESH_TYPES.has(word)) return 'typeName';
+      if (ADESH_KEYWORDS.has(word)) return 'keyword';
+      if (stream.match(/^\s*\(/, false)) return /^[A-Z]/.test(word) ? 'typeName' : 'function(variableName)';
+      return /^[A-Z][a-z]/.test(word) ? 'typeName' : 'variableName';
+    }
+    if (state.braces.length) {
+      if (stream.match('{')) { state.braces[state.braces.length - 1]! += 1; return 'punctuation'; }
+      if (stream.match('}')) {
+        if (state.braces.at(-1) === 0) { state.braces.pop(); state.template = true; }
+        else state.braces[state.braces.length - 1]! -= 1;
+        return 'punctuation';
+      }
+    }
+    if (stream.match(/^[+\-*/%=!<>|&?:^~]+/)) return 'operator';
     stream.next();
     return null;
   },

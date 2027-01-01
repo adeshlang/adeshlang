@@ -34,6 +34,7 @@ pub mod hierarchy;
 mod hover;
 pub mod inlay_hints;
 mod names;
+pub mod reference;
 pub mod semantic_tokens;
 mod server;
 pub mod signature_help;

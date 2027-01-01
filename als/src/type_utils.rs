@@ -163,7 +163,7 @@ const DOCUMENTED_FUNCTIONS: &[BuiltinFnSpec] = &[
         return_type: "Array<int>",
         min_args: 1,
         max_args: Some(3),
-        doc: "Create a numeric range array.",
+        doc: "Create a range of numbers from `start` up to, but not including, `end`.",
     },
     BuiltinFnSpec {
         name: "map",
@@ -210,12 +210,12 @@ const DOCUMENTED_FUNCTIONS: &[BuiltinFnSpec] = &[
     },
     BuiltinFnSpec {
         name: "clock",
-        signature: "fn clock(): i64",
+        signature: "fn clock(): f64",
         params: &[],
-        return_type: "i64",
+        return_type: "f64",
         min_args: 0,
         max_args: Some(0),
-        doc: "Return a monotonic high-resolution timestamp in nanoseconds.",
+        doc: "Monotonic time in seconds.",
     },
     BuiltinFnSpec {
         name: "sleep",
@@ -224,7 +224,7 @@ const DOCUMENTED_FUNCTIONS: &[BuiltinFnSpec] = &[
         return_type: "void",
         min_args: 1,
         max_args: Some(1),
-        doc: "Pause execution for `ms` milliseconds.",
+        doc: "Return a promise that resolves after `ms` milliseconds.",
     },
     BuiltinFnSpec {
         name: "str",
@@ -242,7 +242,7 @@ const DOCUMENTED_FUNCTIONS: &[BuiltinFnSpec] = &[
         return_type: "int",
         min_args: 1,
         max_args: Some(1),
-        doc: "Convert a value to a 32-bit signed integer.",
+        doc: "Convert a value to an integer.",
     },
     BuiltinFnSpec {
         name: "float",
@@ -255,12 +255,12 @@ const DOCUMENTED_FUNCTIONS: &[BuiltinFnSpec] = &[
     },
     BuiltinFnSpec {
         name: "sizeof",
-        signature: "fn sizeof<T>(): int",
-        params: &[],
+        signature: "fn sizeof(value: any): int",
+        params: &[("value: any", "Value to measure")],
         return_type: "int",
-        min_args: 0,
+        min_args: 1,
         max_args: Some(1),
-        doc: "Return the size of a type in bytes.",
+        doc: "Return the size of a value in bytes.",
     },
 ];
 

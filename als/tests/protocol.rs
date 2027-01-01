@@ -445,3 +445,102 @@ fn workspace_disk_lifecycle_preserves_open_buffers() {
         json!([])
     );
 }
+
+fn complete(source: &str, line: u32, character: u32) -> Value {
+    request(
+        &mut server(source),
+        "textDocument/completion",
+        position(line, character),
+    )
+}
+
+#[test]
+fn completion_offers_what_fits_the_place() {
+    let after_at = complete("@\nfn f() { }\n", 0, 1);
+    let mut decorators = labels(&after_at);
+    decorators.sort_unstable();
+    let known: Vec<_> = als::catalog::catalog().decorators.keys().collect();
+    assert_eq!(decorators, known);
+
+    let types = complete("class Shape { }\nfn area(s: ): int { return 1; }\n", 1, 11);
+    assert!(labels(&types).contains(&"Shape") && labels(&types).contains(&"string"));
+    assert!(!labels(&types).contains(&"while"), "{types}");
+
+    assert_eq!(complete("// whi\n", 0, 6), json!([]));
+    assert_eq!(complete("let s = \"whi\";\n", 0, 12), json!([]));
+    assert!(labels(&complete("let s = `${whi}`;\n", 0, 14)).contains(&"while"));
+
+    let object = complete("let o = { a: tr };\n", 0, 15);
+    assert!(labels(&object).contains(&"true"), "{object}");
+
+    for word in ["mut", "yield", "where", "not", "expect_fail", "alignof"] {
+        let source = format!("{word}\n");
+        let found = complete(&source, 0, word.len() as u32);
+        assert!(!labels(&found).contains(&word), "{word} is offered");
+    }
+}
+
+#[test]
+fn a_standard_module_comes_with_its_import() {
+    let item = |source: &str, line, character| {
+        let found = complete(source, line, character);
+        let all = found.as_array().unwrap();
+        let module = all.iter().find(|i| i["label"] == "Math").cloned();
+        module.unwrap_or_else(|| panic!("{found}"))
+    };
+    let new = item("Mat\n", 0, 3);
+    assert_eq!(
+        new["additionalTextEdits"][0]["newText"],
+        "import \"Math\";\n"
+    );
+    let imported = item("import \"Math\";\nMat\n", 1, 3);
+    assert!(imported["additionalTextEdits"].is_null(), "{imported}");
+}
+
+#[test]
+fn a_module_without_named_imports_is_imported_whole() {
+    let mut s = AdeshLanguageServer::new();
+    let text = "import { sqrt } from \"Math\";\nprint(sqrt(9));\n";
+    let document = json!({"uri":URI,"languageId":"adesh","version":1,"text":text});
+    let params = json!({ "textDocument": document });
+    let sent = notify(&mut s, "textDocument/didOpen", params);
+    let report: String = sent.iter().map(|n| n.params.to_string()).collect();
+    assert!(report.contains("whole-module-import"), "{report}");
+
+    let mut s = server("print(sqrt(9));\n");
+    let range = json!({"start":{"line":0,"character":6},"end":{"line":0,"character":10}});
+    let actions = request(
+        &mut s,
+        "textDocument/codeAction",
+        json!({"textDocument":{"uri":URI},"range":range,"context":{"diagnostics":[
+            {"range":range,"severity":1,"code":"undefined-name","message":"Undefined name `sqrt`","source":"als"}
+        ]}}),
+    );
+    let all = actions.as_array().unwrap();
+    let action = all
+        .iter()
+        .find(|a| a["title"] == "Import \"Math\" and use `Math.sqrt`")
+        .unwrap_or_else(|| panic!("{actions}"));
+    let edits = &action["edit"]["changes"][URI];
+    assert_eq!(edits[0]["newText"], "Math.sqrt");
+    assert_eq!(edits[1]["newText"], "import \"Math\";\n");
+}
+
+#[test]
+fn library_sources_may_use_their_native_names() {
+    let report = |uri: &str| {
+        let text = "print(Encoding.nativeHex(1));\n";
+        let document = json!({"uri":uri,"languageId":"adesh","version":1,"text":text});
+        let mut s = AdeshLanguageServer::new();
+        let sent = notify(
+            &mut s,
+            "textDocument/didOpen",
+            json!({ "textDocument": document }),
+        );
+        sent.iter()
+            .map(|n| n.params.to_string())
+            .collect::<String>()
+    };
+    assert!(report("file:///C:/app/Encoding.adesh").contains("undefined-name"));
+    assert!(!report("file:///C:/adesh/src/stdlib/Encoding.adesh").contains("undefined-name"));
+}
