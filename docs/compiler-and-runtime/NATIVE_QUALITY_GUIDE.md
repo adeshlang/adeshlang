@@ -272,10 +272,13 @@ and measures time, and exits with 1 if a limit is exceeded. It needs `rustc` and
 | binary_trees | 14 | 41.31 | 1.7 |
 
 For a separate C and Rust comparison, run
-`python3 examples/perf/native_core/compare.py --adesh target/debug/adesh`.
-It checks outputs and reports interleaved median process times, including
-startup. Small differences can be noise. C uses the system compiler at
-`-O2` with FP contraction disabled. The comparison has no effect on the gate.
+`python3 examples/perf/native_core/compare.py --adesh target/debug/adesh --levels 0 1 2 3`.
+The default is O2. Each language gets the requested numeric level. The
+script checks numeric outputs and reports file sizes in bytes and
+interleaved median times including startup. C uses the system compiler
+with FP contraction disabled. C and Rust strip symbols at O1 and above.
+Libraries linked dynamically are outside the file-size count. The
+comparison has no effect on the gate.
 
 The count of `calls` went up from 74.62 to 78.26 on 2026-12-27, on purpose: a
 function that can call itself compares the stack pointer with a limit (two
@@ -345,6 +348,32 @@ log and name the cause. "Flaky" is not a cause.
 A change is **done** when its test failed before and passes now, the checks in
 2.3 pass, the gate passes, all engines agree or the difference is documented,
 and the report is written.
+
+### Native optimization profiles
+
+Use `adesh build program.adesh -o app -O2` or
+`adesh compile-aot program.adesh app -O2`. Both commands accept
+`-O0` through `-O3`, the lowercase aliases `-o0` through `-o3`, and
+`--opt O2`. A separate `-o` selects an output file for `build`.
+Without a level, `build` defaults to O3 and `compile-aot` to O2.
+
+| Level | Intended use |
+| --- | --- |
+| O0 | Debugging. Keep user code and symbols while discarding unreachable runtime archive sections. |
+| O1 | Basic optimization and section garbage collection. |
+| O2 | General optimized builds with safe identical code folding in the native linker. |
+| O3 | Speed, including more aggressive optimization and folding. |
+| Os, Oz | Prioritize code size. |
+
+Sizes need not decrease with the level. Inlining can increase them. Use
+`-g` to retain debug symbols. Explicit stripping takes precedence. The
+native linker omits discarded definitions from its resolved symbols and
+skips ordinary symbol tables in stripped ELF executables. Dynamic imports
+and relocations still use the loader tables. Shared libraries retain exports.
+
+The default Adesh backend emits ADOB for the built-in linker. For external
+LLVM linking use `adesh build program.adesh --codegen=cranelift --external-linker -O2 -o app`.
+The external toolchain and runtime must support the requested target.
 
 ## Release binary compaction
 
