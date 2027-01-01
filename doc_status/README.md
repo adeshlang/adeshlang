@@ -11,6 +11,7 @@ prompts that previously lived in the repository root and scattered inside `docs/
 - [CURRENT_STATE.md](CURRENT_STATE.md) — canonical, honest toolchain status
 - [ENGINEERING_HANDOFF.md](ENGINEERING_HANDOFF.md) — current engineering handoff
 - [prompt.md](prompt.md) — continuation prompt for ongoing native work
+- [TYPE_SIZE_AND_LIBRARY_PENDING.md](TYPE_SIZE_AND_LIBRARY_PENDING.md) — unfinished type, size, library, and review work after PR #122
 - [next.md](next.md) — short-term next steps
 - [adeshnext.md](adeshnext.md) — next milestone notes
 

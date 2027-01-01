@@ -1,3 +1,13 @@
+## Pending after the type and size change
+
+PR #122 landed the narrow integer widths, `typeof`, `sizeof`, and wrapping
+casts. The continuation list is
+[TYPE_SIZE_AND_LIBRARY_PENDING.md](TYPE_SIZE_AND_LIBRARY_PENDING.md).
+Library examples have not been checked on every engine. WASM `try`/`catch`
+is refused on the `095caa61` path recorded there. An older section below
+still describes an earlier WASM `try`/`catch` behavior. Release
+certification remains pending. No release build was run.
+
 ## P1 verification on PR #121
 
 Linux debug checks passed seeded backend and native differential tests, dynamic
