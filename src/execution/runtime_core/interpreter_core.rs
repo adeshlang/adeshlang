@@ -132,6 +132,21 @@ fn resolve_alias_name_for_object(
 
 pub(in crate::execution::runtime_core) fn cast_value(val: Value, target_ty: &str) -> Value {
     let target = target_ty.trim();
+    // Float casts use the whole BigInt. Reducing to 128 bits first made
+    // `2^128n as f64` equal 0.
+    if matches!(target, "f32" | "f64" | "float" | "number")
+        && let Value::BigInt(n) = &val
+    {
+        use num_traits::ToPrimitive;
+        let converted = n.to_f64().unwrap_or(f64::INFINITY);
+        return if target == "f32" {
+            Value::F32(converted as f32)
+        } else if target == "number" {
+            Value::Number(converted)
+        } else {
+            Value::F64(converted)
+        };
+    }
     if target.starts_with('[') && target.ends_with(']') {
         let inner = target[1..target.len() - 1].trim();
         let elem_target = if let Some(idx) = inner.find(';') {
@@ -168,7 +183,12 @@ pub(in crate::execution::runtime_core) fn cast_value(val: Value, target_ty: &str
     let input = match &val {
         // A whole Number is an integer literal. Integer casts wrap; only
         // explicit floats saturate, matching the native engines.
-        Value::Number(n) if n.is_finite() && n.fract() == 0.0 && *n >= i128::MIN as f64 && *n <= u128::MAX as f64 => {
+        Value::Number(n)
+            if n.is_finite()
+                && n.fract() == 0.0
+                && *n >= i128::MIN as f64
+                && *n <= u128::MAX as f64 =>
+        {
             if *n < 0.0 {
                 NumInput::Signed(*n as i128)
             } else {

@@ -193,23 +193,35 @@ fn bitwise_width(
     left: Option<&AotValueType>,
     right: Option<&AotValueType>,
 ) -> (u32, bool, AotValueType) {
-    let wide = |ty: Option<&AotValueType>| {
-        matches!(
-            ty,
-            None | Some(
-                AotValueType::Int
-                    | AotValueType::I64
-                    | AotValueType::U64
-                    | AotValueType::Handle
-            )
-        )
+    let declared = |ty: Option<&AotValueType>| match ty {
+        Some(
+            tag @ (AotValueType::U8
+            | AotValueType::U16
+            | AotValueType::U32
+            | AotValueType::U64
+            | AotValueType::I8
+            | AotValueType::I16
+            | AotValueType::I32
+            | AotValueType::I64),
+        ) => native_width(Some(tag)).map(|(width, signed)| (width, signed, tag.clone())),
+        _ => None,
     };
-    if wide(left) || wide(right) {
-        (64, true, AotValueType::I64)
-    } else {
-        let (width, signed) = native_width(left).unwrap_or((64, true));
-        let tag = left.cloned().unwrap_or(AotValueType::I64);
-        (width, signed, tag)
+    // A declared width wins over an untyped operand. `~` of a `u8` is the
+    // complement in 8 bits, and `u64 ^` a large literal stays unsigned.
+    // A 64-bit mask used by a cast is itself `i64`, so both sides stay 64-bit.
+    match (declared(left), declared(right)) {
+        (Some(left), Some(right)) if left.0 < 64 && right.0 == 64 => right,
+        (Some(left), Some(right)) if right.0 < 64 && left.0 == 64 => left,
+        (Some(left), Some(right)) if !left.1 || !right.1 => {
+            if left.0 >= right.0 {
+                (left.0, false, if left.1 { right.2 } else { left.2 })
+            } else {
+                (right.0, false, if right.1 { left.2 } else { right.2 })
+            }
+        }
+        (Some(left), _) => left,
+        (_, Some(right)) => right,
+        _ => (64, true, AotValueType::I64),
     }
 }
 

@@ -2232,7 +2232,25 @@ impl<'a> FunctionLoweringContext<'a> {
         if self.scope.unannotated_globals.contains(name)
             && let Some(assigned) = value_ty
         {
-            self.global_type_override.insert(name.to_string(), assigned);
+            let current = self.global_type_override.get(name).cloned().or(ty);
+            let same_word =
+                Self::raw_word_integer(current.as_ref()) && Self::raw_word_integer(Some(&assigned));
+            let range_integer = self.integer_range_globals.contains(name)
+                && Self::raw_word_integer(Some(&assigned));
+            let same_float = !range_integer
+                && is_float_type(current.as_ref())
+                && (is_float_type(Some(&assigned)) || Self::raw_word_integer(Some(&assigned)));
+            let next = if range_integer {
+                HirType::Int
+            } else if same_float {
+                current.clone().unwrap_or(assigned)
+            } else if same_word || current.as_ref() == Some(&assigned) {
+                assigned
+            } else {
+                // The stored word is a handle once the type changes.
+                HirType::Any
+            };
+            self.global_type_override.insert(name.to_string(), next);
         }
     }
 

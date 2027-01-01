@@ -1008,7 +1008,10 @@ pub extern "C" fn aot_word_of_kind(value: u64, kind: u64) -> u64 {
             | RuntimeValue::U64(_)
             | RuntimeValue::U32(_)
             | RuntimeValue::U16(_)
-            | RuntimeValue::U8(_) => true,
+            | RuntimeValue::U8(_)
+            | RuntimeValue::I128(_)
+            | RuntimeValue::U128(_)
+            | RuntimeValue::BigInt(_) => true,
             _ => false,
         });
         let is_untyped = kind == self::kind::BORROWED;
@@ -1033,6 +1036,8 @@ fn whole_number(value: &RuntimeValue) -> Option<i128> {
         RuntimeValue::U16(n) => i128::from(*n),
         RuntimeValue::U8(n) => i128::from(*n),
         RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => *n,
+        RuntimeValue::U128(n) => i128::try_from(*n).ok()?,
+        RuntimeValue::WideBigInt(_) => return None,
         RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => {
             let n = value.as_f64()?;
             // Beyond this, the cast below would saturate.
@@ -1192,7 +1197,8 @@ pub fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Option<u64>
             | RuntimeValue::I32(_)
             | RuntimeValue::I16(_)
             | RuntimeValue::I8(_)
-            | RuntimeValue::I128(_) => {
+            | RuntimeValue::I128(_)
+            | RuntimeValue::BigInt(_) => {
                 let n = whole_number(value).expect("integer variant");
                 if kind == kind::U128 && n < 0 {
                     Err(format!("Value {n} out of range for u128"))
@@ -1234,6 +1240,7 @@ pub fn narrow_field_value(value: &RuntimeValue, kind: u64) -> Result<Option<u64>
         | RuntimeValue::U16(_)
         | RuntimeValue::U8(_)
         | RuntimeValue::I128(_)
+        | RuntimeValue::BigInt(_)
         | RuntimeValue::Float(_)
         | RuntimeValue::F64(_)
         | RuntimeValue::F32(_) => to_declared(value, kind).map(Some),

@@ -61,11 +61,9 @@ pub(crate) fn runtime_int(args: &[RuntimeValue]) -> RuntimeValue {
         return RuntimeValue::Int(0);
     }
     match &args[0] {
-        RuntimeValue::Int(n) => RuntimeValue::Int(*n),
-        RuntimeValue::Float(n) => RuntimeValue::Int(*n as i64),
-        RuntimeValue::Bool(b) => RuntimeValue::Int(if *b { 1 } else { 0 }),
         RuntimeValue::String(s) => RuntimeValue::Int(s.parse::<i64>().unwrap_or(0)),
-        _ => RuntimeValue::Int(0),
+        RuntimeValue::Bool(b) => RuntimeValue::Int(if *b { 1 } else { 0 }),
+        other => RuntimeValue::Int(other.as_int().unwrap_or(0)),
     }
 }
 
@@ -76,15 +74,9 @@ pub(crate) fn runtime_float(args: &[RuntimeValue]) -> RuntimeValue {
         return RuntimeValue::Float(0.0);
     }
     match &args[0] {
-        RuntimeValue::Int(n) => RuntimeValue::Float(*n as f64),
-        RuntimeValue::Float(n) => RuntimeValue::Float(*n),
-        RuntimeValue::Bool(b) => RuntimeValue::Float(if *b { 1.0 } else { 0.0 }),
         RuntimeValue::String(s) => RuntimeValue::Float(s.parse::<f64>().unwrap_or(0.0)),
-        RuntimeValue::BigInt(bi) => {
-            use num_traits::ToPrimitive;
-            RuntimeValue::Float(bi.to_f64().unwrap_or(0.0))
-        }
-        _ => RuntimeValue::Float(0.0),
+        RuntimeValue::Bool(b) => RuntimeValue::Float(if *b { 1.0 } else { 0.0 }),
+        other => RuntimeValue::Float(other.as_float().unwrap_or(0.0)),
     }
 }
 

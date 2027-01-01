@@ -97,6 +97,65 @@ pub(super) fn requires_folding(callee: &Expr, args: &[Expr]) -> bool {
     })
 }
 
+pub(super) fn function_prints(name: &str) -> bool {
+    fn stmt_prints(stmt: &Stmt) -> bool {
+        match &stmt.kind {
+            StmtKind::ExprStmt(expr) => expr_prints(expr),
+            StmtKind::Block(body) => body.iter().any(stmt_prints),
+            StmtKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                stmt_prints(then_branch)
+                    || else_branch
+                        .as_ref()
+                        .is_some_and(|branch| stmt_prints(branch))
+            }
+            StmtKind::While { body, .. } | StmtKind::ForIn { body, .. } => stmt_prints(body),
+            StmtKind::Return(Some(expr)) => expr_prints(expr),
+            _ => false,
+        }
+    }
+    fn expr_prints(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Call(callee, args, _) => {
+                matches!(&callee.kind, ExprKind::Variable(name) if name == "print" || name == "println")
+                    || args.iter().any(expr_prints)
+                    || expr_prints(callee)
+            }
+            ExprKind::Unary(_, inner) | ExprKind::Cast(inner, _) => expr_prints(inner),
+            ExprKind::Binary(left, _, right) => expr_prints(left) || expr_prints(right),
+            _ => false,
+        }
+    }
+    FUNCTIONS.with(|functions| {
+        functions
+            .borrow()
+            .get(name)
+            .is_some_and(|function| function.body.iter().any(stmt_prints))
+    })
+}
+
+pub(super) fn function_param_types(name: &str) -> Vec<(String, String)> {
+    FUNCTIONS.with(|functions| {
+        functions
+            .borrow()
+            .get(name)
+            .map(|function| {
+                function
+                    .params
+                    .iter()
+                    .filter_map(|(param, _, ty)| {
+                        ty.as_ref()
+                            .map(|ty| (param.trim_start_matches("...").to_string(), ty.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
 pub(super) fn call(
     callee: &Expr,
     args: &[Expr],
@@ -121,6 +180,20 @@ pub(super) fn call(
         _ => return None,
     };
     let function = FUNCTIONS.with(|functions| functions.borrow().get(&key).cloned())?;
+    let saved_types =
+        super::compiler::replace_wasm_fn_types(super::compiler::wasm_function_param_types(&key));
+    let folded = fold_registered_call(&key, function, receiver, args, caller);
+    super::compiler::replace_wasm_fn_types(saved_types);
+    folded
+}
+
+fn fold_registered_call(
+    key: &str,
+    function: Function,
+    receiver: Option<Value>,
+    args: &[Expr],
+    caller: &FastMap<String, Value>,
+) -> Option<(Value, Vec<Stmt>)> {
     let mut values = Vec::new();
     for arg in args {
         if let ExprKind::Spread(inner) = &arg.kind {
@@ -366,37 +439,37 @@ fn run(
                         // Nested user calls are allowed when they fold cleanly.
                         expr_to_value_env(e, env)?;
                     } else {
-                    let mut literals = Vec::new();
-                    for arg in args {
-                        // Keep option maps as AST maps so the normal print
-                        // emitter still applies separators, styles and endings.
-                        let kind = if let ExprKind::Object(entries) = &arg.kind {
-                            if entries.iter().any(|(k, _)| k == "file") {
-                                return None;
-                            }
-                            ExprKind::Object(
-                                entries
-                                    .iter()
-                                    .map(|(k, v)| {
-                                        Some((k.clone(), literal(expr_to_value_env(v, env)?)))
-                                    })
-                                    .collect::<Option<Vec<_>>>()?,
-                            )
-                        } else {
-                            ExprKind::Literal(expr_to_value_env(arg, env)?)
-                        };
-                        literals.push(Expr {
-                            kind,
-                            span: arg.span.clone(),
+                        let mut literals = Vec::new();
+                        for arg in args {
+                            // Keep option maps as AST maps so the normal print
+                            // emitter still applies separators, styles and endings.
+                            let kind = if let ExprKind::Object(entries) = &arg.kind {
+                                if entries.iter().any(|(k, _)| k == "file") {
+                                    return None;
+                                }
+                                ExprKind::Object(
+                                    entries
+                                        .iter()
+                                        .map(|(k, v)| {
+                                            Some((k.clone(), literal(expr_to_value_env(v, env)?)))
+                                        })
+                                        .collect::<Option<Vec<_>>>()?,
+                                )
+                            } else {
+                                ExprKind::Literal(expr_to_value_env(arg, env)?)
+                            };
+                            literals.push(Expr {
+                                kind,
+                                span: arg.span.clone(),
+                            });
+                        }
+                        prints.push(Stmt {
+                            kind: StmtKind::ExprStmt(Expr {
+                                kind: ExprKind::Call(callee.clone(), literals, vec![]),
+                                span: e.span.clone(),
+                            }),
+                            span: stmt.span.clone(),
                         });
-                    }
-                    prints.push(Stmt {
-                        kind: StmtKind::ExprStmt(Expr {
-                            kind: ExprKind::Call(callee.clone(), literals, vec![]),
-                            span: e.span.clone(),
-                        }),
-                        span: stmt.span.clone(),
-                    });
                     }
                 }
                 _ => return None,

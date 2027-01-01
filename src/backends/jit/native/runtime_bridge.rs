@@ -825,6 +825,40 @@ pub extern "C" fn jit_wrap_u64(value: i64) -> u64 {
     store_value(RuntimeValue::U64(value as u64))
 }
 
+/// Create a RuntimeValue handle from the low word of a u128.
+/// A value that is already a handle keeps both words.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_wrap_u128(value: i64) -> u64 {
+    let word = value as u64;
+    if adesh_runtime::is_handle_tagged(word) && get_value(word).is_some() {
+        return word;
+    }
+    store_value(RuntimeValue::U128(word as u128))
+}
+
+/// Create a RuntimeValue handle from the low word of an i128.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_wrap_i128(value: i64) -> u64 {
+    let word = value as u64;
+    if adesh_runtime::is_handle_tagged(word) && get_value(word).is_some() {
+        return word;
+    }
+    store_value(RuntimeValue::I128(value as i128))
+}
+
+/// Box a `u128` from its low and high words.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_make_u128(lo: u64, hi: u64) -> u64 {
+    store_value(RuntimeValue::U128(((hi as u128) << 64) | lo as u128))
+}
+
+/// Box an `i128` from its low and high words.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_make_i128(lo: u64, hi: u64) -> u64 {
+    let bits = ((hi as u128) << 64) | lo as u128;
+    store_value(RuntimeValue::I128(bits as i128))
+}
+
 /// Create a RuntimeValue handle from an f32
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_wrap_f32(value: f64) -> u64 {
@@ -1030,17 +1064,14 @@ pub extern "C" fn jit_bigint_low_word(handle: u64) -> u64 {
     let number = runtime_value_to_bigint(get_value(handle).unwrap_or(RuntimeValue::Null));
     use num_traits::ToPrimitive;
     number.to_i128().map(|n| n as u64).unwrap_or_else(|| {
-        number
-            .to_u128()
-            .map(|n| n as u64)
-            .unwrap_or_else(|| {
-                let bytes = number.to_signed_bytes_le();
-                let mut low = 0u64;
-                for (i, byte) in bytes.iter().take(8).enumerate() {
-                    low |= u64::from(*byte) << (8 * i);
-                }
-                low
-            })
+        number.to_u128().map(|n| n as u64).unwrap_or_else(|| {
+            let bytes = number.to_signed_bytes_le();
+            let mut low = 0u64;
+            for (i, byte) in bytes.iter().take(8).enumerate() {
+                low |= u64::from(*byte) << (8 * i);
+            }
+            low
+        })
     })
 }
 
@@ -1116,6 +1147,106 @@ pub extern "C" fn jit_bigint_from_str(ptr: i64) -> u64 {
         .and_then(|text| text.trim().parse::<num_bigint::BigInt>().ok())
         .unwrap_or_else(|| num_bigint::BigInt::from(0i64));
     store_value(RuntimeValue::BigInt(bi))
+}
+
+fn wide_operand(raw: u64) -> Option<(u128, bool)> {
+    match unpack_jit_arg(raw) {
+        RuntimeValue::U128(n) => Some((n, false)),
+        RuntimeValue::I128(n) => Some((n as u128, true)),
+        RuntimeValue::U64(n) => Some((u128::from(n), false)),
+        RuntimeValue::U32(n) => Some((u128::from(n), false)),
+        RuntimeValue::U16(n) => Some((u128::from(n), false)),
+        RuntimeValue::U8(n) => Some((u128::from(n), false)),
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) if n >= 0 => Some((n as u128, false)),
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => Some((n as u128, true)),
+        RuntimeValue::I32(n) => Some((n as u128, true)),
+        RuntimeValue::I16(n) => Some((n as u128, true)),
+        RuntimeValue::I8(n) => Some((n as u128, true)),
+        _ => None,
+    }
+}
+
+fn wide_is_signed(lhs: u64, rhs: u64) -> bool {
+    let unsigned = |raw: u64| matches!(unpack_jit_arg(raw), RuntimeValue::U128(_));
+    if unsigned(lhs) || unsigned(rhs) {
+        return false;
+    }
+    matches!(
+        unpack_jit_arg(lhs),
+        RuntimeValue::I128(_)
+            | RuntimeValue::I64(_)
+            | RuntimeValue::Int(_)
+            | RuntimeValue::I32(_)
+            | RuntimeValue::I16(_)
+            | RuntimeValue::I8(_)
+    ) || matches!(
+        unpack_jit_arg(rhs),
+        RuntimeValue::I128(_)
+            | RuntimeValue::I64(_)
+            | RuntimeValue::Int(_)
+            | RuntimeValue::I32(_)
+            | RuntimeValue::I16(_)
+            | RuntimeValue::I8(_)
+    )
+}
+
+fn jit_wide_arith(lhs: u64, rhs: u64, op: u64, signed: bool) -> u64 {
+    let Some((left, left_signed)) = wide_operand(lhs) else {
+        set_pending_exception("integer overflow".to_string());
+        return 0;
+    };
+    let Some((right, right_signed)) = wide_operand(rhs) else {
+        set_pending_exception("integer overflow".to_string());
+        return 0;
+    };
+    let signed = signed || left_signed || right_signed;
+    if signed {
+        let left = left as i128;
+        let right = right as i128;
+        let result = match op {
+            0 => left.checked_add(right),
+            1 => left.checked_sub(right),
+            _ => left.checked_mul(right),
+        };
+        match result {
+            Some(n) => store_value(RuntimeValue::I128(n)),
+            None => {
+                set_pending_exception("integer overflow".to_string());
+                0
+            }
+        }
+    } else {
+        let result = match op {
+            0 => left.checked_add(right),
+            1 => left.checked_sub(right),
+            _ => left.checked_mul(right),
+        };
+        match result {
+            Some(n) => store_value(RuntimeValue::U128(n)),
+            None => {
+                set_pending_exception("integer overflow".to_string());
+                0
+            }
+        }
+    }
+}
+
+/// Add two `u128` or `i128` values. Overflow raises `integer overflow`.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_wide_add(lhs: u64, rhs: u64) -> u64 {
+    jit_wide_arith(lhs, rhs, 0, wide_is_signed(lhs, rhs))
+}
+
+/// Subtract two `u128` or `i128` values. Overflow raises `integer overflow`.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_wide_sub(lhs: u64, rhs: u64) -> u64 {
+    jit_wide_arith(lhs, rhs, 1, wide_is_signed(lhs, rhs))
+}
+
+/// Multiply two `u128` or `i128` values. Overflow raises `integer overflow`.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_wide_mul(lhs: u64, rhs: u64) -> u64 {
+    jit_wide_arith(lhs, rhs, 2, wide_is_signed(lhs, rhs))
 }
 
 #[unsafe(no_mangle)]
@@ -5326,6 +5457,29 @@ pub extern "C" fn jit_unwrap_i64(handle: u64) -> i64 {
     }
 }
 
+/// Low 64 bits of a boxed integer. A cast such as `1u128 as u8` wraps these
+/// bits; the handle itself is not the number.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_unwrap_low64(handle: u64) -> i64 {
+    if !adesh_runtime::is_handle_tagged(handle) {
+        return handle as i64;
+    }
+    match get_value(handle).unwrap_or(RuntimeValue::Null) {
+        RuntimeValue::U128(n) => n as u64 as i64,
+        RuntimeValue::I128(n) => n as u64 as i64,
+        RuntimeValue::BigInt(n) => {
+            use num_traits::ToPrimitive;
+            n.to_i64()
+                .or_else(|| n.to_u64().map(|word| word as i64))
+                .unwrap_or_else(|| {
+                    let mask = num_bigint::BigInt::from(u64::MAX);
+                    (&n & mask).to_u64().unwrap_or(0) as i64
+                })
+        }
+        other => runtime_value_as_i64(&other).unwrap_or(0),
+    }
+}
+
 /// Unwrap a managed handle to raw `i64` bits ONLY if it holds an integer
 /// `RuntimeValue`; otherwise return `handle` unchanged (preserving String,
 /// Object, Array, Float, Bool, etc. handles).
@@ -5489,15 +5643,34 @@ fn untyped_order(left: u64, right: u64, comparison: fn(&[RuntimeValue]) -> Runti
     matches!(comparison(&values), RuntimeValue::Bool(true)) as u64
 }
 
+fn wide_untyped(left: u64, right: u64) -> bool {
+    matches!(
+        unpack_jit_arg(left),
+        RuntimeValue::U128(_) | RuntimeValue::I128(_)
+    ) || matches!(
+        unpack_jit_arg(right),
+        RuntimeValue::U128(_) | RuntimeValue::I128(_)
+    )
+}
+
 pub extern "C" fn jit_untyped_add(left: u64, right: u64) -> u64 {
+    if wide_untyped(left, right) {
+        return jit_wide_add(left, right);
+    }
     untyped_number(left, right, |args| Ok(math::runtime_add(args)))
 }
 
 pub extern "C" fn jit_untyped_sub(left: u64, right: u64) -> u64 {
+    if wide_untyped(left, right) {
+        return jit_wide_sub(left, right);
+    }
     untyped_number(left, right, |args| Ok(math::runtime_sub(args)))
 }
 
 pub extern "C" fn jit_untyped_mul(left: u64, right: u64) -> u64 {
+    if wide_untyped(left, right) {
+        return jit_wide_mul(left, right);
+    }
     untyped_number(left, right, |args| Ok(math::runtime_mul(args)))
 }
 
@@ -5590,6 +5763,10 @@ fn runtime_value_as_i64(v: &RuntimeValue) -> Option<i64> {
             }
         }
         RuntimeValue::I128(n) => i64::try_from(*n).ok(),
+        RuntimeValue::BigInt(n) => {
+            use num_traits::ToPrimitive;
+            n.to_i64().or_else(|| n.to_u64().map(|word| word as i64))
+        }
         RuntimeValue::Bool(b) => Some(if *b { 1 } else { 0 }),
         RuntimeValue::Float(f) if f.fract() == 0.0 && f.is_finite() => Some(*f as i64),
         RuntimeValue::F32(f) if f.fract() == 0.0 && f.is_finite() => Some(*f as i64),
@@ -5700,6 +5877,21 @@ pub extern "C" fn jit_length(handle: u64) -> i64 {
 pub extern "C" fn jit_to_number(value: u64, how: u64) -> u64 {
     use adesh_runtime::RuntimeValue as Value;
     let held = unpack_jit_arg(value);
+    let kind = how & !adesh_runtime::native_abi::RANGE_BOUND;
+    // A float cast uses the whole integer. Reducing to 64 bits first turned
+    // `9007199254740993n as f64` into the handle bits, and lost values past u64.
+    if matches!(
+        kind,
+        adesh_runtime::words::kind::F64 | adesh_runtime::words::kind::F32
+    ) && let Some(number) = held.as_float()
+    {
+        let bits = if kind == adesh_runtime::words::kind::F32 {
+            f64::from(number as f32).to_bits()
+        } else {
+            number.to_bits()
+        };
+        return bits;
+    }
     let number = match &held {
         RuntimeValue::Float(n) | RuntimeValue::F64(n) => Value::F64(*n),
         RuntimeValue::F32(n) => Value::F32(*n),
@@ -6755,6 +6947,10 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_wrap_u16", jit_wrap_u16 as *const u8),
         ("jit_wrap_u32", jit_wrap_u32 as *const u8),
         ("jit_wrap_u64", jit_wrap_u64 as *const u8),
+        ("jit_wrap_u128", jit_wrap_u128 as *const u8),
+        ("jit_wrap_i128", jit_wrap_i128 as *const u8),
+        ("jit_make_u128", jit_make_u128 as *const u8),
+        ("jit_make_i128", jit_make_i128 as *const u8),
         ("jit_wrap_f32", jit_wrap_f32 as *const u8),
         ("jit_wrap_f64", jit_wrap_f64 as *const u8),
         ("jit_wrap_bool", jit_wrap_bool as *const u8),
@@ -6938,6 +7134,7 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_ptr_get_index", jit_ptr_get_index as *const u8),
         ("jit_ptr_set_index", jit_ptr_set_index as *const u8),
         ("jit_unwrap_i64", jit_unwrap_i64 as *const u8),
+        ("jit_unwrap_low64", jit_unwrap_low64 as *const u8),
         ("jit_to_number", jit_to_number as *const u8),
         ("jit_count_or_field", jit_count_or_field as *const u8),
         ("jit_unwrap_if_int", jit_unwrap_if_int as *const u8),
@@ -6952,6 +7149,9 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ),
         ("jit_unwrap_f64", jit_unwrap_f64 as *const u8),
         ("jit_bigint_from_str", jit_bigint_from_str as *const u8),
+        ("jit_wide_add", jit_wide_add as *const u8),
+        ("jit_wide_sub", jit_wide_sub as *const u8),
+        ("jit_wide_mul", jit_wide_mul as *const u8),
         ("jit_bigint_add", jit_bigint_add as *const u8),
         ("jit_bigint_sub", jit_bigint_sub as *const u8),
         ("jit_bigint_mul", jit_bigint_mul as *const u8),

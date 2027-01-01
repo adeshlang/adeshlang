@@ -911,6 +911,7 @@ pub(super) fn lower_hir_function(
     };
     func.has_rest_param = has_rest_param;
     func.is_string_return = matches!(hir_func.ret_type.as_ref(), Some(HirType::String));
+    func.int_return = matches!(hir_func.ret_type.as_ref(), Some(HirType::Int));
     for (name, ty, _) in &hir_func.params {
         if matches!(ty.as_ref(), Some(HirType::String)) {
             func.string_params
@@ -1114,11 +1115,7 @@ pub(super) fn lower_hir_function(
     }
     // Clear all defer scopes to release memory (scopes are no longer needed)
     ctx.defer_scopes.clear();
-    func.static_types = ctx
-        .value_types
-        .iter()
-        .map(|(id, ty)| (*id, *ty))
-        .collect();
+    func.static_types = ctx.value_types.iter().map(|(id, ty)| (*id, *ty)).collect();
 
     // An early return on another branch does not terminate this path.
     if !is_block_terminated(&func, ctx.current_block) {

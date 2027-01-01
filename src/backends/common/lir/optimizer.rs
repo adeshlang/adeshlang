@@ -118,13 +118,11 @@ impl LirOptimizer {
                         }
                         // A widening cast is a copy of the bits and a new type.
                         // Aliasing it would make `typeof(1u8 as u64)` report `u8`.
-                        let type_changes = match (
-                            static_types.get(&dst),
-                            static_types.get(&root_src),
-                        ) {
-                            (Some(dst_ty), Some(src_ty)) => dst_ty != src_ty,
-                            _ => false,
-                        };
+                        let type_changes =
+                            match (static_types.get(&dst), static_types.get(&root_src)) {
+                                (Some(dst_ty), Some(src_ty)) => dst_ty != src_ty,
+                                _ => false,
+                            };
                         if !type_changes {
                             aliases.insert(dst, root_src);
                         }

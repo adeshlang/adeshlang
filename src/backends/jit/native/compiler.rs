@@ -180,6 +180,8 @@ pub struct NativeJitCompiler {
         HashMap<String, (crate::backends::common::lir::LirType, Option<Vec<usize>>)>,
     /// Map of function name -> parameter LIR types (for boxing scalar args to Ptr params)
     function_param_types: HashMap<String, Vec<crate::backends::common::lir::LirType>>,
+    /// Functions declared to return `int`. The result keeps the value's width.
+    int_return_functions: std::collections::HashSet<String>,
 }
 #[allow(unused)]
 #[derive(Debug, Clone, Default)]
@@ -318,6 +320,7 @@ impl NativeJitCompiler {
             format_strings: HashMap::new(),
             function_return_types: HashMap::new(),
             function_param_types: HashMap::new(),
+            int_return_functions: std::collections::HashSet::new(),
         })
     }
 
@@ -340,6 +343,12 @@ impl NativeJitCompiler {
             .functions
             .iter()
             .map(|f| (f.name.clone(), (f.ret_type, string_sources(f))))
+            .collect();
+        self.int_return_functions = lir_module
+            .functions
+            .iter()
+            .filter(|f| f.int_return)
+            .map(|f| f.name.clone())
             .collect();
         self.function_param_types = lir_module
             .functions
@@ -477,12 +486,9 @@ impl NativeJitCompiler {
                 LirType::Bool => {
                     Self::call_runtime_fn_1(&mut builder, module, "jit_is_truthy", word)?
                 }
-                LirType::Void => Self::call_runtime_fn_1(
-                    &mut builder,
-                    module,
-                    "jit_box_untyped_word",
-                    word,
-                )?,
+                LirType::Void => {
+                    Self::call_runtime_fn_1(&mut builder, module, "jit_box_untyped_word", word)?
+                }
                 LirType::Ptr => word,
                 _ => Self::call_runtime_fn_1(&mut builder, module, "jit_unwrap_if_int", word)?,
             });
@@ -812,6 +818,7 @@ impl NativeJitCompiler {
             let global_types = &self.global_types;
             let function_return_types = &self.function_return_types;
             let function_param_types = &self.function_param_types;
+            let int_return_functions = &self.int_return_functions;
             let module = &mut self.module;
             let format_strings = &mut self.format_strings;
 
@@ -1034,6 +1041,7 @@ impl NativeJitCompiler {
                             format_strings,
                             function_return_types,
                             function_param_types,
+                            int_return_functions,
                             &mixed,
                         )?;
 
@@ -1144,6 +1152,7 @@ impl NativeJitCompiler {
             (crate::backends::common::lir::LirType, Option<Vec<usize>>),
         >,
         function_param_types: &HashMap<String, Vec<crate::backends::common::lir::LirType>>,
+        int_return_functions: &std::collections::HashSet<String>,
         mixed: &MixedValues,
     ) -> Result<(), String> {
         // Managed runtime handles must be unwrapped into raw machine values
@@ -1188,11 +1197,12 @@ impl NativeJitCompiler {
             format_strings,
             function_return_types,
             function_param_types,
+            int_return_functions,
             mixed,
         );
-        for (id, handle) in handles {
+        for (id, handle, ty) in handles {
             value_map.insert(id, handle);
-            value_types.insert(id, AotValueType::Handle);
+            value_types.insert(id, ty);
         }
         result
     }
@@ -1228,6 +1238,7 @@ impl NativeJitCompiler {
             (crate::backends::common::lir::LirType, Option<Vec<usize>>),
         >,
         function_param_types: &HashMap<String, Vec<crate::backends::common::lir::LirType>>,
+        int_return_functions: &std::collections::HashSet<String>,
         mixed: &MixedValues,
     ) -> Result<(), String> {
         // Try arithmetic instructions
@@ -1575,8 +1586,7 @@ impl NativeJitCompiler {
                     };
                     // An untyped result keeps the value's type. Returning the
                     // raw word would make `typeof(id(1u32))` report `u8`.
-                    let final_val = if func.ret_type
-                        == crate::backends::common::lir::LirType::Void
+                    let final_val = if func.ret_type == crate::backends::common::lir::LirType::Void
                     {
                         Self::box_untyped_argument(
                             builder,
@@ -1756,7 +1766,9 @@ impl NativeJitCompiler {
                                 }
                                 // Keep the handle: unwrapping would drop a
                                 // declared integer width (`1u32` became `u8`).
-                                AotValueType::Handle | AotValueType::BigInt if param_is_untyped => v,
+                                AotValueType::Handle | AotValueType::BigInt if param_is_untyped => {
+                                    v
+                                }
                                 _ if param_is_untyped => Self::box_untyped_argument(
                                     builder,
                                     module,
@@ -1842,6 +1854,7 @@ impl NativeJitCompiler {
                                 })
                             });
                         let value_type = match ret_type {
+                            _ if int_return_functions.contains(func_name) => AotValueType::Int,
                             _ if string_result => AotValueType::String,
                             crate::backends::common::lir::LirType::F32 => AotValueType::F32,
                             crate::backends::common::lir::LirType::F64 => AotValueType::F64,
@@ -2937,10 +2950,12 @@ impl NativeJitCompiler {
                                     value_map.insert(*dst, v);
                                     value_types.insert(*dst, AotValueType::Int);
                                 }
-                            } else if matches!(
+                            } else if (matches!(
                                 value_types.get(&arg_id),
                                 Some(AotValueType::Int) | None
-                            ) && value_map.contains_key(&arg_id)
+                            ) || (!func.static_types.contains_key(&arg_id)
+                                && matches!(value_types.get(&arg_id), Some(AotValueType::I64))))
+                                && value_map.contains_key(&arg_id)
                             {
                                 let int_val = value_map[&arg_id];
                                 let res = Self::call_runtime_fn_1(
@@ -3203,7 +3218,16 @@ impl NativeJitCompiler {
                                 }
                             }
 
-                            if matches!(value_types.get(&arg_id), Some(AotValueType::Int) | None)
+                            // An untyped sum has no static width. The add is
+                            // still an i64 word, so `typeof` has to read 300
+                            // as `u16` instead of the machine type `i64`.
+                            let untyped_word = !func.static_types.contains_key(&arg_id)
+                                && matches!(
+                                    value_types.get(&arg_id),
+                                    Some(AotValueType::Int | AotValueType::I64) | None
+                                );
+                            if (matches!(value_types.get(&arg_id), Some(AotValueType::Int) | None)
+                                || untyped_word)
                                 && !const_nulls.contains(&arg_id)
                                 && !object_properties.contains_key(&arg_id)
                             {
@@ -4540,7 +4564,13 @@ impl NativeJitCompiler {
                                 let wide = Self::to_f64(builder, value);
                                 builder.ins().fcvt_to_sint_sat(types::I64, wide)
                             }
-                            Some(AotValueType::Handle) | None => {
+                            Some(
+                                AotValueType::Handle
+                                | AotValueType::BigInt
+                                | AotValueType::U128
+                                | AotValueType::I128,
+                            )
+                            | None => {
                                 let word = Self::call_runtime_fn_2(
                                     builder,
                                     module,
@@ -4581,12 +4611,8 @@ impl NativeJitCompiler {
                             .and_then(|id| value_map.get(id))
                             .copied()
                             .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
-                        let word = Self::call_runtime_fn_1(
-                            builder,
-                            module,
-                            "jit_bigint_low_word",
-                            value,
-                        )?;
+                        let word =
+                            Self::call_runtime_fn_1(builder, module, "jit_bigint_low_word", value)?;
                         value_map.insert(*dst, word);
                         value_types.insert(*dst, AotValueType::Int);
                     }
@@ -5585,16 +5611,20 @@ impl NativeJitCompiler {
                 Ok(())
             }
             LirInst::ConstU128(dst, val) => {
-                // U128 truncated to i64
-                let v = builder.ins().iconst(types::I64, *val as i64);
-                value_map.insert(*dst, v);
+                // Keep both words. Truncating to i64 made `2^64` print as 0.
+                let lo = builder.ins().iconst(types::I64, *val as u64 as i64);
+                let hi = builder.ins().iconst(types::I64, (*val >> 64) as i64);
+                let handle = Self::call_runtime_fn_2(builder, module, "jit_make_u128", lo, hi)?;
+                value_map.insert(*dst, handle);
                 value_types.insert(*dst, AotValueType::U128);
                 Ok(())
             }
             LirInst::ConstI128(dst, val) => {
-                // I128 truncated to i64
-                let v = builder.ins().iconst(types::I64, *val as i64);
-                value_map.insert(*dst, v);
+                let bits = *val as u128;
+                let lo = builder.ins().iconst(types::I64, bits as u64 as i64);
+                let hi = builder.ins().iconst(types::I64, (bits >> 64) as i64);
+                let handle = Self::call_runtime_fn_2(builder, module, "jit_make_i128", lo, hi)?;
+                value_map.insert(*dst, handle);
                 value_types.insert(*dst, AotValueType::I128);
                 Ok(())
             }
@@ -6496,12 +6526,54 @@ impl NativeJitCompiler {
                 .copied()
                 .ok_or_else(|| format!("Value {} not found", id))?;
             match value_types.get(id) {
-                Some(AotValueType::BigInt | AotValueType::Handle) => Ok(v),
+                Some(
+                    AotValueType::BigInt
+                    | AotValueType::Handle
+                    | AotValueType::U128
+                    | AotValueType::I128,
+                ) => Ok(v),
                 _ => Self::call_runtime_fn_1(builder, module, "jit_wrap_i64", v),
             }
         };
 
+        let is_wide = |id: &ValueId| {
+            matches!(
+                value_types.get(id),
+                Some(AotValueType::U128 | AotValueType::I128)
+            )
+        };
         match inst {
+            LirInst::CheckedInt {
+                op,
+                dst,
+                overflow,
+                a,
+                b,
+                ..
+            } if is_wide(a) || is_wide(b) => {
+                let op_fn = match op {
+                    CheckedOp::Add => "jit_wide_add",
+                    CheckedOp::Sub => "jit_wide_sub",
+                    CheckedOp::Mul => "jit_wide_mul",
+                    CheckedOp::UDiv | CheckedOp::URem => return Ok(false),
+                };
+                let lhs = as_handle(builder, module, value_map, value_types, a)?;
+                let rhs = as_handle(builder, module, value_map, value_types, b)?;
+                let res = Self::call_runtime_fn_2(builder, module, op_fn, lhs, rhs)?;
+                let no = builder.ins().iconst(types::I8, 0);
+                value_map.insert(*overflow, no);
+                value_types.insert(*overflow, AotValueType::Bool);
+                value_map.insert(*dst, res);
+                let result_ty = if matches!(value_types.get(a), Some(AotValueType::I128))
+                    || matches!(value_types.get(b), Some(AotValueType::I128))
+                {
+                    AotValueType::I128
+                } else {
+                    AotValueType::U128
+                };
+                value_types.insert(*dst, result_ty);
+                Ok(true)
+            }
             LirInst::CheckedInt {
                 op,
                 dst,
@@ -6626,7 +6698,7 @@ impl NativeJitCompiler {
         value_map: &mut HashMap<ValueId, Value>,
         value_types: &mut HashMap<ValueId, AotValueType>,
         inst: &LirInst,
-    ) -> Result<Vec<(ValueId, Value)>, String> {
+    ) -> Result<Vec<(ValueId, Value, AotValueType)>, String> {
         let mut is_float = false;
         let mut operands: Vec<&ValueId> = Vec::with_capacity(2);
         match inst {
@@ -6685,7 +6757,16 @@ impl NativeJitCompiler {
 
         let mut handles = Vec::new();
         for id in operands {
-            if !matches!(value_types.get(id), Some(AotValueType::Handle)) {
+            let Some(ty) = value_types.get(id).cloned() else {
+                continue;
+            };
+            // u128 and i128 constants are boxed so both words survive. Integer
+            // casts mask the low word, which is the number only after unboxing.
+            let wide = matches!(
+                ty,
+                AotValueType::U128 | AotValueType::I128 | AotValueType::BigInt
+            );
+            if !matches!(ty, AotValueType::Handle) && !wide {
                 continue;
             }
             let Some(&v) = value_map.get(id) else {
@@ -6693,10 +6774,12 @@ impl NativeJitCompiler {
             };
             let unwrapped = if is_float {
                 Self::call_runtime_fn_1_ret_f64(builder, module, "jit_unwrap_f64", v)?
+            } else if wide {
+                Self::call_runtime_fn_1(builder, module, "jit_unwrap_low64", v)?
             } else {
                 Self::call_runtime_fn_1(builder, module, "jit_unwrap_i64", v)?
             };
-            handles.push((*id, v));
+            handles.push((*id, v, ty));
             value_map.insert(*id, unwrapped);
             value_types.insert(
                 *id,
@@ -7359,6 +7442,15 @@ impl NativeJitCompiler {
                     AotValueType::U32 => "jit_wrap_u32",
                     AotValueType::U64 => "jit_wrap_u64",
                     _ => "jit_wrap_char",
+                };
+                Self::call_runtime_fn_1(builder, module, helper, val)
+            }
+            AotValueType::U128 | AotValueType::I128 => {
+                // Constants and locals already hold the boxed 128-bit value.
+                let helper = if matches!(ty, AotValueType::U128) {
+                    "jit_wrap_u128"
+                } else {
+                    "jit_wrap_i128"
                 };
                 Self::call_runtime_fn_1(builder, module, helper, val)
             }

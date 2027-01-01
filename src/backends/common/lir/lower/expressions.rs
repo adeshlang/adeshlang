@@ -1010,8 +1010,22 @@ fn lower_expr_parts(
                             ) => a.checked_add(*b).map(literal_int_type),
                             _ => None,
                         };
-                        ctx.value_types
-                            .insert(result, sum_ty.unwrap_or(left_type));
+                        // Untyped variables can add past the left width, so
+                        // `typeof` has to read the sum. A declared width stays.
+                        let untyped_sum = sum_ty.is_none()
+                            && matches!(
+                                left_type,
+                                LirType::U8 | LirType::U16 | LirType::I8 | LirType::I16
+                            )
+                            && matches!(
+                                (left.as_ref(), right.as_ref()),
+                                (HirExpr::LoadVar(_), _) | (_, HirExpr::LoadVar(_))
+                            );
+                        if let Some(sum_ty) = sum_ty {
+                            ctx.value_types.insert(result, sum_ty);
+                        } else if !untyped_sum {
+                            ctx.value_types.insert(result, left_type);
+                        }
                         return Ok(result);
                     }
                     func.push_to_block(

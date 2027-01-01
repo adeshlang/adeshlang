@@ -506,6 +506,31 @@ impl FunctionLoweringContext<'_> {
     ) {
         let (l, r) = (self.infer_expr_type(lhs.0), self.infer_expr_type(rhs.0));
         let is_untyped = |ty: &Option<HirType>| !ty.as_ref().is_some_and(is_word_int_type);
+        // A big integer takes the other operand's type when it fits, and is an
+        // error when it does not. Its handle is not the integer word.
+        if !is_shift(&op) && (self.is_bigint_expr(lhs.0) || self.is_bigint_expr(rhs.0)) {
+            let ty = if l.as_ref().is_some_and(is_word_int_type) {
+                l.clone().unwrap_or(HirType::I64)
+            } else if r.as_ref().is_some_and(is_word_int_type) {
+                r.clone().unwrap_or(HirType::I64)
+            } else {
+                HirType::I64
+            };
+            if self.is_bigint_expr(lhs.0) {
+                let left = self.fit_bigint_operand(lhs, &ty);
+                self.emit(MachineInstruction::Move {
+                    dst: reg(out),
+                    src: reg(left),
+                });
+            }
+            let right = if self.is_bigint_expr(rhs.0) {
+                self.fit_bigint_operand(rhs, &ty)
+            } else {
+                rhs.1
+            };
+            self.emit_bits(&op, out, reg(right));
+            return;
+        }
         let result = self.bitwise_type((lhs.0, &l), &op, (rhs.0, &r));
         if !matches!(result, Some(None)) {
             let ty = match (&result, is_shift(&op)) {
@@ -603,6 +628,24 @@ impl FunctionLoweringContext<'_> {
     }
 
     /// The word of `value`, which has no static type, as an integer of type `ty`.
+    fn fit_bigint_operand(
+        &mut self,
+        (expr, value): (&HirExpr, VirtualRegister),
+        ty: &HirType,
+    ) -> VirtualRegister {
+        let kind = word_kind(ty).unwrap_or(adesh_runtime::words::kind::INT);
+        let owned = self.is_temporary(expr, value);
+        let value = self.jit_operand(expr, value);
+        let args = [
+            value,
+            self.emit_imm_vreg(kind as i64),
+            self.emit_imm_vreg(i64::from(owned)),
+        ];
+        let word = self.call_for_word("aot_operand_to_int", &args);
+        self.emit_index_error_check();
+        word
+    }
+
     fn untyped_to_int(
         &mut self,
         (expr, value): (&HirExpr, VirtualRegister),
