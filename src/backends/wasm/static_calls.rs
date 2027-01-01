@@ -366,37 +366,37 @@ fn run(
                         // Nested user calls are allowed when they fold cleanly.
                         expr_to_value_env(e, env)?;
                     } else {
-                        let mut literals = Vec::new();
-                        for arg in args {
-                            // Keep option maps as AST maps so the normal print
-                            // emitter still applies separators, styles and endings.
-                            let kind = if let ExprKind::Object(entries) = &arg.kind {
-                                if entries.iter().any(|(k, _)| k == "file") {
-                                    return None;
-                                }
-                                ExprKind::Object(
-                                    entries
-                                        .iter()
-                                        .map(|(k, v)| {
-                                            Some((k.clone(), literal(expr_to_value_env(v, env)?)))
-                                        })
-                                        .collect::<Option<Vec<_>>>()?,
-                                )
-                            } else {
-                                ExprKind::Literal(expr_to_value_env(arg, env)?)
-                            };
-                            literals.push(Expr {
-                                kind,
-                                span: arg.span.clone(),
-                            });
-                        }
-                        prints.push(Stmt {
-                            kind: StmtKind::ExprStmt(Expr {
-                                kind: ExprKind::Call(callee.clone(), literals, vec![]),
-                                span: e.span.clone(),
-                            }),
-                            span: stmt.span.clone(),
+                    let mut literals = Vec::new();
+                    for arg in args {
+                        // Keep option maps as AST maps so the normal print
+                        // emitter still applies separators, styles and endings.
+                        let kind = if let ExprKind::Object(entries) = &arg.kind {
+                            if entries.iter().any(|(k, _)| k == "file") {
+                                return None;
+                            }
+                            ExprKind::Object(
+                                entries
+                                    .iter()
+                                    .map(|(k, v)| {
+                                        Some((k.clone(), literal(expr_to_value_env(v, env)?)))
+                                    })
+                                    .collect::<Option<Vec<_>>>()?,
+                            )
+                        } else {
+                            ExprKind::Literal(expr_to_value_env(arg, env)?)
+                        };
+                        literals.push(Expr {
+                            kind,
+                            span: arg.span.clone(),
                         });
+                    }
+                    prints.push(Stmt {
+                        kind: StmtKind::ExprStmt(Expr {
+                            kind: ExprKind::Call(callee.clone(), literals, vec![]),
+                            span: e.span.clone(),
+                        }),
+                        span: stmt.span.clone(),
+                    });
                     }
                 }
                 _ => return None,

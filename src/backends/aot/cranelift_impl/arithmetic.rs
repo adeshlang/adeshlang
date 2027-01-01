@@ -197,7 +197,10 @@ fn bitwise_width(
         matches!(
             ty,
             None | Some(
-                AotValueType::Int | AotValueType::I64 | AotValueType::U64 | AotValueType::Handle
+                AotValueType::Int
+                    | AotValueType::I64
+                    | AotValueType::U64
+                    | AotValueType::Handle
             )
         )
     };

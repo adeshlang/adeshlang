@@ -5,7 +5,7 @@
 //! Item: `[tag:i32][value-tag:i32][payload:f64][aux:f64]`.
 //! Tags: 0 null, 1 number, 2 string pointer, 3 bool.
 
-use super::compiler::{CompilerContext, gen_expr_f64, gen_expr_i32, is_string_expr};
+use super::compiler::{gen_expr_f64, gen_expr_i32, is_string_expr, CompilerContext};
 use super::encoder::{write_i32_leb, write_u32_leb};
 use crate::parsing::ast::{Expr, ExprKind, Value};
 
@@ -75,10 +75,7 @@ struct Loc {
 fn locs(ctx: &CompilerContext) -> Result<Loc, String> {
     Ok(Loc {
         ptr: *ctx.locals_i32.get("__scratch").ok_or("no __scratch")?,
-        tag: *ctx
-            .locals_i32
-            .get("__scratch_val")
-            .ok_or("no __scratch_val")?,
+        tag: *ctx.locals_i32.get("__scratch_val").ok_or("no __scratch_val")?,
         needle: *ctx
             .locals_i32
             .get("__scratch_ptr")
@@ -176,12 +173,7 @@ fn emit_recv(target: &Expr, out: &mut Vec<u8>, ctx: &mut CompilerContext) -> Res
     Ok(loc.ptr)
 }
 
-fn writeback(
-    target: &Expr,
-    ptr: u32,
-    out: &mut Vec<u8>,
-    ctx: &CompilerContext,
-) -> Result<(), String> {
+fn writeback(target: &Expr, ptr: u32, out: &mut Vec<u8>, ctx: &CompilerContext) -> Result<(), String> {
     let ExprKind::Variable(name) = &target.kind else {
         return Err("WASM collection mutation needs a variable receiver".into());
     };
@@ -537,7 +529,11 @@ fn cstr_eq(a_local: u32, walk: u32, out: &mut Vec<u8>) {
     out.push(0x0B);
 }
 
-fn find_item(arg: &Expr, out: &mut Vec<u8>, ctx: &mut CompilerContext) -> Result<(), String> {
+fn find_item(
+    arg: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
     let loc = locs(ctx)?;
     emit_item_from_expr(arg, out, ctx)?;
     get(out, loc.payload);
@@ -607,15 +603,9 @@ fn find_item(arg: &Expr, out: &mut Vec<u8>, ctx: &mut CompilerContext) -> Result
 
 fn mark_elem(recv: &str, arg: &Expr, ctx: &mut CompilerContext) {
     let kind = collection_kind(recv, ctx).unwrap_or(KIND_VECDEQUE);
-    let elem = if is_string_expr(arg, ctx) {
-        "str"
-    } else {
-        "num"
-    };
-    ctx.locals_types.insert(
-        recv.to_string(),
-        format!("coll:{}:{elem}", class_name(kind)),
-    );
+    let elem = if is_string_expr(arg, ctx) { "str" } else { "num" };
+    ctx.locals_types
+        .insert(recv.to_string(), format!("coll:{}:{elem}", class_name(kind)));
 }
 
 fn elem_ty(recv: &str, ctx: &CompilerContext) -> Option<String> {
@@ -682,7 +672,9 @@ pub(super) fn emit_collection_f64(
             out.push(0xB7);
             Ok(Some(Some("number".into())))
         }
-        (KIND_VECDEQUE, "pushBack") | (KIND_BINARYHEAP, "push") | (KIND_BITSET, "set") => {
+        (KIND_VECDEQUE, "pushBack")
+        | (KIND_BINARYHEAP, "push")
+        | (KIND_BITSET, "set") => {
             let arg = args.first().ok_or("collection method needs an argument")?;
             if kind == KIND_BITSET || kind == KIND_HASHSET {
                 emit_recv(target, out, ctx)?;
@@ -934,7 +926,11 @@ fn map_get(
 }
 
 /// Leaves i32 index of `key`, or -1.
-fn find_item_index(arg: &Expr, out: &mut Vec<u8>, ctx: &mut CompilerContext) -> Result<(), String> {
+fn find_item_index(
+    arg: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
     let loc = locs(ctx)?;
     emit_item_from_expr(arg, out, ctx)?;
     get(out, loc.payload);

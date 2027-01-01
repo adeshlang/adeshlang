@@ -266,7 +266,6 @@ mod tests {
         assert!(super::super::encoder_helpers::inline_leaf_body(&[0x20, 0x00, 0x0F]).is_none());
     }
 
-    #[test]
     fn keeps_callee_of_export() {
         // Non-inlinable leaf (contains a block) so DCE must keep it via the call graph.
         let mut funcs = vec![

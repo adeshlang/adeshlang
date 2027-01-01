@@ -1114,7 +1114,11 @@ pub(super) fn lower_hir_function(
     }
     // Clear all defer scopes to release memory (scopes are no longer needed)
     ctx.defer_scopes.clear();
-    func.static_types = ctx.value_types.iter().map(|(id, ty)| (*id, *ty)).collect();
+    func.static_types = ctx
+        .value_types
+        .iter()
+        .map(|(id, ty)| (*id, *ty))
+        .collect();
 
     // An early return on another branch does not terminate this path.
     if !is_block_terminated(&func, ctx.current_block) {

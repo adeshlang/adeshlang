@@ -1030,14 +1030,17 @@ pub extern "C" fn jit_bigint_low_word(handle: u64) -> u64 {
     let number = runtime_value_to_bigint(get_value(handle).unwrap_or(RuntimeValue::Null));
     use num_traits::ToPrimitive;
     number.to_i128().map(|n| n as u64).unwrap_or_else(|| {
-        number.to_u128().map(|n| n as u64).unwrap_or_else(|| {
-            let bytes = number.to_signed_bytes_le();
-            let mut low = 0u64;
-            for (i, byte) in bytes.iter().take(8).enumerate() {
-                low |= u64::from(*byte) << (8 * i);
-            }
-            low
-        })
+        number
+            .to_u128()
+            .map(|n| n as u64)
+            .unwrap_or_else(|| {
+                let bytes = number.to_signed_bytes_le();
+                let mut low = 0u64;
+                for (i, byte) in bytes.iter().take(8).enumerate() {
+                    low |= u64::from(*byte) << (8 * i);
+                }
+                low
+            })
     })
 }
 
