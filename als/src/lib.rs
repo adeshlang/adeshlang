@@ -33,15 +33,16 @@ mod formatting;
 pub mod hierarchy;
 mod hover;
 pub mod inlay_hints;
-mod names;
+pub mod names;
 pub mod reference;
+pub mod references;
 pub mod semantic_tokens;
 mod server;
 pub mod signature_help;
 mod symbols;
 pub mod type_utils;
 pub mod uri_compat;
-mod workspace;
+pub mod workspace;
 
 pub use config::AlsConfig;
 pub use document::Document;

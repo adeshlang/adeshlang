@@ -381,7 +381,7 @@ export function renderHoverDom(markdown: string): HTMLElement {
     } else if (block.kind === 'code') {
       const box = document.createElement('div');
       box.className = 'hover-code-block';
-      if (block.lang) {
+      if (block.lang && block.lang !== 'adesh') {
         const badge = document.createElement('span');
         badge.className = 'hover-code-lang';
         badge.textContent = block.lang;

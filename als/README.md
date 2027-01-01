@@ -22,7 +22,8 @@ from the compiler and runtime, so an editor offers what the language has.
 - **Hover** with signatures, types and examples; **signature help**.
 - **Navigation**: definition, type definition, implementation, references,
   document and workspace symbols, call and type hierarchy, highlights, links.
-- **Changes**: rename across files, linked editing, formatting, organize
+- **Changes**: rename, which follows imports and types and refuses when a use is
+  unclear or the new name is taken, linked editing, formatting, organize
   imports, and quick fixes such as adding an import or the suggested name.
 - **Semantic tokens**, **inlay hints**, **code lenses**, folding and selection
   ranges.
@@ -103,4 +104,10 @@ not parse, and when the keyword list of an editor differs from the compiler's.
 
 ```bash
 cargo test -p als
+```
+
+To rename every name of some programs and see that none of them changes meaning:
+
+```bash
+cargo run -p als --example rename_check -- examples/hello.adesh
 ```

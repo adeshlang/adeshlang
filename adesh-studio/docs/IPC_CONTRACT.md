@@ -45,10 +45,12 @@ Unknown `Action` tags and unknown fields are rejected via `#[serde(deny_unknown_
 | Explorer / Search | `list`, `create_entry`, `rename_entry`, `delete_entry`, `find_files`, `search_text` |
 | Documents | `open`, `open_path`, `reload_document`, `change`, `save`, `close_document`, `recovery` |
 | Language (ALS) | `connect_als`, `stop_als`, `hover`, `complete`, `signature_help`, `definition`, `references`, `document_highlight`, `folding_range`, `semantic_tokens`, `inlay_hints`, `prepare_rename`, `rename`, `code_actions`, `symbols`, `workspace_symbols` (optional providers gated on negotiated `initialize.capabilities`) |
-| Run & Toolchain | `run`, `run_task` (`interpreter`, `native_jit`, `adesh_jit`, `build_dev` `-O0`, `check`, `test` + bounded `args`), `build_history` (persisted per-workspace runs, max 200), `format` (`adesh format --indent <tab_size>`), `cancel_run`, `doctor`, `inspect_adob` (`inspect`, `validate`, `symbols`, `sections`, `relocations`), `inspect_adob_hex` (bounds-checked read-only hex page, max 4 KiB) |
+| Run & Toolchain | `run`, `run_task` (`interpreter`, `native_jit`, `adesh_jit`, `build_dev` `-O0`, `check`, `test` + bounded `args`), `build_history` (persisted per-workspace runs, max 200), `format` (`adesh format --indent <tab_size>`), `cancel_run`, `doctor`, `inspect_adob` (`inspect`, `validate`, `symbols`, `sections`, `relocations`), `inspect_ir` (one stage of `adesh inspect-ir`, never runs the program), `parse_test_report`, `inspect_adob_hex` (bounds-checked read-only hex page, max 4 KiB) |
 | Terminal | `terminal_start`, `terminal_write`, `terminal_read`, `terminal_resize`, `terminal_close` |
 | Git | `git_status`, `git_init`, `git_diff`, `git_stage`, `git_stage_all`, `git_unstage`, `git_discard`, `git_commit`, `git_log`, `git_checkout`, `git_create_branch`, `git_pull`, `git_push` |
 | GitHub (`gh`) | `git_hub_info`, `git_hub_create_pr` |
+| ADI (`adesh ai`) | `adi_state`, `adi_connect`, `adi_disconnect`, `adi_ask`, `adi_stop`, `adi_chats`, `adi_chat`, `adi_delete_chat`, `adi_run` |
+| Boards | `embedded_boards`, `list_serial_ports`, `list_flashers`, `flash_firmware` |
 | ADL Packages (`adl`) | `adl_status` (`info`/`list`/`tree`/`graph`), `adl_action` (`install`, `update`, `add`, `remove`, `why`, `clean`) |
 
 ## Streaming Events (`StudioEvent`)
@@ -58,7 +60,16 @@ Delivered over the scoped Tauri `Channel<StudioEvent>` registered by `Action::Re
 - `diagnostics { session_id, uri, version, diagnostics }`
 - `language_stopped { session_id, message }`
 - `output { job_id, stream, text, truncated }`
+- `adi_turn { turn_id, event }`: a chat answer while it is written, and how it ended
 - `job_finished { job_id, exit_code, cancelled, timed_out, wall_duration_ms }`
+
+## Errors from ALS
+
+A request that ALS refuses with `InvalidParams` or `RequestFailed`, such as a rename to a name that is taken, returns the code `language_error` with the server's message, at most 400 characters. Any other server error returns a fixed text.
+
+## ADI keys
+
+`adi_connect` passes a key to `adesh ai` over standard input, never as an argument, and no reply contains one.
 
 ## Resource Caps
 

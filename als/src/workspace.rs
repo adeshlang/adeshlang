@@ -8,6 +8,7 @@
 //! - Module path resolution & relative import path calculation for auto-imports
 //! - Workspace-wide symbol search with relevance ranking
 
+use crate::references::FileNames;
 use crate::uri_compat::{UriExt, Url};
 use adeshlang::parsing::ast::StmtKind;
 use adeshlang::semantics::{
@@ -17,6 +18,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Directories skipped when scanning a workspace for Adesh files.
 const IGNORED_DIRS: &[&str] = &[
@@ -40,6 +42,8 @@ const MAX_WORKSPACE_FILES: usize = 500;
 pub struct WorkspaceIndex {
     /// Map of file URI -> SemanticIndex
     indices: HashMap<Url, SemanticIndex>,
+    /// What the names of each file refer to, worked out when first asked for.
+    names: HashMap<Url, OnceLock<FileNames>>,
     /// Content hash per URI so unchanged documents aren't needlessly re-parsed
     content_hashes: HashMap<Url, u64>,
     /// Open document URIs (never dropped from disk-refresh unless closed)
@@ -52,6 +56,7 @@ impl WorkspaceIndex {
     pub fn new() -> Self {
         Self {
             indices: HashMap::new(),
+            names: HashMap::new(),
             content_hashes: HashMap::new(),
             open_docs: std::collections::HashSet::new(),
             roots: Vec::new(),
@@ -155,6 +160,7 @@ impl WorkspaceIndex {
             .and_then(|p| p.to_str().map(|s| s.to_string()));
         let index = index_source_in(content, file_path.as_deref());
         self.indices.insert(uri.clone(), index);
+        self.names.insert(uri.clone(), OnceLock::new());
         self.content_hashes.insert(uri.clone(), hash);
     }
 
@@ -191,7 +197,20 @@ impl WorkspaceIndex {
     pub fn remove_document(&mut self, uri: &Url) {
         self.open_docs.remove(uri);
         self.indices.remove(uri);
+        self.names.remove(uri);
         self.content_hashes.remove(uri);
+    }
+
+    /// What the names of a document refer to.
+    pub fn names(&self, uri: &Url) -> Option<&FileNames> {
+        let index = self.indices.get(uri)?;
+        Some(self.names.get(uri)?.get_or_init(|| FileNames::new(index)))
+    }
+
+    pub fn iter_names(&self) -> impl Iterator<Item = (&Url, &FileNames)> {
+        self.indices
+            .keys()
+            .filter_map(|uri| Some((uri, self.names(uri)?)))
     }
 
     /// Get the semantic index for a document.
@@ -405,17 +424,6 @@ impl WorkspaceIndex {
     pub fn get_type_members(&self, name: &str) -> Option<Vec<TypeMember>> {
         self.find_type_index(name)
             .map(|index| index.get_type_members(name))
-    }
-
-    /// Find all references to a symbol across the workspace.
-    pub fn find_references_workspace(&self, name: &str) -> Vec<(Url, usize, usize, usize)> {
-        let mut results = Vec::new();
-        for (uri, index) in &self.indices {
-            for (line, col, end_col) in index.find_references_by_name(name) {
-                results.push((uri.clone(), line, col, end_col));
-            }
-        }
-        results
     }
 
     /// Search for workspace symbols matching a query string (with prefix/fuzzy relevance ranking).

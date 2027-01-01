@@ -7,10 +7,8 @@
 //! - Linked Editing Ranges (synchronized local identifier edits)
 
 use crate::document::Document;
-use crate::type_utils::{
-    enclosing_function_span, find_best_declaration_for_line, find_block_end_line,
-    visit_exprs_in_stmts,
-};
+use crate::references::References;
+use crate::type_utils::{find_block_end_line, visit_exprs_in_stmts};
 use crate::uri_compat::Url;
 use crate::workspace::WorkspaceIndex;
 use adeshlang::parsing::ast::{ExprKind, Function, Stmt, StmtKind};
@@ -844,42 +842,13 @@ pub fn get_adesh_document_links(
 // Linked Editing Ranges (synchronized local edits)
 // ============================================================================
 
-/// Provide linked editing ranges for local variables/parameters within the same enclosing function.
+/// Linked editing ranges for a name that is declared inside a block.
 pub fn get_linked_editing_ranges(
-    index: &SemanticIndex,
-    line: u32,
-    col: u32,
+    workspace: &WorkspaceIndex,
+    uri: &Url,
+    position: Position,
 ) -> Option<LinkedEditingRanges> {
-    let internal_line = (line + 1) as usize;
-    let internal_col = (col + 1) as usize;
-    let name = index.identifier_at(internal_line, internal_col)?;
-
-    let decl = find_best_declaration_for_line(index, name, internal_line)?;
-    if !matches!(
-        decl.kind,
-        SemanticSymbolKind::Variable | SemanticSymbolKind::Constant | SemanticSymbolKind::Parameter
-    ) {
-        return None;
-    }
-
-    // Only enable synchronized linked editing for locals/params inside a function body
-    let (fn_start, fn_end) = enclosing_function_span(index, internal_line)?;
-    if decl.line < fn_start || decl.line > fn_end {
-        return None;
-    }
-
-    let ranges: Vec<Range> = index
-        .find_references_by_name(name)
-        .into_iter()
-        .filter(|&(l, _, _)| l >= fn_start && l <= fn_end)
-        .map(|(l, c, end_c)| {
-            Range::new(
-                Position::new(l.saturating_sub(1) as u32, c.saturating_sub(1) as u32),
-                Position::new(l.saturating_sub(1) as u32, end_c.saturating_sub(1) as u32),
-            )
-        })
-        .collect();
-
+    let ranges = References::find(workspace, uri, position)?.local_ranges(workspace)?;
     if ranges.len() < 2 {
         return None;
     }

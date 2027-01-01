@@ -274,6 +274,40 @@ fn workspace_auto_imports_and_type_definition() {
 }
 
 #[test]
+fn a_field_is_not_coloured_like_a_parameter_of_the_same_name() {
+    let source = "struct Item { price: int }\nfn f(price: int) { return { price: price }; }\n";
+    let mut s = server(source);
+    let result = request(
+        &mut s,
+        "textDocument/semanticTokens/full",
+        json!({"textDocument":{"uri":URI}}),
+    );
+    let (mut line, mut col, mut kinds) = (0, 0, Vec::new());
+    let data = result["data"].as_array().unwrap();
+    for token in data.as_chunks::<5>().0 {
+        let at = |i: usize| token[i].as_u64().unwrap() as usize;
+        line += at(0);
+        col = if at(0) == 0 { col + at(1) } else { at(1) };
+        let text = &source.lines().nth(line).unwrap()[col..col + at(2)];
+        if text == "price" || text == "int" {
+            kinds.push((text, at(3)));
+        }
+    }
+    let (property, parameter, ty) = (9, 7, 1);
+    assert_eq!(
+        kinds,
+        [
+            ("price", property),
+            ("int", ty),
+            ("price", parameter),
+            ("int", ty),
+            ("price", property),
+            ("price", parameter)
+        ]
+    );
+}
+
+#[test]
 fn semantic_tokens_use_utf16_and_include_keywords() {
     let source = "let face = \"😀\"; let value = 1; print(value);\n";
     let mut s = server(source);

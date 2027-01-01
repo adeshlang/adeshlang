@@ -111,6 +111,18 @@ pub fn parse_workspace_symbols(root: &Path, data: &Value) -> Vec<WorkspaceSymbol
     }).collect()
 }
 
+/// What to show when the server answers with an error: its own words when it
+/// explains why it will not do what was asked.
+fn refusal(error: &Value) -> String {
+    const INVALID_PARAMS: i64 = -32602;
+    const REQUEST_FAILED: i64 = -32803;
+    let explains = matches!(error["code"].as_i64(), Some(INVALID_PARAMS | REQUEST_FAILED));
+    error["message"].as_str()
+        .filter(|text| explains && !text.trim().is_empty())
+        .map(|text| text.chars().filter(|c| !c.is_control()).take(400).collect())
+        .unwrap_or_else(|| "ALS rejected this request.".to_string())
+}
+
 impl LanguageSession {
     pub async fn connect(executable: &Path, root: &Path, sink: EventSink) -> StudioResult<Self> {
         let mut process = ManagedChild::spawn(executable, root, &[]).await?;
@@ -136,7 +148,7 @@ impl LanguageSession {
                         let sender = read_pending.lock().expect("pending lock").remove(&id);
                         if let Some(sender) = sender {
                             let response = if message.get("error").is_some() {
-                                Err(StudioError::new("language_error", "ALS rejected this request."))
+                                Err(StudioError::new("language_error", refusal(&message["error"])))
                             } else { Ok(message["result"].clone()) };
                             let _ = sender.send(response);
                         }
@@ -380,6 +392,15 @@ async fn read_frame(reader: &mut (impl AsyncRead + Unpin)) -> StudioResult<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_request_says_why() {
+        let said = json!({"code": -32803, "message": "`b` is already used\n in a.adesh"});
+        assert_eq!(refusal(&said), "`b` is already used in a.adesh");
+        for other in [json!({"code": -32603, "message": "stack trace"}), json!({"code": -32803}), json!(null)] {
+            assert_eq!(refusal(&other), "ALS rejected this request.");
+        }
+    }
 
     #[tokio::test]
     async fn framing_rejects_duplicate_oversized_and_truncated_messages() {

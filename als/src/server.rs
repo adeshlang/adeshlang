@@ -19,11 +19,12 @@ use crate::document::DocumentStore;
 use crate::formatting::format_document_with_config;
 use crate::hover::get_hover_semantic;
 use crate::inlay_hints::get_inlay_hints_semantic;
+use crate::references::References;
 use crate::semantic_tokens::{get_semantic_tokens_range_semantic, get_semantic_tokens_semantic};
 use crate::symbols::{
-    do_rename_semantic, find_definition_semantic, find_references_semantic,
-    get_document_symbols_semantic, prepare_rename_semantic,
+    find_definition_semantic, find_references_semantic, get_document_symbols_semantic,
 };
+use crate::type_utils::is_valid_identifier;
 use crate::workspace::WorkspaceIndex;
 
 /// Adesh Language Server
@@ -302,10 +303,9 @@ impl AdeshLanguageServer {
                 id,
                 prepare_type_hierarchy(index, &self.workspace, doc, pos.line, pos.character),
             ),
-            "textDocument/linkedEditingRange" => Response::new_ok(
-                id,
-                get_linked_editing_ranges(index, pos.line, pos.character),
-            ),
+            "textDocument/linkedEditingRange" => {
+                Response::new_ok(id, get_linked_editing_ranges(&self.workspace, &uri, pos))
+            }
             _ => return None,
         })
     }
@@ -393,16 +393,8 @@ impl AdeshLanguageServer {
 
         // Re-index to get the semantic index
         self.workspace.index_document(uri, &doc.content);
-        let index = self.workspace.get_index(uri)?;
 
-        let locations = find_references_semantic(
-            index,
-            &self.workspace,
-            doc,
-            pos.line,
-            pos.character,
-            include_declaration,
-        );
+        let locations = find_references_semantic(&self.workspace, uri, pos, include_declaration);
 
         Some(Response::new_ok(id, locations))
     }
@@ -507,12 +499,13 @@ impl AdeshLanguageServer {
         let doc = self.documents.get(uri)?;
 
         self.workspace.index_document(uri, &doc.content);
-        let index = self.workspace.get_index(uri)?;
 
-        let range = prepare_rename_semantic(index, doc, pos.line, pos.character);
-
-        let response: Option<PrepareRenameResponse> = range.map(PrepareRenameResponse::Range);
-        Some(Response::new_ok(id, response))
+        Some(
+            match References::prepare_rename(&self.workspace, uri, pos) {
+                Ok(range) => Response::new_ok(id, PrepareRenameResponse::Range(range)),
+                Err(reason) => request_failed(id, reason),
+            },
+        )
     }
 
     fn handle_rename(&mut self, id: RequestId, params: Value) -> Option<Response> {
@@ -524,23 +517,20 @@ impl AdeshLanguageServer {
         let doc = self.documents.get(uri)?;
 
         self.workspace.index_document(uri, &doc.content);
-        let index = self.workspace.get_index(uri)?;
 
-        let workspace_edit = do_rename_semantic(
-            index,
-            &self.workspace,
-            doc,
-            pos.line,
-            pos.character,
-            new_name,
-        );
-
-        Some(match workspace_edit {
-            Ok(edit) => Response::new_ok(id, edit),
-            Err(message) => {
-                Response::new_err(id, lsp_server::ErrorCode::InvalidParams as i32, message)
-            }
-        })
+        if !is_valid_identifier(new_name) {
+            return Some(Response::new_err(
+                id,
+                lsp_server::ErrorCode::InvalidParams as i32,
+                format!("`{new_name}` is not a valid Adesh identifier"),
+            ));
+        }
+        Some(
+            match References::rename(&self.workspace, uri, pos, new_name) {
+                Ok(edit) => Response::new_ok(id, edit),
+                Err(reason) => request_failed(id, reason),
+            },
+        )
     }
 
     fn handle_code_action(&mut self, id: RequestId, params: Value) -> Option<Response> {
@@ -842,11 +832,10 @@ impl AdeshLanguageServer {
 
         let doc = self.documents.get(uri)?;
         self.workspace.index_document(uri, &doc.content);
-        let index = self.workspace.get_index(uri)?;
 
         Some(Response::new_ok(
             id,
-            crate::symbols::find_document_highlights_semantic(index, pos.line, pos.character),
+            crate::symbols::find_document_highlights_semantic(&self.workspace, uri, pos),
         ))
     }
 
@@ -910,4 +899,9 @@ impl Default for AdeshLanguageServer {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// A request that was understood but cannot be done, with the reason to show.
+fn request_failed(id: RequestId, reason: String) -> Response {
+    Response::new_err(id, lsp_server::ErrorCode::RequestFailed as i32, reason)
 }

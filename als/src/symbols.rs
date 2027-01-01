@@ -10,19 +10,17 @@
 #![allow(deprecated)]
 
 use crate::document::Document;
+use crate::references::References;
 use crate::type_utils::{
-    base_type_name, enclosing_function_span, enclosing_type_at_line, extract_member_access_at,
-    extract_nominal_type_name, find_best_declaration_for_line, find_block_end_line,
-    find_builtin_fn, is_reserved_keyword, is_valid_identifier, resolve_expression_chain_type,
+    base_type_name, enclosing_type_at_line, extract_member_access_at, extract_nominal_type_name,
+    find_best_declaration_for_line, find_block_end_line, resolve_expression_chain_type,
     resolve_type_str, symbol_resolved_type,
 };
 use crate::uri_compat::Url;
 use crate::workspace::WorkspaceIndex;
-use adeshlang::parsing::ast::TokenKind;
 use adeshlang::semantics::{SemanticIndex, SemanticSymbolKind, SymbolEntry};
 use lsp_types::{
-    DocumentHighlight, DocumentHighlightKind, DocumentSymbol, Location, Position, Range,
-    SymbolKind, TextEdit, WorkspaceEdit,
+    DocumentHighlight, DocumentHighlightKind, DocumentSymbol, Location, Position, Range, SymbolKind,
 };
 
 // ============================================================================
@@ -321,269 +319,44 @@ pub fn find_implementations_semantic(
         .collect()
 }
 
-// ============================================================================
-// Find References (scope-aware for locals, workspace-wide for top-level)
-// ============================================================================
-
-/// Find all references to a symbol using scope-aware semantic resolution.
+/// Every place that means the symbol under the cursor, and the members of that
+/// name whose type is not known.
 pub fn find_references_semantic(
-    index: &SemanticIndex,
     workspace: &WorkspaceIndex,
-    doc: &Document,
-    line: u32,
-    col: u32,
+    uri: &Url,
+    position: Position,
     include_declaration: bool,
 ) -> Vec<Location> {
-    let internal_line = (line + 1) as usize;
-    let internal_col = (col + 1) as usize;
-
-    let Some(identifier) = index.identifier_at(internal_line, internal_col) else {
+    let Some(mut found) = References::find(workspace, uri, position) else {
         return Vec::new();
     };
-
-    // Check whether this is a local variable / parameter scoped to an enclosing function
-    let decl = find_best_declaration_for_line(index, identifier, internal_line);
-    if let Some(sym) = decl {
-        if matches!(
-            sym.kind,
-            SemanticSymbolKind::Variable
-                | SemanticSymbolKind::Constant
-                | SemanticSymbolKind::Parameter
-        ) {
-            if let Some((fn_start, fn_end)) = enclosing_function_span(index, internal_line) {
-                if sym.line >= fn_start && sym.line <= fn_end {
-                    return index
-                        .find_references_by_name(identifier)
-                        .into_iter()
-                        .filter(|&(l, c, _)| {
-                            l >= fn_start
-                                && l <= fn_end
-                                && (include_declaration || !(l == sym.line && c == sym.col))
-                        })
-                        .map(|(l, c, end_c)| {
-                            span_to_location(&doc.uri, l, c, end_c.saturating_sub(c))
-                        })
-                        .collect();
-                }
-            }
-        }
-    }
-
-    let decl_loc = decl.map(|s| (&doc.uri, s.line, s.col)).or_else(|| {
-        workspace
-            .find_declaration_workspace(identifier)
-            .map(|(u, s)| (u, s.line, s.col))
-    });
-
-    let mut locations = Vec::new();
-    for (uri, ref_line, ref_col, ref_end_col) in workspace.find_references_workspace(identifier) {
-        if !include_declaration {
-            if let Some((d_uri, d_line, d_col)) = decl_loc {
-                if &uri == d_uri && ref_line == d_line && ref_col == d_col {
-                    continue;
-                }
-            }
-        }
-        locations.push(span_to_location(
-            &uri,
-            ref_line,
-            ref_col,
-            ref_end_col.saturating_sub(ref_col),
-        ));
-    }
-
-    locations
+    let mut places = std::mem::take(&mut found.certain);
+    places.append(&mut found.possible);
+    places.retain(|place| include_declaration || !found.is_declaration(place));
+    places
 }
 
-// ============================================================================
-// Document Highlights (READ vs WRITE)
-// ============================================================================
-
-/// Highlight all occurrences of the symbol under the cursor in the current document,
-/// distinguishing `WRITE` (declarations & assignments) from `READ`.
+/// The same symbol elsewhere in the file, and whether each place changes it.
 pub fn find_document_highlights_semantic(
-    index: &SemanticIndex,
-    line: u32,
-    col: u32,
+    workspace: &WorkspaceIndex,
+    uri: &Url,
+    position: Position,
 ) -> Vec<DocumentHighlight> {
-    let internal_line = (line + 1) as usize;
-    let internal_col = (col + 1) as usize;
-
-    let Some(name) = index.identifier_at(internal_line, internal_col) else {
+    let Some(names) = workspace.names(uri) else {
         return Vec::new();
     };
-
-    // Scope filter for local variables/parameters
-    let scope_bounds = find_best_declaration_for_line(index, name, internal_line).and_then(|sym| {
-        if matches!(
-            sym.kind,
-            SemanticSymbolKind::Variable
-                | SemanticSymbolKind::Constant
-                | SemanticSymbolKind::Parameter
-        ) {
-            enclosing_function_span(index, internal_line)
-                .filter(|&(s, e)| sym.line >= s && sym.line <= e)
-        } else {
-            None
-        }
-    });
-
-    let mut highlights = Vec::new();
-    for (i, tok) in index.tokens.iter().enumerate() {
-        if tok.kind != TokenKind::Identifier || tok.lexeme != name {
-            continue;
-        }
-        if let Some((s, e)) = scope_bounds {
-            if tok.line < s || tok.line > e {
-                continue;
-            }
-        }
-
-        let is_write = is_write_token(index, i);
-        let start = Position::new(
-            tok.line.saturating_sub(1) as u32,
-            tok.col.saturating_sub(1) as u32,
-        );
-        let end = Position::new(start.line, start.character + tok.lexeme.len() as u32);
-
-        highlights.push(DocumentHighlight {
-            range: Range { start, end },
-            kind: Some(if is_write {
+    find_references_semantic(workspace, uri, position, true)
+        .into_iter()
+        .filter(|place| place.uri == *uri)
+        .map(|place| DocumentHighlight {
+            range: place.range,
+            kind: Some(if names.is_written(place.range.start) {
                 DocumentHighlightKind::WRITE
             } else {
                 DocumentHighlightKind::READ
             }),
-        });
-    }
-
-    highlights
-}
-
-fn is_write_token(index: &SemanticIndex, tok_idx: usize) -> bool {
-    let prev = tok_idx.checked_sub(1).and_then(|i| index.tokens.get(i));
-    let next = index.tokens.get(tok_idx + 1);
-
-    // Declaration: `let x`, `const x`, `readonly x`, `fn x`, `class x`, `struct x`, `enum x`, `interface x`
-    if let Some(p) = prev {
-        if matches!(
-            p.kind,
-            TokenKind::Let
-                | TokenKind::Const
-                | TokenKind::Fn
-                | TokenKind::Class
-                | TokenKind::Struct
-                | TokenKind::Enum
-                | TokenKind::Interface
-                | TokenKind::Type
-                | TokenKind::Share
-                | TokenKind::Strong
-                | TokenKind::Weak
-        ) {
-            return true;
-        }
-    }
-
-    // Assignment or increment/decrement: `x = ...`, `x += ...`, `x++`, `x--`
-    if let Some(n) = next {
-        if matches!(
-            n.kind,
-            TokenKind::Equal
-                | TokenKind::PlusEqual
-                | TokenKind::MinusEqual
-                | TokenKind::StarEqual
-                | TokenKind::SlashEqual
-                | TokenKind::PercentEqual
-                | TokenKind::StarStarEqual
-                | TokenKind::AmpersandEqual
-                | TokenKind::PipeEqual
-                | TokenKind::CaretEqual
-                | TokenKind::ShiftLeftEqual
-                | TokenKind::ShiftRightEqual
-                | TokenKind::NullCoalesceEqual
-                | TokenKind::PlusPlus
-                | TokenKind::MinusMinus
-        ) {
-            return true;
-        }
-    }
-
-    false
-}
-
-// ============================================================================
-// Safe Semantic Rename
-// ============================================================================
-
-/// Prepare for a rename operation. Rejects keywords, literals, and built-in globals.
-pub fn prepare_rename_semantic(
-    index: &SemanticIndex,
-    _doc: &Document,
-    line: u32,
-    col: u32,
-) -> Option<Range> {
-    let internal_line = (line + 1) as usize;
-    let internal_col = (col + 1) as usize;
-
-    let token = index.token_at(internal_line, internal_col)?;
-    if !matches!(token.kind, TokenKind::Identifier) {
-        return None;
-    }
-    if is_reserved_keyword(&token.lexeme)
-        || find_builtin_fn(&token.lexeme).is_some()
-        || matches!(token.lexeme.as_str(), "Math" | "time" | "JSON")
-    {
-        return None;
-    }
-
-    let start = Position {
-        line: (token.line.saturating_sub(1)) as u32,
-        character: (token.col.saturating_sub(1)) as u32,
-    };
-    let end = Position {
-        line: start.line,
-        character: start.character + token.lexeme.len() as u32,
-    };
-
-    Some(Range { start, end })
-}
-
-/// Perform a safe semantic rename (scope-aware for locals, workspace-wide for top-level symbols).
-pub fn do_rename_semantic(
-    index: &SemanticIndex,
-    workspace: &WorkspaceIndex,
-    doc: &Document,
-    line: u32,
-    col: u32,
-    new_name: &str,
-) -> Result<WorkspaceEdit, String> {
-    if !is_valid_identifier(new_name) {
-        return Err(format!("`{}` is not a valid Adesh identifier", new_name));
-    }
-
-    let locations = find_references_semantic(index, workspace, doc, line, col, true);
-    if locations.is_empty() {
-        return Ok(WorkspaceEdit {
-            changes: None,
-            document_changes: None,
-            change_annotations: None,
-        });
-    }
-
-    let mut changes: std::collections::HashMap<Url, Vec<TextEdit>> =
-        std::collections::HashMap::new();
-
-    for loc in locations {
-        changes.entry(loc.uri).or_default().push(TextEdit {
-            range: loc.range,
-            new_text: new_name.to_string(),
-        });
-    }
-
-    Ok(WorkspaceEdit {
-        changes: Some(changes),
-        document_changes: None,
-        change_annotations: None,
-    })
+        })
+        .collect()
 }
 
 // ============================================================================

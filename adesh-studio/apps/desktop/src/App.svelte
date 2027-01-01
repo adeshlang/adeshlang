@@ -253,6 +253,10 @@
   const here = (): Place | null => active ? { documentId: active.document_id, line: cursor.line - 1, character: cursor.column - 1 } : null;
   /** Call before a jump, so that Back returns here. */
   const leave = () => { const from = here(); if (from) navigation.leave(from); };
+  function showTab(id: string) {
+    if (id !== active?.document_id) leave();
+    controller.select(id);
+  }
   function navigate(step: 'goBack' | 'goForward') {
     const from = here();
     navigation.keep($model.documents.map(d => d.document_id));
@@ -271,7 +275,9 @@
     const document = active, at = here();
     if (!document || !at || !alsReady) return;
     tool(async () => {
-      const answer = await controller.prepareRename(document.document_id, at.line, at.character) as { range?: unknown; placeholder?: unknown } | null;
+      let answer: { range?: unknown; placeholder?: unknown } | null;
+      try { answer = await controller.prepareRename(document.document_id, at.line, at.character) as typeof answer; }
+      catch (error) { controller.setStatus(error instanceof Error ? error.message : 'The symbol at the cursor cannot be renamed'); return; }
       const span = range(answer?.range ?? answer);
       if (!answer || !span) { controller.setStatus('The symbol at the cursor cannot be renamed'); return; }
       const line = document.text.split('\n')[span.start.line] ?? '';
@@ -304,6 +310,16 @@
     if (line >= 0) goTo(document.document_id, line);
   });
   const compareEngines = () => { showPanel('engines'); tool(() => saved(() => controller.compareEngines())); };
+  /** Scrolls the tab of `_id`, the open document, into the strip, also when the strip gets narrower. */
+  function keepActiveTabVisible(strip: HTMLElement, _id: string) {
+    const reveal = () => strip.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const wheel = (event: WheelEvent) => { if (!event.deltaX) strip.scrollLeft += event.deltaY; };
+    const observer = new ResizeObserver(reveal);
+    observer.observe(strip);
+    strip.addEventListener('wheel', wheel, { passive: true });
+    return () => { observer.disconnect(); strip.removeEventListener('wheel', wheel); };
+  }
+
   const toggleLab = () => { splitMode = splitMode === 'lab' ? 'none' : 'lab'; };
   const editorDo = (name: EditorCommand) => { editorCommand = { name, token: Date.now() }; };
   const goTo = (documentId: string, line: number, character = 0) => { target = { documentId, line, character, token: Date.now() }; };
@@ -416,7 +432,7 @@
     const docs = $model.documents;
     if (docs.length < 2 || !active) return;
     const index = docs.findIndex(d => d.document_id === active!.document_id);
-    controller.select(docs[(index + step + docs.length) % docs.length].document_id);
+    showTab(docs[(index + step + docs.length) % docs.length].document_id);
   }
   async function newTerminal() {
     showPanel('terminal');
@@ -1020,7 +1036,7 @@
           <div class="tabstrip" role="tablist" aria-label="Open files">
             {#each $model.documents as document (document.document_id)}
               <div class={["tab", { dirty: isDirty(document) }]} role="presentation">
-                <button role="tab" aria-selected="false" class="tab-select" onclick={() => controller.select(document.document_id)} title={document.relative_path}>
+                <button role="tab" aria-selected="false" class="tab-select" onclick={() => showTab(document.document_id)} title={document.relative_path}>
                   <span class="file-badge" style:--badge={fileBadge(document.relative_path).color}>{fileBadge(document.relative_path).text}</span>{document.relative_path.split('/').at(-1)}
                 </button>
                 <button class="tab-close" aria-label="Close {document.relative_path}" onclick={() => closeDocument(document)}><span class="dirty-dot"></span><span class="x">×</span></button>
@@ -1039,7 +1055,7 @@
           <div class="tabstrip" role="tablist" aria-label="Open files">
             {#each $model.documents as document (document.document_id)}
               <div class={["tab", { dirty: isDirty(document) }]} role="presentation">
-                <button role="tab" aria-selected="false" class="tab-select" onclick={() => controller.select(document.document_id)} title={document.relative_path}>
+                <button role="tab" aria-selected="false" class="tab-select" onclick={() => showTab(document.document_id)} title={document.relative_path}>
                   <span class="file-badge" style:--badge={fileBadge(document.relative_path).color}>{fileBadge(document.relative_path).text}</span>{document.relative_path.split('/').at(-1)}
                 </button>
                 <button class="tab-close" aria-label="Close {document.relative_path}" onclick={() => closeDocument(document)}><span class="dirty-dot"></span><span class="x">×</span></button>
@@ -1058,7 +1074,7 @@
           <div class="tabstrip" role="tablist" aria-label="Open files">
             {#each $model.documents as document (document.document_id)}
               <div class={["tab", { dirty: isDirty(document) }]} role="presentation">
-                <button role="tab" aria-selected="false" class="tab-select" onclick={() => controller.select(document.document_id)} title={document.relative_path}>
+                <button role="tab" aria-selected="false" class="tab-select" onclick={() => showTab(document.document_id)} title={document.relative_path}>
                   <span class="file-badge" style:--badge={fileBadge(document.relative_path).color}>{fileBadge(document.relative_path).text}</span>{document.relative_path.split('/').at(-1)}
                 </button>
                 <button class="tab-close" aria-label="Close {document.relative_path}" onclick={() => closeDocument(document)}><span class="dirty-dot"></span><span class="x">×</span></button>
@@ -1074,11 +1090,12 @@
             ondiscard={() => { const p = $model.gitDiff!.path; work(() => controller.gitDiscard(p)); }} />
         </div>
       {:else if active}
-        <div class="tabstrip" role="tablist" aria-label="Open files">
+        <div class="tabrow">
+        <div class="tabstrip" role="tablist" aria-label="Open files" {@attach strip => keepActiveTabVisible(strip, active.document_id)}>
           {#each $model.documents as document (document.document_id)}
             <div class={["tab", rowClass(document.relative_path), { active: document.document_id === active.document_id, dirty: isDirty(document) }]} role="presentation"
               onauxclick={event => { if (event.button === 1) closeDocument(document); }}>
-              <button role="tab" aria-selected={document.document_id === active.document_id} class="tab-select" onclick={() => controller.select(document.document_id)} title={document.relative_path}>
+              <button role="tab" aria-selected={document.document_id === active.document_id} class="tab-select" onclick={() => showTab(document.document_id)} title={document.relative_path}>
                 <span class="file-badge" style:--badge={fileBadge(document.relative_path).color}>{fileBadge(document.relative_path).text}</span>{document.relative_path.split('/').at(-1)}
                 {#if rowDiag(document.relative_path)?.errors}<span class="tab-diag err">{rowDiag(document.relative_path)!.errors}</span>
                 {:else if rowDiag(document.relative_path)?.warnings}<span class="tab-diag warn">{rowDiag(document.relative_path)!.warnings}</span>{/if}
@@ -1086,6 +1103,7 @@
               <button class="tab-close" aria-label="Close {document.relative_path}" onclick={() => closeDocument(document)}><span class="dirty-dot"></span><span class="x">×</span></button>
             </div>
           {/each}
+        </div>
           <div class="tabstrip-actions">
             <button type="button" class={["tab-action-btn", { active: splitMode === 'lab' }]} title="Compiler Lab: control flow and IR stages, live (Ctrl+Alt+L)" onclick={toggleLab}>⌬ Lab</button>
             <button type="button" class={["tab-action-btn", { active: splitMode === 'preview' }]} title="Open Live Preview (Markdown + Mermaid, HTML, SVG, Localhost)" onclick={() => openPreview()}>◉ Preview</button>

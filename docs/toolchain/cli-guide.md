@@ -738,6 +738,7 @@ had no section in this guide:
 | `adesh clean` | Deletes `.o`/`.obj`/`.a`/`.lib`/`.so`/`.dll`/`.dylib` artifacts in the current directory |
 | `adesh bench [file]` | Times a single interpreter run of the file |
 | `adesh link <in>... -o <out>` | Links object/ADOB inputs through `adeshlink` (output defaults to `a.out`) |
+| `adesh inspect-ir --stage <stage> [--format json] <file>` | Prints the `ast`, `hir`, `cfg`, `mir`, `vir`, `lir` or `mlir` of a file without running it, unlike `adesh run --dump-*` |
 | `adesh inspect <file>` / `adesh objdump <file>` | Dumps an ADOB/object file |
 | `adesh size` / `symbols` / `relocations` / `sections` / `map <file>` | Per-aspect analysis of a `.adob` / object input |
 | `adesh pgo merge <profiles...> -o <out.json>` | Merges PGO profile files — `merge` is the only subcommand; anything else prints usage |
@@ -2778,7 +2779,7 @@ adesh ai memory show
 adesh ai memory search ownership
 adesh ai project analyze
 adesh ai permissions show
-adesh ai security scan
+adesh ai security scan src/main.adesh --json
 adesh ai workflow list
 adesh ai workflow run fix-compilation-errors broken.adesh
 adesh ai workflow run engineer "inspect the project"
