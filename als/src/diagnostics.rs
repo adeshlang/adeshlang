@@ -1651,6 +1651,22 @@ mod tests {
     }
 
     #[test]
+    fn an_assignment_needs_a_declaration_in_reach() {
+        let undefined = |src: &str| -> Vec<u32> {
+            run_diags(src, AlsConfig::default())
+                .iter()
+                .filter(|d| d.message.contains("Undefined name"))
+                .map(|d| d.range.start.line)
+                .collect()
+        };
+        assert_eq!(undefined("fn f() {\n    typo = 1;\n}\nf();\n"), [1]);
+        assert_eq!(undefined("fn f() {\n    let n = 1;\n}\nn += 1;\n"), [3]);
+        assert_eq!(undefined("let a = 1;\n(a, b) = (1, 2);\n"), [1]);
+        let declared = "@compile wasm\nlet n = 1;\nfn f() {\n    n = 2;\n    last = n;\n    n++;\n}\nlet last = 0;\nf();\n";
+        assert!(undefined(declared).is_empty());
+    }
+
+    #[test]
     fn test_arity_mismatch_diagnostic() {
         let src = "fn add(a: i32, b: i32): i32 { return a + b; }\nlet r = add(1);\nprint(r);\n";
         let diags = run_diags(src, AlsConfig::default());

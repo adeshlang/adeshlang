@@ -66,6 +66,7 @@ export function registerTestExplorer(context: vscode.ExtensionContext, compiler:
         const excluded = new Set(request.exclude?.map(item => item.id));
         const chosen: vscode.TestItem[] = [];
         (request.include ?? childrenOf(controller.items)).forEach(item => {
+            if (excluded.has(item.id) || (item.parent && excluded.has(item.parent.id))) { return; }
             chosen.push(...(item.children.size ? childrenOf(item.children) : [item]));
         });
         const byFile = new Map<string, vscode.TestItem[]>();
@@ -75,13 +76,19 @@ export function registerTestExplorer(context: vscode.ExtensionContext, compiler:
         }
 
         const session = controller.createTestRun(request);
-        for (const [file, items] of byFile) {
+        // The compiler runs one test or the whole file.
+        const runs = [...byFile].flatMap(([file, items]) => {
+            const all = controller.items.get(items[0].uri!.toString())?.children.size;
+            return items.length === all ? [{ file, items, isWhole: true }]
+                : items.map(item => ({ file, items: [item], isWhole: false }));
+        });
+        for (const { file, items, isWhole } of runs) {
             if (token.isCancellationRequested) { break; }
             const document = vscode.workspace.textDocuments.find(d => d.uri.fsPath === file);
             if (document?.isDirty) { await document.save(); }
             items.forEach(item => session.started(item));
             const args = ['test', file, '--no-color'];
-            if (items.length === 1) { args.push('--test-name', items[0].label, '--exact'); }
+            if (!isWhole) { args.push('--test-name', items[0].label, '--exact'); }
             const { output, error } = await execute(compiler(), args, path.dirname(file), token);
             session.appendOutput(output.replace(/\r?\n/g, '\r\n'));
             if (token.isCancellationRequested) {

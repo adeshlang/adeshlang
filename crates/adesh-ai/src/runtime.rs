@@ -16,6 +16,7 @@ use crate::paths::{AdiPaths, discover_project_root};
 use crate::permissions::PermissionProfile;
 use crate::providers::ProviderRegistry;
 use crate::rag::RagIndex;
+use crate::redact::StreamRedactor;
 use crate::reliability::{self, RateLimiter};
 use crate::routing::{classify_task, enforce_chain, route};
 use crate::sessions::{self, Session};
@@ -236,7 +237,8 @@ impl AdiRuntime {
                 context::relevant_prior_sessions(&self.paths, &cleaned, 2).unwrap_or_default(),
             );
         }
-        let budget = self.context_budget();
+        let mut budget = self.context_budget();
+        budget.reserve(ContextBudget::estimate_tokens(turn.attachments));
         let packet = context::assemble(&system_parts, &retrieval, history, &cleaned, &budget);
 
         let question = if turn.attachments.is_empty() {
@@ -285,16 +287,20 @@ impl AdiRuntime {
                 .map(|p| p.max_retries)
                 .unwrap_or(1);
             let mut answered = false;
+            let mut redactor = StreamRedactor::default();
             let result = if stream {
                 let mut printer = |chunk: StreamChunk| {
-                    if let Some(cb) = on_chunk.as_mut()
-                        && !chunk.delta.is_empty()
-                    {
-                        answered = true;
-                        cb(&chunk.delta);
+                    if chunk.delta.is_empty() {
+                        return;
+                    }
+                    let Some(cb) = on_chunk.as_mut() else { return };
+                    answered = true;
+                    let text = redactor.push(&chunk.delta);
+                    if !text.is_empty() {
+                        cb(&text);
                     }
                 };
-                match provider.stream(request.clone(), &mut printer).await {
+                let result = match provider.stream(request.clone(), &mut printer).await {
                     // Some models accept only their own default temperature.
                     Err(AiError::Provider { message, .. })
                         if request.temperature.is_some() && message.contains("temperature") =>
@@ -303,7 +309,17 @@ impl AdiRuntime {
                         provider.stream(request.clone(), &mut printer).await
                     }
                     result => result,
+                };
+                let rest = match &result {
+                    Ok(_) => redactor.finish(),
+                    Err(_) => redactor.break_off(),
+                };
+                if let Some(cb) = on_chunk.as_mut()
+                    && !rest.is_empty()
+                {
+                    cb(&rest);
                 }
+                result
             } else {
                 reliability::retry(retries, || {
                     let request = request.clone();

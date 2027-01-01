@@ -182,9 +182,15 @@ async fn a_conversation_streams_remembers_and_can_ask_again() {
         panic!("{events:?}");
     };
     assert_eq!(title, "What does main do?");
-    assert_eq!(events[1], TurnEvent::Delta { text: "Hel".into() });
+    // A word is held back until it is complete: it could be half of a secret.
+    assert_eq!(
+        events[1],
+        TurnEvent::Delta {
+            text: "Hello ✓".into()
+        }
+    );
     assert!(
-        matches!(&events[3], TurnEvent::Done { text, prompt_tokens: Some(7), cut_off: false, .. } if text == "Hello ✓")
+        matches!(&events[2], TurnEvent::Done { text, prompt_tokens: Some(7), cut_off: false, .. } if text == "Hello ✓")
     );
 
     let (events, _) = run(&s.runtime, ask("And now?", Some(session))).await;
@@ -223,6 +229,30 @@ async fn a_conversation_streams_remembers_and_can_ask_again() {
     let saved = sessions::load(&s.runtime.paths, session).unwrap();
     assert_eq!(saved.messages.len(), 4);
     assert_eq!(saved.messages[3].content, "Redo");
+}
+
+#[tokio::test]
+async fn a_secret_in_a_broken_answer_is_neither_shown_nor_saved() {
+    let broken = "data: {\"choices\":[{\"delta\":{\"content\":\"Use sk-proj-abcdefgh\"}}]}\n\n\
+                  data: {\"choices\":[{\"delta\":{\"content\":\"ij_klmnopqrst here, or sk-pr\"}}]}\n\n\
+                  data: {\"error\":{\"message\":\"model crashed\"}}\n\n";
+    let server = serve(vec![models(), (200, broken.into())]);
+    let mut s = setup();
+    connect(&mut s.runtime, local(&server)).await.unwrap();
+    let (events, _) = run(&s.runtime, ask("One", None)).await;
+    let TurnEvent::Started { session, .. } = &events[0] else {
+        panic!("{events:?}");
+    };
+    let shown: String = events
+        .iter()
+        .filter_map(|event| match event {
+            TurnEvent::Delta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown, "Use [REDACTED] here, or ");
+    let saved = sessions::load(&s.runtime.paths, session).unwrap();
+    assert_eq!(saved.messages[1].content, shown);
 }
 
 #[tokio::test]

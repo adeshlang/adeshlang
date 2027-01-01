@@ -62,6 +62,20 @@ describe('AdiChat', () => {
     expect(view().messages.at(-1)!.text).toBe('');
   });
 
+  it('ignores an answer from the folder that was open before', async () => {
+    const { chat, control, view } = fixture();
+    control.ask = async () => {
+      chat.handle('old', { type: 'delta', text: 'from before' });
+      chat.handle('new', started());
+      chat.handle('old', done('from before'));
+      return { kind: 'adi_asked', turn_id: 'new' };
+    };
+    await chat.ask({ prompt: 'One', attachments: [] });
+    vi.advanceTimersByTime(50);
+    expect(view().running).toBe(true);
+    expect(view().messages.at(-1)).toMatchObject({ text: '', status: 'writing' });
+  });
+
   it('keeps what was written when stopped, and waits for the real end', async () => {
     const { chat, control, view } = fixture();
     await chat.ask({ prompt: 'One', attachments: [] });

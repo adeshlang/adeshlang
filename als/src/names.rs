@@ -2,11 +2,10 @@
 //!
 //! The runtime reports these only when the line runs. Scopes are followed the
 //! way the runtime has them: every block is one. Order within a scope is
-//! ignored, because functions may use what is declared after them, and a plain
-//! assignment counts as a declaration, because the runtime accepts it as one.
+//! ignored, because functions may use what is declared after them.
 
 use crate::catalog::catalog;
-use adeshlang::parsing::ast::{Expr, ExprKind, Function, Pattern, Span, Stmt, StmtKind, TokenKind};
+use adeshlang::parsing::ast::{Expr, ExprKind, Function, Pattern, Span, Stmt, StmtKind};
 use std::collections::HashSet;
 
 pub enum NameProblem {
@@ -45,30 +44,6 @@ pub fn check_names(stmts: &[Stmt]) -> Vec<NameFinding> {
         return Vec::new();
     }
     let mut walker = Walker::default();
-    let mut assigned = HashSet::new();
-    crate::type_utils::visit_exprs_in_stmts(stmts, &mut |expr| match &expr.kind {
-        ExprKind::Assign(name, _) => {
-            assigned.insert(name.clone());
-        }
-        ExprKind::AssignOp(target, TokenKind::Equal, _) => {
-            if let ExprKind::Variable(name) = &target.kind {
-                assigned.insert(name.clone());
-            }
-        }
-        ExprKind::AssignTuple(names, _) => assigned.extend(names.iter().cloned()),
-        ExprKind::AssignObject(pairs, _) => {
-            assigned.extend(
-                pairs
-                    .iter()
-                    .map(|(k, alias)| alias.as_ref().unwrap_or(k).clone()),
-            );
-        }
-        _ => {}
-    });
-    walker.scopes.push(Scope {
-        names: assigned,
-        ..Scope::default()
-    });
     walker.block(stmts);
     walker.found
 }
@@ -178,6 +153,9 @@ impl Walker {
 
     fn assigned(&mut self, name: &str, span: &Span) {
         let nearest = self.scopes.iter().rev().find(|s| s.names.contains(name));
+        if nearest.is_none() {
+            return self.name(name, span);
+        }
         if nearest.is_some_and(|scope| scope.constants.contains(name)) {
             self.found.push(NameFinding {
                 problem: NameProblem::ConstantAssigned,
@@ -344,12 +322,23 @@ impl Walker {
             ExprKind::Update(_, _, e) => {
                 if let ExprKind::Variable(name) = &e.kind {
                     self.assigned(name, &e.span);
+                } else {
+                    self.expr(e);
+                }
+            }
+            ExprKind::AssignTuple(names, e) => {
+                names
+                    .iter()
+                    .for_each(|name| self.assigned(name, &expr.span));
+                self.expr(e);
+            }
+            ExprKind::AssignObject(pairs, e) => {
+                for (key, alias) in pairs {
+                    self.assigned(alias.as_ref().unwrap_or(key), &expr.span);
                 }
                 self.expr(e);
             }
-            ExprKind::AssignTuple(_, e)
-            | ExprKind::AssignObject(_, e)
-            | ExprKind::Unary(_, e)
+            ExprKind::Unary(_, e)
             | ExprKind::Grouping(e)
             | ExprKind::Get(e, _)
             | ExprKind::OptGet(e, _)
@@ -364,8 +353,9 @@ impl Walker {
             ExprKind::AssignOp(a, _, b) => {
                 if let ExprKind::Variable(name) = &a.kind {
                     self.assigned(name, &a.span);
+                } else {
+                    self.expr(a);
                 }
-                self.expr(a);
                 self.expr(b);
             }
             ExprKind::Binary(a, _, b)

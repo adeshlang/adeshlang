@@ -75,13 +75,15 @@ export class AdiChat {
   private readonly view = writable<AdiView>(EMPTY);
   readonly state = readonly(this.view);
   private nextId = 1;
-  /** `starting` until Studio names the turn: its first event can come sooner. */
+  /** `starting` until Studio names the turn. */
   private turn: string | null = null;
   private pending = '';
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private last: { question: Question; keep: number } | null = null;
   private finished: (() => void)[] = [];
   private epoch = 0;
+  /** Events that came before the reply that names their turn. */
+  private early: [string, AdiTurnEvent][] = [];
 
   constructor(private readonly rpc: (action: Action) => Promise<Value>) {}
 
@@ -157,14 +159,17 @@ export class AdiChat {
     this.add({ role: 'user', text: question.prompt, status: 'done', attached: question.attachments.map(a => a.label) });
     this.add({ role: 'assistant', text: '', status: 'writing', edits: question.edits });
     this.turn = 'starting';
+    this.early = [];
     this.set({ running: true });
     try {
       const value = await this.rpc({
         kind: 'adi_ask',
         request: { prompt: question.prompt, chat: this.current.chatId, agent: this.current.agent, attachments: [...question.attachments], keep_messages: keep },
       });
+      if (epoch !== this.epoch || value.kind !== 'adi_asked') return;
+      this.turn = value.turn_id;
       // The whole answer can arrive before this reply does.
-      if (epoch === this.epoch && value.kind === 'adi_asked' && this.turn === 'starting') this.turn = value.turn_id;
+      for (const [id, event] of this.early.splice(0)) this.handle(id, event);
     } catch (error) {
       if (epoch !== this.epoch) return;
       this.patchLast(() => ({ status: 'failed', error: { code: 'studio', message: text(error) } }));
@@ -173,7 +178,8 @@ export class AdiChat {
   }
 
   handle(turnId: string, event: AdiTurnEvent) {
-    if (this.turn === 'starting') this.turn = turnId;
+    // An answer from the folder that was open before can still be arriving.
+    if (this.turn === 'starting') { this.early.push([turnId, event]); return; }
     if (this.turn !== turnId) return;
     if (event.type === 'delta') {
       this.pending += event.text;

@@ -48,6 +48,14 @@ impl ContextBudget {
         }
     }
 
+    /// Makes room for text that goes with the question, such as attached files.
+    /// What was looked up gives way before the conversation does.
+    pub fn reserve(&mut self, tokens: usize) {
+        let from_retrieval = tokens.min(self.retrieval_tokens);
+        self.retrieval_tokens -= from_retrieval;
+        self.history_tokens = self.history_tokens.saturating_sub(tokens - from_retrieval);
+    }
+
     pub fn estimate_tokens(text: &str) -> usize {
         let words = text.split_whitespace().count();
         let chars = text.chars().count().div_ceil(CHARS_PER_TOKEN);

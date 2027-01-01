@@ -1500,6 +1500,19 @@ pub fn index_source_in(source: &str, file: Option<&str>) -> SemanticIndex {
     let (statements, tokens, errors) = match lexer.tokenize() {
         Ok(toks) => {
             let toks_clone = toks.clone();
+            // A `@compile` line is for the command line. The parser would take it
+            // for a decorator of the statement that follows.
+            let toks = match crate::cli::directives::detect_compile_directive(source) {
+                Some(_) => {
+                    let stripped = crate::cli::directives::strip_compile_directive(source);
+                    let mut lexer = Lexer::new(&stripped);
+                    if let Some(f) = file {
+                        lexer.set_file(f);
+                    }
+                    lexer.tokenize().unwrap_or(toks)
+                }
+                None => toks,
+            };
             let mut parser = Parser::new(toks, file.map(|f| f.to_string()));
             // Use recovering parser to handle incomplete/invalid source (IDE scenario)
             let (stmts, errs) = parser.parse_program_recovering();

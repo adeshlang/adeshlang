@@ -83,4 +83,11 @@ test('tests in the open file are listed, and each gets its own result', async ()
 
     await controller.run({ include: [file.children.get('file:///t.adesh#good')] }, token);
     assert.deepEqual(calls[1].slice(-3), ['--test-name', 'good', '--exact']);
+
+    const named = id => file.children.get(`file:///t.adesh#${id}`);
+    await controller.run({ include: [named('good'), named('bad')] }, token);
+    assert.deepEqual(calls.slice(2).map(call => call.at(-2)), ['good', 'bad'], 'only the chosen tests run');
+    await controller.run({ exclude: [file] }, token);
+    await controller.run({ exclude: [named('good'), named('bad'), named('gone')] }, token);
+    assert.equal(calls.length, 4, 'nothing of an excluded file runs');
 });
