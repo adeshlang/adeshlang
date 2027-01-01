@@ -232,12 +232,15 @@ impl Default for BudgetConfig {
     }
 }
 
+/// Whether a server runs on this computer. The host is compared whole, because
+/// `localhost.example.com` is not this computer.
 pub fn is_local_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.contains("://localhost")
-        || lower.contains("://127.0.0.1")
-        || lower.contains("://[::1]")
-        || lower.contains("://0.0.0.0")
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        matches!(
+            url.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]" | "0.0.0.0")
+        )
+    })
 }
 
 impl AiConfig {
@@ -343,5 +346,28 @@ impl AiConfig {
 
     pub fn is_configured(&self) -> bool {
         self.enabled && !self.providers.is_empty() && !self.models.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local_url;
+
+    #[test]
+    fn only_this_computer_is_local() {
+        for url in [
+            "http://localhost:11434",
+            "HTTP://LOCALHOST/v1",
+            "http://[::1]:80",
+        ] {
+            assert!(is_local_url(url), "{url}");
+        }
+        for url in [
+            "http://localhost.example.com",
+            "http://127.0.0.1.example.com",
+            "https://example.com/?next=http://localhost",
+        ] {
+            assert!(!is_local_url(url), "{url}");
+        }
     }
 }

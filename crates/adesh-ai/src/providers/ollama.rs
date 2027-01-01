@@ -1,8 +1,9 @@
 //! Ollama native HTTP adapter.
 
 use super::AiProvider;
-use super::http::{HttpClient, join_url, send_json, send_stream};
-use crate::error::{AiError, Result};
+use super::http::{HttpClient, join_url, map_reqwest, send_json, send_stream};
+use super::sse::{LineBuffer, stream_error};
+use crate::error::Result;
 use crate::types::*;
 use async_trait::async_trait;
 use futures_util::StreamExt;
@@ -71,19 +72,16 @@ impl AiProvider for OllamaProvider {
             .json(&ollama_body(&request, true));
         let response = send_stream(&self.http, &self.id, self.local, req).await?;
         let mut stream = response.bytes_stream();
-        let mut buffer = String::new();
+        let mut buffer = LineBuffer::default();
+        let mut finish_reason = None;
         let mut content = String::new();
         let mut usage = TokenUsage::default();
         while let Some(item) = stream.next().await {
-            let bytes = item.map_err(|e| AiError::Http(e.to_string()))?;
-            buffer.push_str(&String::from_utf8_lossy(&bytes));
-            while let Some(idx) = buffer.find('\n') {
-                let line = buffer[..idx].trim().to_string();
-                buffer.drain(..=idx);
-                if line.is_empty() {
-                    continue;
-                }
+            let bytes = item.map_err(|e| map_reqwest(&self.id, e))?;
+            buffer.push(&bytes);
+            for line in buffer.lines() {
                 let value: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                stream_error(&self.id, &value)?;
                 if let Some(delta) = value.pointer("/message/content").and_then(|v| v.as_str()) {
                     content.push_str(delta);
                     on_chunk(StreamChunk {
@@ -94,6 +92,10 @@ impl AiProvider for OllamaProvider {
                     });
                 }
                 if value.get("done").and_then(|v| v.as_bool()) == Some(true) {
+                    finish_reason = value
+                        .get("done_reason")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
                     usage = TokenUsage {
                         prompt_tokens: value
                             .get("prompt_eval_count")
@@ -120,7 +122,7 @@ impl AiProvider for OllamaProvider {
             usage,
             provider: self.id.clone(),
             model: request.model,
-            finish_reason: Some("stop".into()),
+            finish_reason,
         })
     }
 
@@ -156,7 +158,7 @@ impl AiProvider for OllamaProvider {
 }
 
 fn ollama_body(request: &ChatRequest, stream: bool) -> Value {
-    json!({
+    let mut body = json!({
         "model": request.model,
         "stream": stream,
         "messages": request.messages.iter().map(|m| json!({
@@ -168,7 +170,21 @@ fn ollama_body(request: &ChatRequest, stream: bool) -> Value {
             },
             "content": m.content,
         })).collect::<Vec<_>>(),
-    })
+    });
+    if let Some(temperature) = request.temperature {
+        body["options"]["temperature"] = json!(temperature);
+    }
+    if let Some(max) = request.max_tokens {
+        body["options"]["num_predict"] = json!(max);
+        // Ollama drops the start of a conversation that outgrows its window, and
+        // the instructions are at the start.
+        let prompt: usize = request.messages.iter().map(|m| m.content.len()).sum();
+        let needed = prompt / 3 + max as usize;
+        if needed > 4_096 {
+            body["options"]["num_ctx"] = json!(needed.next_power_of_two());
+        }
+    }
+    body
 }
 
 fn parse_ollama(provider: &str, model: &str, value: &Value) -> Result<ChatResponse> {

@@ -65,6 +65,21 @@ pub fn resolve_api_key(
     Ok(None)
 }
 
+/// Where a provider's key would come from, without reading it out.
+pub fn key_source(paths: &AdiPaths, provider_id: &str, cfg: &ProviderConfig) -> &'static str {
+    if cfg
+        .api_key_env
+        .as_ref()
+        .is_some_and(|name| std::env::var(name).is_ok_and(|value| !value.is_empty()))
+    {
+        "environment"
+    } else if resolve_api_key(paths, provider_id, cfg).is_ok_and(|key| key.is_some()) {
+        "saved"
+    } else {
+        "missing"
+    }
+}
+
 pub fn store_api_key(paths: &AdiPaths, provider_id: &str, key: &str) -> Result<()> {
     if provider_id.contains('/') || provider_id.contains('\\') || provider_id.contains("..") {
         return Err(AiError::Config("invalid provider id".into()));
@@ -85,5 +100,6 @@ pub fn delete_api_key(paths: &AdiPaths, provider_id: &str) -> Result<()> {
 }
 
 pub fn require_key(paths: &AdiPaths, provider_id: &str, cfg: &ProviderConfig) -> Result<Secret> {
-    resolve_api_key(paths, provider_id, cfg)?.ok_or_else(|| AiError::Auth(provider_id.to_string()))
+    resolve_api_key(paths, provider_id, cfg)?
+        .ok_or_else(|| AiError::MissingKey(provider_id.to_string()))
 }

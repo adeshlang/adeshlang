@@ -249,6 +249,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Analysis,
     },
     CommandSpec {
+        name: "inspect-ir",
+        aliases: &[],
+        summary: "Export AST/HIR/CFG/MIR/VIR/LIR/MLIR without running",
+        group: Group::Analysis,
+    },
+    CommandSpec {
         name: "crypto",
         aliases: &[],
         summary: "Hashing, secure random bytes, certificate inspection",
@@ -617,6 +623,7 @@ pub fn help_for_command(command: &str, _subtopic: Option<&str>) -> Option<String
         "gpu-check" => gpu_check_help(),
         "adob" => adob_help(),
         "inspect" => inspect_help(),
+        "inspect-ir" => inspect_ir_help(),
         "crypto" => crypto_help(),
         "size" | "symbols" | "sections" | "relocations" | "map" => binary_tool_help(canonical),
         "self-test" => self_test_help(),
@@ -1427,6 +1434,32 @@ EXAMPLES:
     page("adob", "inspect and validate ADOB objects", body)
 }
 
+fn inspect_ir_help() -> String {
+    let body = r#"USAGE:
+    adesh inspect-ir --stage <STAGE> [--format json|text] <FILE.adesh>
+
+Lowers one source file to the requested stage and prints it. The program is
+never executed, unlike `adesh run --dump-*`.
+
+STAGES:
+    ast    Syntax tree
+    hir    High-level IR shared by the compiled engines
+    cfg    Control-flow graph of each function
+    mir    Ownership IR
+    vir    SSA value IR
+    lir    Low-level SSA IR
+    mlir   Multi-level IR
+
+EXAMPLES:
+    adesh inspect-ir --stage vir main.adesh
+    adesh inspect-ir --stage cfg --format json main.adesh"#;
+    page(
+        "inspect-ir",
+        "export an IR without running the program",
+        body,
+    )
+}
+
 fn inspect_help() -> String {
     let body = r#"USAGE:
     adesh inspect <FILE.adob|FILE.o|FILE.obj>
@@ -1635,7 +1668,7 @@ ADI COMMANDS:
     agent                 list|inspect|run|exec|validate|create|checkpoints|cancel
     project               analyze|understand|map|plan
     permissions           show|set
-    security scan         Deterministic source scan plus compiler diagnostics
+    security scan [PATH]  Deterministic source scan; `--json` for tools
     index                 update|search|deps|calls|status
     intel                 explain|ownership|ir|trace|async|backends|memory
                           ir stages include ssa, optimize, regalloc, and link

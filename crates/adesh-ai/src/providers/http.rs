@@ -10,16 +10,25 @@ use std::time::Duration;
 pub struct HttpClient {
     inner: Client,
     mode: AiMode,
+    timeout: Duration,
 }
 
 impl HttpClient {
     pub fn new(mode: AiMode, timeout_ms: u64) -> Result<Self> {
+        let timeout = Duration::from_millis(timeout_ms.max(1_000));
+        // A streamed answer may take longer than the timeout as long as it keeps
+        // coming, so only silence is limited here. `send_json` limits the total.
         let inner = Client::builder()
-            .timeout(Duration::from_millis(timeout_ms.max(1_000)))
+            .connect_timeout(timeout)
+            .read_timeout(timeout)
             .user_agent("adesh-ai/0.4.0")
             .build()
             .map_err(|e| AiError::Http(e.to_string()))?;
-        Ok(Self { inner, mode })
+        Ok(Self {
+            inner,
+            mode,
+            timeout,
+        })
     }
 
     pub fn client(&self) -> &Client {
@@ -44,7 +53,11 @@ pub async fn send_json(
     request: reqwest::RequestBuilder,
 ) -> Result<serde_json::Value> {
     http.ensure_allowed(provider, local)?;
-    let response = request.send().await.map_err(|e| map_reqwest(provider, e))?;
+    let response = request
+        .timeout(http.timeout)
+        .send()
+        .await
+        .map_err(|e| map_reqwest(provider, e))?;
     let status = response.status();
     let body = response
         .text()
@@ -98,16 +111,22 @@ fn classify_status(provider: &str, status: StatusCode, body: &str) -> Result<()>
     }
 }
 
-fn map_reqwest(provider: &str, err: reqwest::Error) -> AiError {
+pub fn map_reqwest(provider: &str, err: reqwest::Error) -> AiError {
     if err.is_timeout() {
         AiError::Timeout(provider.to_string())
     } else if err.is_connect() {
         AiError::provider(
             provider,
-            format!("connection failed: {}", redact(&err.to_string())),
+            format!(
+                "could not connect to {}. Check that the server is running and the address is right",
+                err.url()
+                    .map(|url| url.origin().ascii_serialization())
+                    .unwrap_or_else(|| "the server".into())
+            ),
         )
     } else {
-        AiError::Http(redact(&err.to_string()))
+        // The address is left out because some providers put the key in it.
+        AiError::Http(redact(&err.without_url().to_string()))
     }
 }
 
@@ -116,7 +135,7 @@ fn truncate(text: &str) -> String {
     if text.len() <= MAX {
         text.to_string()
     } else {
-        format!("{}…", &text[..MAX])
+        format!("{}…", &text[..text.floor_char_boundary(MAX)])
     }
 }
 

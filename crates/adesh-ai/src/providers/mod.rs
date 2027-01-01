@@ -56,12 +56,20 @@ pub trait AiProvider: Send + Sync {
 
 pub struct ProviderRegistry {
     providers: BTreeMap<String, Arc<dyn AiProvider>>,
+    /// Providers that are configured but cannot be used yet, and why.
+    unavailable: BTreeMap<String, Unavailable>,
+}
+
+enum Unavailable {
+    MissingKey,
+    Other(String),
 }
 
 impl ProviderRegistry {
     pub fn new() -> Self {
         Self {
             providers: BTreeMap::new(),
+            unavailable: BTreeMap::new(),
         }
     }
 
@@ -71,20 +79,42 @@ impl ProviderRegistry {
     }
 
     pub fn get(&self, id: &str) -> Result<Arc<dyn AiProvider>> {
-        self.providers
-            .get(id)
-            .cloned()
-            .ok_or_else(|| AiError::Config(format!("provider `{id}` is not registered")))
+        if let Some(provider) = self.providers.get(id) {
+            return Ok(provider.clone());
+        }
+        Err(match self.unavailable.get(id) {
+            Some(Unavailable::MissingKey) => AiError::MissingKey(id.to_string()),
+            Some(Unavailable::Other(reason)) => AiError::Config(reason.clone()),
+            None => AiError::Config(format!("provider `{id}` is not registered")),
+        })
     }
 
     pub fn ids(&self) -> Vec<String> {
-        self.providers.keys().cloned().collect()
+        let mut ids: Vec<String> = self
+            .providers
+            .keys()
+            .chain(self.unavailable.keys())
+            .cloned()
+            .collect();
+        ids.sort();
+        ids
     }
 
+    /// One provider that cannot be built does not stop the others, or the
+    /// commands that would repair it.
     pub fn from_config(paths: &AdiPaths, config: &AiConfig) -> Result<Self> {
         let mut registry = Self::new();
         for (id, cfg) in &config.providers {
-            registry.insert(build_provider(paths, config.mode, id, cfg)?);
+            match build_provider(paths, config.mode, id, cfg) {
+                Ok(provider) => registry.insert(provider),
+                Err(error) => {
+                    let reason = match error {
+                        AiError::MissingKey(_) => Unavailable::MissingKey,
+                        other => Unavailable::Other(other.to_string()),
+                    };
+                    registry.unavailable.insert(id.clone(), reason);
+                }
+            }
         }
         Ok(registry)
     }
@@ -150,7 +180,7 @@ pub fn build_provider(
         | ProviderKind::Local => {
             let api_key = resolve_api_key(paths, id, cfg)?;
             if matches!(kind, ProviderKind::Openai) && api_key.is_none() {
-                return Err(AiError::Auth(id.to_string()));
+                return Err(AiError::MissingKey(id.to_string()));
             }
             Ok(Arc::new(OpenAiProvider {
                 id: id.to_string(),

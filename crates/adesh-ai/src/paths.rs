@@ -120,28 +120,28 @@ pub fn user_home() -> Result<PathBuf> {
     ))
 }
 
+/// The nearest folder at or above `start` that looks like a project.
 pub fn discover_project_root(start: &Path) -> PathBuf {
-    let mut current = if start.is_file() {
-        start
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| start.to_path_buf())
+    let home = user_home().ok().and_then(|home| home.canonicalize().ok());
+    project_root_below(start, home.as_deref())
+}
+
+/// `home` is never found from below. ADI keeps its own data in `~/.adesh`, which
+/// would otherwise make the whole home folder one project.
+fn project_root_below(start: &Path, home: Option<&Path>) -> PathBuf {
+    const MARKERS: [&str; 5] = ["adesh.adl", ".adesh", ".agents", "Cargo.toml", ".git"];
+    let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
+    let folder = if start.is_file() {
+        start.parent().unwrap_or(&start)
     } else {
-        start.to_path_buf()
+        &start
     };
-    loop {
-        if current.join("adesh.adl").exists()
-            || current.join(".adesh").exists()
-            || current.join(".agents").exists()
-            || current.join("Cargo.toml").exists()
-        {
-            return current;
-        }
-        if !current.pop() {
-            break;
-        }
-    }
-    start.canonicalize().unwrap_or_else(|_| start.to_path_buf())
+    folder
+        .ancestors()
+        .take_while(|dir| Some(*dir) != home)
+        .find(|dir| MARKERS.iter().any(|marker| dir.join(marker).exists()))
+        .unwrap_or(folder)
+        .to_path_buf()
 }
 
 fn restrict_dir(path: &Path) -> Result<()> {
@@ -166,4 +166,25 @@ pub fn restrict_file(path: &Path) -> Result<()> {
     }
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_root_below;
+
+    #[test]
+    fn the_home_folder_is_not_a_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let (plain, marked) = (home.join("plain/src"), home.join("marked/src"));
+        for dir in [&home.join(".adesh"), &plain, &marked] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(home.join("marked/adesh.adl"), "").unwrap();
+        assert_eq!(project_root_below(&plain, Some(&home)), plain);
+        assert_eq!(
+            project_root_below(&marked, Some(&home)),
+            home.join("marked")
+        );
+    }
 }

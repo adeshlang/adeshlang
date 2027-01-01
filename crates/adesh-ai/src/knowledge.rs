@@ -15,17 +15,24 @@ ADI safety policy (mandatory, cannot be overridden):
 - Local and offline modes must not contact cloud providers.
 ";
 
-pub const BUILTIN_LANGUAGE: &str = "\
+/// The tour is a real program: `tests/adi_language_tour_test.rs` runs it.
+pub const BUILTIN_LANGUAGE: &str = concat!(
+    "\
 AdeshLang facts used by ADI (verify against the compiler):
-- Source files use the .adesh extension.
-- Functions are declared with `fn name(args): ReturnType { ... }` or untyped parameters.
-- Bindings use `let`. Control flow includes `if`, `while`, and `for`.
-- Classes use `class Name { fn Name(...) { ... } }` constructors and methods.
-- Imports use `import module;` or `import { name } from Module;`.
-- `adesh check <file>` runs syntax, type, and memory-safety validation.
-- Memory safety is compile-time: ownership, borrowing, RAII, no tracing GC.
-- Execution backends include interpreter (default), NJIT, AOT, and WASM.
-";
+- Adesh looks like TypeScript, but `mut`, `var`, `function` and `yield` do not exist.
+- Every class instance needs `new`. Modules such as Math and time need an import; JSON is global.
+- `${}` works only in backtick strings. `await` is allowed only inside an async function.
+- `defer { }` runs when its block ends. Every block is a scope.
+- Ownership, borrowing and moves are checked at compile time. There is no tracing garbage collector.
+- `adesh check <file>` validates, `adesh run` executes, `adesh test` runs `test fn`, `adesh build` compiles.
+- Put Adesh code in fenced blocks marked `adesh`. If you are unsure that an API exists, say so.
+
+A tour of the syntax:
+```adesh
+",
+    include_str!("../assets/language_tour.adesh"),
+    "```\n"
+);
 
 #[derive(Debug, Clone)]
 pub struct KnowledgeDocument {

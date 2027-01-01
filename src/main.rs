@@ -273,6 +273,12 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
     // general runtime configuration still has its default (Interpreter)
     // backend.  Report the operation that is actually being performed, rather
     // than that unrelated default, to Observatory.
+    // Read-only: returns before any backend or telemetry session exists.
+    if parsed.command == "inspect-ir" {
+        adeshlang::cli::inspect_ir::execute_inspect_ir(&args[2..]);
+        return;
+    }
+
     let execution_mode = if args
         .iter()
         .any(|a| a == "build" || a == "compile" || a == "compile-aot" || a == "compile-native")

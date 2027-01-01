@@ -4958,6 +4958,15 @@ impl Interpreter {
         );
     }
 
+    /// Every name bound in the global scope, with its value.
+    pub(crate) fn global_values(&self) -> Vec<(String, Value)> {
+        self.envs[self.global]
+            .values
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect()
+    }
+
     fn install_stdlib_registry(&mut self) {
         let registry = crate::stdlib::create_stdlib();
         for name in registry.all_names() {

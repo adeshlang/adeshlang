@@ -17,6 +17,7 @@ pub mod config;
 pub mod context;
 pub mod credentials;
 pub mod dashboard;
+pub mod editor;
 pub mod embeddings;
 pub mod error;
 pub mod fs_sandbox;
@@ -58,7 +59,8 @@ pub fn is_adi_command(args: &[String]) -> bool {
     };
     matches!(
         first,
-        "providers"
+        "editor"
+            | "providers"
             | "models"
             | "use"
             | "use-model"

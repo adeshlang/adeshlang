@@ -94,16 +94,24 @@ impl ParsedArgs {
         let mut collecting_program_args = false;
         let mut positional_args: Vec<String> = Vec::new();
 
-        let is_monitor_cmd = args
+        // These commands parse their own options.
+        let is_passthrough_cmd = args
             .get(1)
-            .map(|s| matches!(s.as_str(), "monitor" | "aro" | "observatory"))
+            .map(|s| matches!(s.as_str(), "monitor" | "aro" | "observatory" | "inspect-ir"))
             .unwrap_or(false);
+
+        // Read ahead: an option of the test runner can precede `--test`.
+        let is_test_run = args.get(1).is_some_and(|command| command == "test")
+            || args
+                .iter()
+                .take_while(|arg| *arg != "--")
+                .any(|arg| matches!(arg.as_str(), "--test" | "--tests"));
 
         let mut i = 1; // Skip program name
         while i < args.len() {
             let arg = &args[i];
 
-            if is_monitor_cmd && i > 1 {
+            if is_passthrough_cmd && i > 1 {
                 if positional_args.len() < 2 && !arg.starts_with('-') {
                     positional_args.push(arg.clone());
                 } else {
@@ -714,6 +722,13 @@ impl ParsedArgs {
                         config.run_tests = true;
                     }
                 }
+                // The next loop reads the value. Left here it would become the
+                // test file or a name filter that matches nothing.
+                "--format"
+                    if is_test_run && i + 1 < args.len() && !args[i + 1].starts_with('-') =>
+                {
+                    i += 1;
+                }
                 _ if arg.starts_with("--format=") => {
                     let fmt = arg.split('=').nth(1).unwrap_or("text");
                     config.test_output_format = match fmt {
@@ -1258,6 +1273,32 @@ mod tests {
     }
 
     #[cfg(debug_assertions)]
+    #[test]
+    fn test_format_value_is_not_a_test_file_or_filter() {
+        for line in [
+            "adesh test --format json a.adesh",
+            "adesh test a.adesh --format json",
+            "adesh run --test a.adesh --format json",
+            "adesh run a.adesh --format json --test",
+        ] {
+            let args: Vec<String> = line.split(' ').map(String::from).collect();
+            let parsed = ParsedArgs::parse(&args).unwrap();
+            assert_eq!(parsed.input_file.as_deref(), Some("a.adesh"), "{line}");
+            assert_eq!(parsed.config.test_name, None, "{line}");
+            assert!(
+                matches!(parsed.config.test_output_format, TestOutputFormat::Json),
+                "{line}"
+            );
+        }
+        // Without a test run the option belongs to the program.
+        let args: Vec<String> = "adesh run a.adesh --format json"
+            .split(' ')
+            .map(String::from)
+            .collect();
+        let parsed = ParsedArgs::parse(&args).unwrap();
+        assert_eq!(parsed.program_args, ["--format", "json"]);
+    }
+
     #[test]
     fn test_parse_gpu_run() {
         let args = vec![
