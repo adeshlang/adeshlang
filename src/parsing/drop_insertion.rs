@@ -416,11 +416,25 @@ impl DropPlanner {
             }
             HirStmt::ForIn { var, iter, body } => {
                 self.visit_expr_moves(&loc, iter, scopes, plan);
-                scopes.drops_by_scope.push(Vec::new());
-                // Loop binding is droppable for the body / break / continue paths.
-                if let Some(top) = scopes.drops_by_scope.last_mut() {
-                    top.push(var.clone());
+                // The final item remains visible after the loop. For a
+                // literal of fresh instances, lowering releases the previous
+                // item at replacement and the enclosing scope owns the last.
+                let owns_items = matches!(iter, HirExpr::ArrayLiteral(items)
+                    if !items.is_empty() && items.iter().all(|item| matches!(item, HirExpr::NewInstance(..))));
+                if owns_items
+                    && !scopes
+                        .drops_by_scope
+                        .iter()
+                        .any(|scope| scope.contains(var))
+                    && let Some(scope) = scopes.drops_by_scope.last_mut()
+                {
+                    scope.push(var.clone());
                 }
+                scopes.drops_by_scope.push(if owns_items {
+                    Vec::new()
+                } else {
+                    vec![var.clone()]
+                });
                 loop_frames.push(scopes.drops_by_scope.len() - 1);
                 // Use `.loop` so break/continue locs align with LIR lowering
                 // (same suffix as `While`).

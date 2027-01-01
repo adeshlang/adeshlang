@@ -473,6 +473,15 @@ fn lower_stmt_parts(
                             vec![obj_val, idx_val, val],
                         ),
                     );
+                    // The container has either retained the new instance
+                    // or rejected the write. Both paths give up the temporary.
+                    if matches!(value, HirExpr::NewInstance(..)) {
+                        let unused = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(unused, "aot_release_instance".into(), vec![val]),
+                        );
+                    }
                     insert_exception_check(lir, func, ctx)?;
                     // Index reads return value copies, so rebuild every parent
                     // with the updated child before rebinding the root.
@@ -487,6 +496,17 @@ fn lower_stmt_parts(
                             ),
                         );
                         insert_exception_check(lir, func, ctx)?;
+                        // get_index made a copy. The rebuilt parent now
+                        // owns its contents, so retire the intermediate handle.
+                        let unused = func.alloc_value();
+                        func.push_to_block(
+                            ctx.current_block,
+                            LirInst::CallBuiltin(
+                                unused,
+                                "aot_release_handle".into(),
+                                vec![updated_obj],
+                            ),
+                        );
                         updated_obj = updated_parent;
                     }
                     if let HirExpr::LoadVar(name) = root {
@@ -584,6 +604,23 @@ fn lower_stmt_parts(
             }
             // Evaluate the return expression while its inputs are still live.
             emit_all_defers(lir, func, ctx, loc, drop_plan)?;
+            // A literal loop's hidden array is also live on an early return.
+            // Release it before the loop variable, which may still own an item.
+            for owner in ctx
+                .drop_scopes
+                .iter()
+                .flat_map(|scope| scope.iter())
+                .filter(|name| name.starts_with("iter_owner$"))
+                .rev()
+            {
+                let value = func.alloc_value();
+                let unused = func.alloc_value();
+                func.push_to_block(ctx.current_block, LirInst::LoadVar(value, owner.clone()));
+                func.push_to_block(
+                    ctx.current_block,
+                    LirInst::CallBuiltin(unused, "aot_release_handle".into(), vec![value]),
+                );
+            }
             emit_drops_for_location_except(func, ctx, drop_plan, loc, skip_var);
             func.push_to_block(ctx.current_block, LirInst::Return(ret_val));
             Ok(())
@@ -1211,11 +1248,43 @@ fn lower_stmt_parts(
             } else {
                 // Standard path: iterate over array/collection
                 let raw_iter_val = lower_expr(lir, func, ctx, iter)?;
-                let iter_val = func.alloc_value();
-                func.push_to_block(
-                    ctx.current_block,
-                    LirInst::CallBuiltin(iter_val, "__iter_items".to_string(), vec![raw_iter_val]),
-                );
+                let literal = matches!(iter, HirExpr::ArrayLiteral(_));
+                let iter_val = if literal {
+                    // An array already contains its iteration items.
+                    raw_iter_val
+                } else {
+                    let items = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(items, "__iter_items".into(), vec![raw_iter_val]),
+                    );
+                    items
+                };
+                let owner = format!("iter_owner${}", func.blocks.len());
+                if literal {
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::StoreVar(owner.clone(), iter_val),
+                    );
+                    func.set_var(owner.clone(), iter_val);
+                    ctx.drop_kinds
+                        .insert(owner.clone(), DropLoweringKind::Owned);
+                    track_drop_var(ctx, &owner);
+                }
+                let own_item = literal
+                    && !ctx.kept_locals.contains(var)
+                    && !ctx.boxed_vars.contains(var)
+                    && func.get_var(var).is_none()
+                    && matches!(iter, HirExpr::ArrayLiteral(items) if !items.is_empty() && items.iter().all(|v| matches!(v,HirExpr::NewInstance(..))));
+                if own_item {
+                    let zero = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::ConstI64(zero, 0));
+                    func.push_to_block(ctx.current_block, LirInst::StoreVar(var.clone(), zero));
+                    func.set_var(var.clone(), zero);
+                    ctx.drop_kinds
+                        .insert(var.clone(), DropLoweringKind::Mixed("aot_release_instance"));
+                    track_drop_var(ctx, var);
+                }
                 ctx.value_types.insert(iter_val, LirType::Ptr);
 
                 let cond_block = func.create_block("forin_cond".to_string());
@@ -1274,6 +1343,15 @@ fn lower_stmt_parts(
                         vec![iter_val, idx_for_elem],
                     ),
                 );
+                if own_item {
+                    let old = func.alloc_value();
+                    let unused = func.alloc_value();
+                    func.push_to_block(ctx.current_block, LirInst::LoadVar(old, var.clone()));
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(unused, "aot_release_instance".into(), vec![old]),
+                    );
+                }
                 func.push_to_block(ctx.current_block, LirInst::StoreVar(var.clone(), elem_val));
                 ctx.loop_vars.insert(var.clone());
 
@@ -1321,6 +1399,15 @@ fn lower_stmt_parts(
                 func.push_to_block(ctx.current_block, LirInst::Jump(cond_block));
 
                 ctx.current_block = exit_block;
+                if literal {
+                    let unused = func.alloc_value();
+                    func.push_to_block(
+                        ctx.current_block,
+                        LirInst::CallBuiltin(unused, "aot_release_handle".into(), vec![iter_val]),
+                    );
+                    untrack_drop_var(ctx, &owner);
+                    ctx.drop_kinds.remove(&owner);
+                }
                 Ok(())
             }
         }

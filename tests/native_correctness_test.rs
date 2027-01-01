@@ -8028,3 +8028,52 @@ fn failed_compound_stores_preserve_observed_fields() {
         "small 254\nwide 3\nsigned -2\ntrue",
     );
 }
+
+#[test]
+fn temporary_arrays_and_caught_results_release_their_instances() {
+    assert_prints(
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        fn grab() { try { throw new D(4); } catch(e) { return e; } }
+        fn g() {
+            let a = [new D(1)];
+            a[0] = new D(2);
+            print("after", a[0].n);
+            [[new D(3)]];
+            let x = grab();
+            print("caught", x.n);
+        }
+        g(); print("end");"#,
+        "drop 1\nafter 2\ndrop 3\ncaught 4\ndrop 4\ndrop 2\nend",
+    );
+}
+
+#[test]
+fn nested_replacement_and_loop_items_release_once() {
+    assert_prints(
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        fn nested() {
+            let rows = [[new D(1)]];
+            rows[0][0] = new D(2);
+            print("after", rows[0][0].n);
+        }
+        fn visit() {
+            for (v in [new D(3), new D(4)]) { print(v.n); }
+            print("last", v.n);
+        }
+        nested(); visit(); print("end");"#,
+        "drop 1\nafter 2\ndrop 2\n3\n4\ndrop 3\nlast 4\ndrop 4\nend",
+    );
+}
+
+#[test]
+fn failed_index_store_releases_temporary_and_preserves_owner() {
+    assert_prints(
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        fn g() {
+            let a = [new D(1)];
+            try { a[3] = new D(2); } catch(e) { print("kept", a[0].n); }
+        }
+        g(); print("end");"#,
+        "drop 2\nkept 1\ndrop 1\nend",
+    );
+}

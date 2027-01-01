@@ -5092,6 +5092,9 @@ pub extern "C" fn jit_set_index(arr_handle: u64, idx: i64, val_handle: u64) -> u
     };
     if let Err(message) = result {
         set_array_error(&message);
+    } else {
+        // A displaced element can run user code. Leave the table first.
+        destroy_unowned();
     }
     handle
 }

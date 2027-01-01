@@ -31,6 +31,34 @@ struct Body<'a> {
     statements: &'a [HirStmt],
 }
 
+// An immediate catch returning its own freshly thrown instance transfers
+// the exception owner to the caller. Don't infer ownership for other exits.
+fn returns_caught_constructor(body: &[HirStmt]) -> bool {
+    let [
+        HirStmt::TryCatch {
+            try_block,
+            error_name,
+            catch_block,
+        },
+    ] = body
+    else {
+        return false;
+    };
+    fn single(stmt: &HirStmt) -> Option<&HirStmt> {
+        match stmt {
+            HirStmt::Block(items) => match items.as_slice() {
+                [only] => Some(only),
+                _ => None,
+            },
+            other => Some(other),
+        }
+    }
+    matches!(
+        single(try_block),
+        Some(HirStmt::Throw(HirExpr::NewInstance(..)))
+    ) && matches!(single(catch_block), Some(HirStmt::Return(Some(HirExpr::LoadVar(name)))) if name == error_name)
+}
+
 impl KeptValues {
     pub fn returns_fresh(&self, expr: &HirExpr, shadowed: impl FnOnce(&str) -> bool) -> bool {
         matches!(expr, HirExpr::Call(callee, ..) if matches!(&**callee, HirExpr::LoadVar(name)
@@ -63,10 +91,10 @@ impl KeptValues {
                 kept.factories.remove(&function.name);
             } else if !function.is_async
                 && function.decorators.is_empty()
-                && matches!(
+                && (matches!(
                     function.body.as_slice(),
                     [HirStmt::Return(Some(HirExpr::NewInstance(..)))]
-                )
+                ) || returns_caught_constructor(&function.body))
             {
                 kept.factories.insert(function.name.clone());
             }

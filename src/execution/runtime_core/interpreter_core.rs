@@ -11462,7 +11462,13 @@ impl Interpreter {
                         }
                     }
                 }
-                let modified = set_index_prop(env, ov, iv, nv.clone())?;
+                let modified = match set_index_prop(env, ov, iv, nv.clone()) {
+                    Ok(modified) => modified,
+                    Err(error) => {
+                        self.discard_value(nv)?;
+                        return Err(error);
+                    }
+                };
 
                 self.write_back(env, loader, obj, modified)?;
 

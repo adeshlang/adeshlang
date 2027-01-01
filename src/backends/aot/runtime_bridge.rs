@@ -2407,6 +2407,8 @@ fn set_index_value(container_handle: u64, index: &RuntimeValue, val: RuntimeValu
             if let RuntimeValue::String(field) = index {
                 refresh_field_handle(container_handle, field, val);
             }
+            // The write is visible and the table lock has been released.
+            destroy_unowned();
             container_handle
         }
         Some(Err(message)) => raise_index_error(&message),
