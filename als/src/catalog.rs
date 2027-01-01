@@ -58,23 +58,7 @@ pub fn catalog() -> &'static Catalog {
     &CATALOG
 }
 
-/// Modules the runtime only imports whole: `import "Math";` works, while
-/// `import { sqrt } from "Math";` looks for a file of that name.
-const WHOLE_IMPORT_ONLY: &[&str] = &[
-    "Collections",
-    "Math",
-    "Parallel",
-    "Process",
-    "Simd",
-    "Time",
-    "cmath",
-];
-
 impl Catalog {
-    pub fn is_whole_import_only(&self, path: &str) -> bool {
-        WHOLE_IMPORT_ONLY.contains(&path.strip_prefix("std:").unwrap_or(path))
-    }
-
     /// A module by import path, with or without `std:` and in any case the
     /// runtime accepts.
     pub fn module(&self, path: &str) -> Option<(&str, &Member)> {

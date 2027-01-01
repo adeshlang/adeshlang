@@ -271,32 +271,33 @@ fn check_unresolved_imports(
         .collect()
 }
 
-/// `import { sqrt } from "Math";` stops the program: these modules are only
-/// imported whole.
+/// Names that a standard module does not have: `import { sqroot } from "Math";`
+/// stops the program.
 fn check_named_imports(index: &SemanticIndex, doc: &Document) -> Vec<Diagnostic> {
-    index
-        .imports
-        .iter()
-        .filter(|import| {
-            !import.names.is_empty() && catalog().is_whole_import_only(&import.path)
-        })
-        .map(|import| {
-            let line = import.line.saturating_sub(1) as u32;
-            let text = doc.get_line(line as usize).unwrap_or("");
-            let module = import.path.strip_prefix("std:").unwrap_or(&import.path);
-            Diagnostic {
-                range: find_name_range_on_line(line, text, &import.path),
-                severity: Some(DiagnosticSeverity::ERROR),
-                code: Some(NumberOrString::String("whole-module-import".to_string())),
-                source: Some("als".to_string()),
-                message: format!(
-                    "`{module}` cannot be imported by name. Write `import \"{module}\";` and use `{module}.{}`",
-                    import.names[0]
-                ),
-                ..Default::default()
+    let mut found = Vec::new();
+    for import in &index.imports {
+        let members = catalog().members(&import.path);
+        if members.is_empty() {
+            continue;
+        }
+        let line = import.line.saturating_sub(1) as u32;
+        let text = doc.get_line(line as usize).unwrap_or("");
+        let module = import.path.strip_prefix("std:").unwrap_or(&import.path);
+        for name in &import.names {
+            if name.eq_ignore_ascii_case(module) || members.iter().any(|(m, _)| m == name) {
+                continue;
             }
-        })
-        .collect()
+            found.push(Diagnostic {
+                range: find_name_range_on_line(line, text, name),
+                severity: Some(DiagnosticSeverity::ERROR),
+                code: Some(NumberOrString::String("unknown-export".to_string())),
+                source: Some("als".to_string()),
+                message: format!("`{module}` has no member `{name}`"),
+                ..Default::default()
+            });
+        }
+    }
+    found
 }
 
 /// If a compiler diagnostic mentions an undefined symbol, attach a "Did you mean `...`?" suggestion.

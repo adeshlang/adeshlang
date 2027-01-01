@@ -1116,6 +1116,24 @@ fn eval_accumulator_preserving_type(
     }
 }
 
+/// The static method `name` of the class that has the name of its module:
+/// `Env.get` is a method of the class `Env` in the module `Env`.
+fn static_of_module(
+    members: &crate::utils::collections::ObjectMap<Value>,
+    path: &str,
+    name: &str,
+) -> Option<Value> {
+    let module = path.strip_prefix("std:").unwrap_or(path);
+    let class = members
+        .iter()
+        .find_map(|(key, value)| key.eq_ignore_ascii_case(module).then_some(value))?;
+    let Value::Class(class) = class else {
+        return None;
+    };
+    let method = class.static_methods.get(name)?.first()?;
+    Some(Value::UserFunction(method.clone()))
+}
+
 impl Interpreter {
     // Public helper to drive event loop for tests/examples without importing trait.
     #[allow(dead_code)]
@@ -14747,6 +14765,12 @@ impl Interpreter {
             return Ok(Flow::Next);
         }
         if path == "JSON" || path == "std:JSON" || path == "json" || path == "std:json" {
+            // `JSON` is already a global, so only another name needs a binding.
+            if alias != "JSON"
+                && let Some(json) = self.envs[self.global].values.get("JSON").cloned()
+            {
+                self.define_at(env, alias.clone(), json, None);
+            }
             return Ok(Flow::Next);
         }
         if path == "Regex" || path == "std:Regex" || path == "regex" || path == "std:regex" {
@@ -15433,6 +15457,12 @@ impl Interpreter {
             return Ok(Flow::Next);
         }
         if path == "JSON" || path == "std:JSON" || path == "json" || path == "std:json" {
+            // `JSON` is already a global, so only another name needs a binding.
+            if alias != "JSON"
+                && let Some(json) = self.envs[self.global].values.get("JSON").cloned()
+            {
+                self.define_at(env, alias.clone(), json, None);
+            }
             return Ok(Flow::Next);
         }
         if path == "Regex" || path == "std:Regex" || path == "regex" || path == "std:regex" {
@@ -16090,6 +16120,50 @@ impl Interpreter {
             }
             return Ok(Flow::Next);
         }
+        // These have no branch of their own here: import them whole, and take the
+        // names from that.
+        if matches!(
+            path.strip_prefix("std:").unwrap_or(path),
+            "Math"
+                | "cmath"
+                | "Collections"
+                | "collections"
+                | "Simd"
+                | "simd"
+                | "Parallel"
+                | "parallel"
+                | "Process"
+                | "process"
+                | "Env"
+                | "env"
+                | "Time"
+        ) {
+            const MODULE: &str = "__module";
+            let module_env = push_env(&mut self.envs, Some(self.global));
+            let import = Stmt {
+                kind: StmtKind::Import {
+                    path: path.clone(),
+                    alias: MODULE.to_string(),
+                },
+                span: s.span.clone(),
+            };
+            self.exec_import_stmt(&import, module_env, loader, module_id)?;
+            let Some(Value::Object(members)) = self.envs[module_env].values.get(MODULE).cloned()
+            else {
+                return Err(RunErr::Msg(format!("module '{path}' has no members")));
+            };
+            for name in names {
+                let value = members
+                    .get(name.as_str())
+                    .cloned()
+                    .or_else(|| static_of_module(&members, path, name))
+                    .ok_or_else(|| {
+                        RunErr::Msg(format!("module '{path}' has no export named '{name}'"))
+                    })?;
+                self.define_at(env, name.clone(), value, None);
+            }
+            return Ok(Flow::Next);
+        }
         let full = if path == "fs" || path == "std:fs" || path == "FS" || path == "std:FS" {
             "stdlib:fs".to_string()
         } else if path == "Path" || path == "std:Path" || path == "path" || path == "std:path" {
@@ -16390,8 +16464,9 @@ impl Interpreter {
         };
         if let Value::Object(m) = obj {
             for n in names {
-                if let Some(v) = m.get(n.as_str()) {
-                    self.define_at(env, n.clone(), v.clone(), None);
+                let value = m.get(n.as_str()).cloned();
+                if let Some(v) = value.or_else(|| static_of_module(&m, path, n)) {
+                    self.define_at(env, n.clone(), v, None);
                 } else {
                     return Err(RunErr::Msg(format!(
                         "module '{}' has no export named '{}'\n[at {}]",

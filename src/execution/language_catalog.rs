@@ -229,6 +229,57 @@ fn methods(receiver: &str, candidates: &BTreeSet<String>) -> Vec<String> {
         .collect()
 }
 
+/// What `import "path"` gives a program.
+fn module_value(path: &str) -> Result<Value, String> {
+    let mut interpreter = Interpreter::new();
+    let mut loader = ModuleLoader::new(std::path::Path::new("."));
+    interpreter
+        .run_module(
+            &format!("import \"{path}\" as catalog_module;\n"),
+            &mut loader,
+            None,
+        )
+        .map_err(|error| format!("import \"{path}\": {error}"))?;
+    interpreter
+        .global_values()
+        .into_iter()
+        .find_map(|(name, value)| (name == "catalog_module").then_some(value))
+        .ok_or_else(|| format!("import \"{path}\" bound no name"))
+}
+
+/// `Path.basename` is reached through `Path` but registered on its own.
+fn registered_members(
+    registry: &crate::runtime::stdlib_src::registry::BuiltinRegistry,
+    module: &str,
+) -> Vec<String> {
+    let prefix = format!("{module}.");
+    registry
+        .all_names()
+        .into_iter()
+        .filter_map(|name| Some(name.strip_prefix(&prefix)?.to_string()))
+        .collect()
+}
+
+/// The names that `import { name } from "path"` can bind for a standard
+/// module, or `None` if its members are not known.
+pub fn module_members(path: &str) -> Option<BTreeSet<String>> {
+    let Value::Object(members) = module_value(path).ok()? else {
+        return None;
+    };
+    let mut names: BTreeSet<String> = members.keys().map(|name| name.to_string()).collect();
+    let module = path.strip_prefix("std:").unwrap_or(path);
+    names.extend(registered_members(&crate::stdlib::create_stdlib(), module));
+    // `Env.get` is a static method of the class `Env` in the module `Env`.
+    for (name, member) in members.iter() {
+        if let Value::Class(class) = member
+            && name.eq_ignore_ascii_case(module)
+        {
+            names.extend(class.static_methods.keys().cloned());
+        }
+    }
+    Some(names)
+}
+
 /// Builds the catalog. The runtime cannot list the methods of arrays and
 /// strings, so each of `method_candidates` is tried on one. An `Err` names a module of [`MODULES`] that `import`
 /// does not accept.
@@ -241,24 +292,7 @@ pub fn language_catalog(method_candidates: &BTreeSet<String>) -> Result<Language
         .collect();
     let mut modules = BTreeMap::new();
     for path in MODULES {
-        let mut interpreter = Interpreter::new();
-        let mut loader = ModuleLoader::new(std::path::Path::new("."));
-        interpreter
-            .run_module(
-                &format!("import \"{path}\" as catalog_module;\n"),
-                &mut loader,
-                None,
-            )
-            .map_err(|error| format!("import \"{path}\": {error}"))?;
-        // Importing a module that is already global, such as JSON, binds nothing.
-        let mut bound = interpreter.global_values();
-        let value = ["catalog_module", *path]
-            .iter()
-            .find_map(|wanted| {
-                let at = bound.iter().position(|(name, _)| name == wanted)?;
-                Some(bound.swap_remove(at).1)
-            })
-            .ok_or_else(|| format!("import \"{path}\" bound no name"))?;
+        let value = module_value(path)?;
         modules.insert(path.to_string(), describe(&value, 0));
     }
     let registry = crate::stdlib::create_stdlib();
@@ -267,14 +301,11 @@ pub fn language_catalog(method_candidates: &BTreeSet<String>) -> Result<Language
         member.doc = doc(name);
     }
     for (module, described) in &mut modules {
-        // `Path.basename` is reached through `Path` but registered on its own.
-        for name in registry.all_names() {
-            if let Some(member) = name.strip_prefix(&format!("{module}.")) {
-                described
-                    .members
-                    .entry(member.to_string())
-                    .or_insert_with(|| plain("function"));
-            }
+        for member in registered_members(&registry, module) {
+            described
+                .members
+                .entry(member)
+                .or_insert_with(|| plain("function"));
         }
         for (name, member) in &mut described.members {
             member.doc = doc(&format!("{module}.{name}"));

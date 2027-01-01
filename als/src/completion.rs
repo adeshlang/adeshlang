@@ -71,9 +71,6 @@ pub fn get_completions_with_config(
                     .trim_end_matches(';')
                     .trim()
                     .trim_matches(['"', '\'']);
-                if catalog().is_whole_import_only(path) {
-                    return items;
-                }
                 if let Some(module) = stdlib_modules().iter().find(|m| m.name == path) {
                     items.extend(module.exports.iter().map(spec_completion));
                 } else if let Some(uri) = workspace.resolve_module(&doc.uri, path) {

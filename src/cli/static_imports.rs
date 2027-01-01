@@ -5,14 +5,18 @@
 //! module-unique names; dependencies are retained on demand, including private
 //! helpers. Scalar constants are substituted without evaluating language code.
 use crate::parsing::ast::{ClassDecl, Expr, ExprKind, Function, Pattern, Stmt, StmtKind};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Binding {
     Namespace(usize),
     Symbol(usize, String),
+    /// A whole standard module, by its path.
+    Standard(String),
+    /// One member of a standard module.
+    StandardMember(String, String),
 }
 
 #[derive(Default)]
@@ -31,6 +35,9 @@ struct Linker {
     declarations: Vec<Stmt>,
     initializers: Vec<Stmt>,
     pending_initializers: Vec<(usize, Stmt)>,
+    /// Standard modules that linked code uses, with the members of those that
+    /// named imports were checked against.
+    standard: BTreeMap<String, Option<BTreeSet<String>>>,
 }
 
 /// The input must already have passed decorator/ownership/RAII checks.
@@ -56,17 +63,40 @@ pub fn link_ast(ast: Vec<Stmt>, base_dir: &Path) -> Result<Vec<Stmt>, String> {
     }
     let mut root = ast;
     root.retain(|s| match &s.kind {
-        StmtKind::Import { path, .. }
-        | StmtKind::ImportDefault { path, .. }
-        | StmtKind::ImportNames { path, .. } => is_virtual_module(path),
+        StmtKind::Import { path, .. } | StmtKind::ImportDefault { path, .. } => {
+            is_virtual_module(path)
+        }
+        // Their uses become members of the whole module.
+        StmtKind::ImportNames { .. } => false,
         StmtKind::ExportDefault(_) => false,
         _ => true,
     });
     linker.block(0, &mut root, &mut Vec::new(), false)?;
-    let mut result = linker.declarations;
+    let mut result: Vec<Stmt> = linker
+        .standard
+        .keys()
+        .map(|path| Stmt {
+            kind: StmtKind::Import {
+                path: path.clone(),
+                alias: standard_alias(path),
+            },
+            span: Default::default(),
+        })
+        .collect();
+    result.extend(linker.declarations);
     result.extend(linker.initializers);
     result.extend(root);
     Ok(result)
+}
+
+/// The name that linked code has for a standard module. Nothing in a program can
+/// hide it.
+fn standard_alias(path: &str) -> String {
+    let name = path.strip_prefix("std:").unwrap_or(path);
+    format!(
+        "__std_{}",
+        name.replace(|c: char| !c.is_alphanumeric(), "_")
+    )
 }
 
 pub(crate) fn is_virtual_module(path: &str) -> bool {
@@ -281,25 +311,33 @@ impl Linker {
         for s in ast {
             let mut bindings = Vec::new();
             match &s.kind {
-                StmtKind::Import { path, alias } => {
-                    if is_virtual_module(path) {
-                        continue;
+                StmtKind::Import { path, alias } | StmtKind::ImportDefault { path, alias }
+                    if is_virtual_module(path) =>
+                {
+                    // `Math` means the same everywhere. Another name could be
+                    // hidden by a variable, and the import of a linked file is
+                    // dropped with the rest of it.
+                    let module = path.strip_prefix("std:").unwrap_or(path);
+                    if id != 0 || alias != module {
+                        self.standard.entry(path.clone()).or_default();
+                        bindings.push((alias.clone(), Binding::Standard(path.clone())));
                     }
+                }
+                StmtKind::ImportNames { path, names } if is_virtual_module(path) => {
+                    for name in names {
+                        bindings.push((name.clone(), self.standard_member(path, name)?));
+                    }
+                }
+                StmtKind::Import { path, alias } => {
                     let target = self.load(path, base)?;
                     bindings.push((alias.clone(), Binding::Namespace(target)));
                 }
                 StmtKind::ImportDefault { path, alias } => {
-                    if is_virtual_module(path) {
-                        continue;
-                    }
                     let target = self.load(path, base)?;
                     let name = self.export(target, "default")?;
                     bindings.push((alias.clone(), Binding::Symbol(target, name)));
                 }
                 StmtKind::ImportNames { path, names } => {
-                    if is_virtual_module(path) {
-                        continue;
-                    }
                     let target = self.load(path, base)?;
                     for name in names {
                         let local = self.export(target, name)?;
@@ -309,6 +347,19 @@ impl Linker {
                 _ => {}
             }
             for (name, binding) in bindings {
+                // The same module may be imported twice, and a declaration replaces
+                // a whole module of its name, as in the interpreter.
+                let declared = self.modules[id].declarations.contains_key(&name);
+                let repeated = match &binding {
+                    Binding::Standard(_) => declared,
+                    Binding::StandardMember(..) => {
+                        self.modules[id].imports.get(&name) == Some(&binding)
+                    }
+                    _ => false,
+                };
+                if repeated {
+                    continue;
+                }
                 if self.modules[id].declarations.contains_key(&name)
                     || self.modules[id]
                         .imports
@@ -320,6 +371,26 @@ impl Linker {
             }
         }
         Ok(())
+    }
+
+    /// What `import { name } from "path"` binds for a standard module.
+    fn standard_member(&mut self, path: &str, name: &str) -> Result<Binding, String> {
+        let members = self
+            .standard
+            .entry(path.to_string())
+            .or_default()
+            .get_or_insert_with(|| {
+                crate::execution::language_catalog::module_members(path).unwrap_or_default()
+            });
+        // No members means that they are not known here.
+        if members.is_empty() || members.contains(name) {
+            return Ok(Binding::StandardMember(path.to_string(), name.to_string()));
+        }
+        let module = path.strip_prefix("std:").unwrap_or(path);
+        if name.eq_ignore_ascii_case(module) {
+            return Ok(Binding::Standard(path.to_string()));
+        }
+        Err(format!("module '{path}' has no export named '{name}'"))
     }
 
     fn export(&self, id: usize, name: &str) -> Result<String, String> {
@@ -343,7 +414,7 @@ impl Linker {
                     Some(Binding::Symbol(target, symbol)) => {
                         (*target, symbol.as_str()) != (id, name)
                     }
-                    Some(Binding::Namespace(_)) => true,
+                    Some(_) => true,
                     None => false,
                 }
         };
@@ -452,6 +523,20 @@ impl Linker {
     ) -> Result<Option<Expr>, String> {
         match self.modules[id].imports.get(name).cloned() {
             Some(Binding::Symbol(target, symbol)) => Ok(Some(self.symbol(target, &symbol, span)?)),
+            Some(Binding::Standard(path)) => Ok(Some(Expr {
+                kind: ExprKind::Variable(standard_alias(&path)),
+                span: span.clone(),
+            })),
+            Some(Binding::StandardMember(path, member)) => Ok(Some(Expr {
+                kind: ExprKind::Get(
+                    Box::new(Expr {
+                        kind: ExprKind::Variable(standard_alias(&path)),
+                        span: span.clone(),
+                    }),
+                    member,
+                ),
+                span: span.clone(),
+            })),
             Some(Binding::Namespace(_)) => Err(format!(
                 "module namespace '{name}' must be accessed through an exported member"
             )),

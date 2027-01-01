@@ -532,14 +532,15 @@ fn a_standard_module_comes_with_its_import() {
 }
 
 #[test]
-fn a_module_without_named_imports_is_imported_whole() {
+fn standard_modules_can_be_imported_by_name() {
     let mut s = AdeshLanguageServer::new();
-    let text = "import { sqrt } from \"Math\";\nprint(sqrt(9));\n";
+    let text = "import { sqrt, get } from \"Math\";\nimport { get } from \"Env\";\nprint(sqrt(9), get(\"HOME\"));\n";
     let document = json!({"uri":URI,"languageId":"adesh","version":1,"text":text});
     let params = json!({ "textDocument": document });
     let sent = notify(&mut s, "textDocument/didOpen", params);
     let report: String = sent.iter().map(|n| n.params.to_string()).collect();
-    assert!(report.contains("whole-module-import"), "{report}");
+    assert_eq!(report.matches("unknown-export").count(), 1, "{report}");
+    assert!(report.contains("`Math` has no member `get`"), "{report}");
 
     let mut s = server("print(sqrt(9));\n");
     let range = json!({"start":{"line":0,"character":6},"end":{"line":0,"character":10}});
@@ -553,11 +554,10 @@ fn a_module_without_named_imports_is_imported_whole() {
     let all = actions.as_array().unwrap();
     let action = all
         .iter()
-        .find(|a| a["title"] == "Import \"Math\" and use `Math.sqrt`")
+        .find(|a| a["title"] == "Import `sqrt` from stdlib \"Math\"")
         .unwrap_or_else(|| panic!("{actions}"));
     let edits = &action["edit"]["changes"][URI];
-    assert_eq!(edits[0]["newText"], "Math.sqrt");
-    assert_eq!(edits[1]["newText"], "import \"Math\";\n");
+    assert_eq!(edits[0]["newText"], "import { sqrt } from \"Math\";\n");
 }
 
 #[test]
