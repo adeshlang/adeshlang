@@ -2501,18 +2501,16 @@ pub extern "C" fn aot_get_index_int(container_handle: u64, idx: i64) -> u64 {
         ));
     }
     match get_index_value(container_handle, &RuntimeValue::Int(idx)) {
-        Ok(
-            element @ (RuntimeValue::Int(_)
-            | RuntimeValue::I64(_)
-            | RuntimeValue::I32(_)
-            | RuntimeValue::I16(_)
-            | RuntimeValue::I8(_)
-            | RuntimeValue::U64(_)
-            | RuntimeValue::U32(_)
-            | RuntimeValue::U16(_)
-            | RuntimeValue::U8(_)),
-        ) => unbox_or_store(element),
-        Ok(_) => raise_index_error("expected an integer element"),
+        Ok(element) => {
+            if matches!(element, RuntimeValue::Bool(_)) {
+                raise_index_error("expected an integer element")
+            } else {
+                match crate::backends::common::builtins::comparison::whole_number(&element) {
+                    Some(n) if n >= i128::from(i64::MIN) && n <= i128::from(u64::MAX) => n as u64,
+                    _ => raise_index_error("expected an integer element"),
+                }
+            }
+        }
         Err(word) => word,
     }
 }
@@ -4146,6 +4144,18 @@ fn aot_value_to_bigint(val: RuntimeValue) -> num_bigint::BigInt {
 /// [`adesh_runtime::words::kind`], or a message.
 pub(crate) fn bigint_word(number: &num_bigint::BigInt, kind: u64) -> Result<u64, String> {
     use num_traits::ToPrimitive;
+    if matches!(
+        kind,
+        adesh_runtime::words::kind::F64 | adesh_runtime::words::kind::F32
+    ) {
+        // Float conversion uses the whole BigInt, including values past i128.
+        let converted = number.to_f64().unwrap_or(f64::INFINITY);
+        return Ok(if kind == adesh_runtime::words::kind::F32 {
+            u64::from((converted as f32).to_bits())
+        } else {
+            converted.to_bits()
+        });
+    }
     match number.to_i128() {
         Some(n) => adesh_runtime::words::to_declared(&adesh_runtime::RuntimeValue::I128(n), kind),
         None => Err(format!("Value {number} is out of range")),
@@ -4289,15 +4299,24 @@ pub extern "C" fn aot_operand_to_float(value: u64, _owned: u64) -> u64 {
 /// for anything that is no integer of up to 64 bits.
 fn integer_for_runtime(value: &RuntimeValue) -> adesh_runtime::RuntimeValue {
     use adesh_runtime::RuntimeValue as Value;
-    match *value {
-        RuntimeValue::Int(n) | RuntimeValue::I64(n) => Value::Int(n),
-        RuntimeValue::I32(n) => Value::I32(n),
-        RuntimeValue::I16(n) => Value::I16(n),
-        RuntimeValue::I8(n) => Value::I8(n),
-        RuntimeValue::U64(n) => Value::U64(n),
-        RuntimeValue::U32(n) => Value::U32(n),
-        RuntimeValue::U16(n) => Value::U16(n),
-        RuntimeValue::U8(n) => Value::U8(n),
+    match value {
+        RuntimeValue::Int(n) | RuntimeValue::I64(n) => Value::Int(*n),
+        RuntimeValue::I32(n) => Value::I32(*n),
+        RuntimeValue::I16(n) => Value::I16(*n),
+        RuntimeValue::I8(n) => Value::I8(*n),
+        RuntimeValue::U64(n) => Value::U64(*n),
+        RuntimeValue::U32(n) => Value::U32(*n),
+        RuntimeValue::U16(n) => Value::U16(*n),
+        RuntimeValue::U8(n) => Value::U8(*n),
+        RuntimeValue::I128(n) => Value::I128(*n),
+        RuntimeValue::U128(n) => Value::U128(*n),
+        RuntimeValue::BigInt(n) => {
+            use num_traits::ToPrimitive;
+            match n.to_i128() {
+                Some(n) => Value::BigInt(n),
+                None => Value::WideBigInt(n.to_string()),
+            }
+        }
         _ => Value::Null,
     }
 }
@@ -4881,6 +4900,25 @@ pub extern "C" fn aot_unbox(handle: u64) -> u64 {
             RuntimeValue::I8(n) => n as u64,
             RuntimeValue::I16(n) => n as u64,
             RuntimeValue::I32(n) => n as u64,
+            RuntimeValue::U64(n) => n,
+            // Explicit casts wrap. Leaving the handle in place made
+            // `300n as u8` mask the handle bits instead of the number.
+            RuntimeValue::U128(n) => n as u64,
+            RuntimeValue::I128(n) => n as u64,
+            RuntimeValue::BigInt(n) => {
+                use num_traits::ToPrimitive;
+                n.to_i128()
+                    .map(|v| v as u64)
+                    .or_else(|| n.to_u128().map(|v| v as u64))
+                    .unwrap_or_else(|| {
+                        let bytes = n.to_signed_bytes_le();
+                        let mut low = 0u64;
+                        for (i, byte) in bytes.iter().take(8).enumerate() {
+                            low |= u64::from(*byte) << (8 * i);
+                        }
+                        low
+                    })
+            }
             // Keep Bool boxed for untyped print (`insert` → true/false text).
             // Typed Bool paths use `aot_print_bool` (handle-aware) and
             // `aot_to_bool` for conditions / `!`. Float/Null stay boxed too.
@@ -4900,6 +4938,79 @@ fn unbox_float(handle: u64) -> f64 {
     aot_get_value(handle)
         .and_then(|v| element_as_f64(&v))
         .unwrap_or(0.0)
+}
+
+fn wide_halves(word: u64, signed: bool) -> (u64, u64) {
+    if let Some(value) = aot_get_value(word) {
+        return match value {
+            RuntimeValue::U128(n) => (n as u64, (n >> 64) as u64),
+            RuntimeValue::I128(n) => {
+                let bits = n as u128;
+                (bits as u64, (bits >> 64) as u64)
+            }
+            RuntimeValue::BigInt(n) => {
+                let bits = num_traits::ToPrimitive::to_i128(&n).unwrap_or(0) as u128;
+                (bits as u64, (bits >> 64) as u64)
+            }
+            other => {
+                let lo = other.as_int().unwrap_or(0) as u64;
+                let hi = if signed {
+                    ((lo as i64) >> 63) as u64
+                } else {
+                    0
+                };
+                (lo, hi)
+            }
+        };
+    }
+    let hi = if signed {
+        ((word as i64) >> 63) as u64
+    } else {
+        0
+    };
+    (word, hi)
+}
+
+/// Raise `integer overflow` when a 128-bit add or subtract leaves its type.
+/// `op` is 0 for add and 1 for subtract. `signed` is nonzero for `i128`.
+pub extern "C" fn aot_check_wide_arith(
+    llo: u64,
+    lhi: u64,
+    rlo: u64,
+    rhi: u64,
+    op: u64,
+    signed: u64,
+) -> u64 {
+    let left = ((lhi as u128) << 64) | llo as u128;
+    let right = ((rhi as u128) << 64) | rlo as u128;
+    let overflow = if signed != 0 {
+        let left = left as i128;
+        let right = right as i128;
+        if op == 0 {
+            left.checked_add(right).is_none()
+        } else {
+            left.checked_sub(right).is_none()
+        }
+    } else if op == 0 {
+        left.checked_add(right).is_none()
+    } else {
+        left.checked_sub(right).is_none()
+    };
+    if overflow {
+        raise_index_error("integer overflow")
+    } else {
+        0
+    }
+}
+
+/// Low 64 bits of a 128-bit integer, including one read back from an array.
+pub extern "C" fn aot_wide_lo(word: u64) -> u64 {
+    wide_halves(word, false).0
+}
+
+/// High 64 bits of a 128-bit integer. `signed` is nonzero for `i128`.
+pub extern "C" fn aot_wide_hi(word: u64, signed: u64) -> u64 {
+    wide_halves(word, signed != 0).1
 }
 
 /// Unbox a number whose static type is `f64`, whatever width it is stored in.

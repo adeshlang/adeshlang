@@ -144,9 +144,8 @@ pub(super) fn eval_method(
         return eval_collection_method(receiver, &class, method, args);
     }
     match receiver {
-        Value::Array(arr) | Value::Tuple(arr) => {
-            eval_array_method(arr, method, args, arg_exprs, env)
-        }
+        Value::Array(arr) => eval_array_method(arr, method, args, arg_exprs, env, false),
+        Value::Tuple(arr) => eval_array_method(arr, method, args, arg_exprs, env, true),
         Value::Str(s) => eval_string_method(s, method, args),
         Value::Object(map) => eval_object_method(map.as_ref(), method, args),
         _ => None,
@@ -159,6 +158,7 @@ fn eval_array_method(
     args: &[Value],
     arg_exprs: &[Expr],
     env: &FastMap<String, Value>,
+    tuple: bool,
 ) -> Option<(Value, Value)> {
     let mut items = arr.to_vec();
     let mut mutated = false;
@@ -202,8 +202,16 @@ fn eval_array_method(
                 .map(|n| n as isize)
                 .unwrap_or(items.len() as isize);
             let len = items.len() as isize;
-            let start = if start < 0 { (len + start).max(0) } else { start.min(len) } as usize;
-            let end = if end < 0 { (len + end).max(0) } else { end.min(len) } as usize;
+            let start = if start < 0 {
+                (len + start).max(0)
+            } else {
+                start.min(len)
+            } as usize;
+            let end = if end < 0 {
+                (len + end).max(0)
+            } else {
+                end.min(len)
+            } as usize;
             Value::Array(items.get(start..end.max(start)).unwrap_or(&[]).to_vec())
         }
         "join" => {
@@ -239,10 +247,13 @@ fn eval_array_method(
         }
         _ => return None,
     };
-    let receiver = if mutated {
-        Value::Array(items)
+    let kept = if mutated { items } else { arr.to_vec() };
+    // `len` does not change the receiver. Writing an array back made a later
+    // `typeof(pair)` report an array for a tuple.
+    let receiver = if tuple {
+        Value::Tuple(kept)
     } else {
-        Value::Array(arr.to_vec())
+        Value::Array(kept)
     };
     Some((receiver, result))
 }
@@ -277,11 +288,11 @@ fn eval_object_method(
 ) -> Option<(Value, Value)> {
     match method {
         "len" | "length" => {
-            let n = map
-                .keys()
-                .filter(|k| !k.starts_with("__"))
-                .count();
-            Some((Value::Object(Arc::new(map.clone())), Value::Number(n as f64)))
+            let n = map.keys().filter(|k| !k.starts_with("__")).count();
+            Some((
+                Value::Object(Arc::new(map.clone())),
+                Value::Number(n as f64),
+            ))
         }
         "hasKey" | "containsKey" => None,
         _ => None,

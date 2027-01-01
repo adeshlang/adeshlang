@@ -220,6 +220,8 @@ pub(crate) fn whole_number(v: &RuntimeValue) -> Option<i128> {
         RuntimeValue::U16(n) => i128::from(*n),
         RuntimeValue::U32(n) => i128::from(*n),
         RuntimeValue::U64(n) => i128::from(*n),
+        RuntimeValue::U128(n) => i128::try_from(*n).ok()?,
+        RuntimeValue::BigInt(n) => n.try_into().ok()?,
         _ => return None,
     })
 }
@@ -239,6 +241,10 @@ pub(crate) fn numeric_f64(v: &RuntimeValue) -> Option<f64> {
         RuntimeValue::U32(n) => *n as f64,
         RuntimeValue::U64(n) => *n as f64,
         RuntimeValue::U128(n) => *n as f64,
+        RuntimeValue::BigInt(n) => {
+            use num_traits::ToPrimitive;
+            n.to_f64()?
+        }
         _ => return None,
     })
 }

@@ -38,13 +38,26 @@ print(typeof(z), sizeof(z), typeof(n), sizeof(n), typeof(w), sizeof(w), typeof(s
 print(typeof(300 as u8), 300 as u8, typeof(-1 as u8), -1 as u8, typeof(1000 as i8), 1000 as i8);
 print(typeof(255u8 as u16), sizeof(255u8 as u16), typeof(7u8 as i32), sizeof(7u8 as i32), 7u8 as i32);
 print(typeof(true as i32), sizeof(true as i32), true as i32, typeof(3.9 as i32), 3.9 as i32);
-print(typeof(300.75 as u8), 300.75 as u8);
+print(typeof(300.75 as u8), 300.75 as u8, typeof(300.0 as i8), 300.0 as i8);
 fn id(v) { return v; }
 print(typeof(id(1u32)), sizeof(id(1u32)), typeof(id(1i64)), sizeof(id(1i64)));
+print(typeof(id(1u128)), sizeof(id(1u128)), typeof(id(id(1u32))), sizeof(id(id(1u32))));
+fn typed(x: u32) { print("param", typeof(x), sizeof(x), x); return x; }
+print("pret", typeof(typed(7)), sizeof(typed(7)));
 let loose = 42;
 print(typeof(loose), sizeof(loose));
 loose = 300;
 print(typeof(loose), sizeof(loose), loose);
+loose = -1;
+print(typeof(loose), sizeof(loose), loose);
+print(1n as u8, 300n as u8, -1i128 as u8);
+print(1u128 as u8, -1i128 as u8, 9007199254740993n as f64);
+let wide = 200;
+print(typeof(wide + 100), sizeof(wide + 100), wide + 100);
+print(typeof(1u32 + 2u32), 1u32 + 2u32);
+print(340282366920938463463374607431768211456n as f64);
+let wide_arr = [-1, 340282366920938463463374607431768211455u128];
+print(sizeof(wide_arr), wide_arr[0], wide_arr[1]);
 "#;
 
 const EXPECTED: &str = "\
@@ -60,10 +73,21 @@ u8 1 i32 4 u32 4 i64 8
 u8 44 u8 255 i8 -24
 u16 2 i32 4 7
 i32 4 1 i32 3
-u8 255
+u8 255 i8 127
 u32 4 i64 8
+u128 16 u32 4
+param u32 4 7
+param u32 4 7
+pret u32 4
 u8 1
-u16 2 300";
+u16 2 300
+i8 1 -1
+1 44 255
+1 255 9007199254740992.0
+u16 2 300
+u32 3
+340282366920938500000000000000000000000.0
+40 -1 340282366920938463463374607431768211455";
 
 fn run_args(args: &[&str], program: &std::path::Path) -> String {
     let output = adesh().args(args).arg(program).output().expect("run adesh");

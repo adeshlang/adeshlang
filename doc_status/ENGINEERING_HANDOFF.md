@@ -1,5 +1,15 @@
 # AdeshLang engineering handoff
 
+## Pending after PR #122
+
+The type and size change is recorded in
+[TYPE_SIZE_AND_LIBRARY_PENDING.md](TYPE_SIZE_AND_LIBRARY_PENDING.md).
+Local debug suites named there passed on `095caa61`. Library examples were
+not run on interpreter, `--njit`, `--adesh-njit`, AOT, and WASM. The review
+comments, the native quality gate, and the listed type probes were not
+rechecked after that commit. CI on `095caa61` was still unfinished when the
+note was written. Release certification remains pending.
+
 ## P1 checkpoint on PR #121
 
 The `safety/p0-followup` branch now runs the seeded backend parity test, both

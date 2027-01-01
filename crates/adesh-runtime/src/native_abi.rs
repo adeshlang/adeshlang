@@ -249,6 +249,9 @@ fn runtime_as_f64(value: &RuntimeValue) -> Option<f64> {
         RuntimeValue::U32(n) => Some(*n as f64),
         RuntimeValue::U16(n) => Some(*n as f64),
         RuntimeValue::U8(n) => Some(*n as f64),
+        RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => Some(*n as f64),
+        RuntimeValue::U128(n) => Some(*n as f64),
+        RuntimeValue::WideBigInt(n) => n.parse::<f64>().ok(),
         _ => None,
     }
 }
@@ -360,6 +363,9 @@ impl Bits {
             RuntimeValue::U32(_) => kind::U32,
             RuntimeValue::U16(_) => kind::U16,
             RuntimeValue::U8(_) => kind::U8,
+            // A plain big integer takes the other operand's type if it fits.
+            RuntimeValue::BigInt(_) | RuntimeValue::I128(_) => kind::INT,
+            RuntimeValue::U128(n) if i128::try_from(*n).is_ok() => kind::INT,
             _ => return Err(ERR_BITS_OF_NO_INTEGER),
         };
         let value = whole_number(value).ok_or(ERR_BITS_OF_NO_INTEGER)?;
@@ -570,6 +576,20 @@ pub extern "C" fn aot_operand_to_float(value: u64, owned: u64) -> u64 {
 /// boolean is no number.
 pub const RANGE_BOUND: u64 = 1 << 8;
 
+fn wide_low64(text: &str) -> u64 {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let mut acc = 0u64;
+    for byte in digits.bytes() {
+        if byte.is_ascii_digit() {
+            acc = acc.wrapping_mul(10).wrapping_add(u64::from(byte - b'0'));
+        }
+    }
+    if negative { acc.wrapping_neg() } else { acc }
+}
+
 /// The word of the number `value` after a conversion to `how`, one of
 /// [`crate::words::kind`]. Integers wrap, and floats lose their fraction and
 /// stop at the ends of the type, as `as` does for values of a known type.
@@ -589,6 +609,18 @@ pub fn converted_number(value: &RuntimeValue, how: u64) -> Option<u64> {
         kind::I8 => i64::from(n as i8) as u64,
         _ => n as i64 as u64,
     };
+    let wrap_low = |bits: u64| {
+        Some(match kind {
+            kind::F64 | kind::F32 => from_float(bits as i64 as f64),
+            kind::U32 => u64::from(bits as u32),
+            kind::U16 => u64::from(bits as u16),
+            kind::U8 => u64::from(bits as u8),
+            kind::I32 => i64::from(bits as i32) as u64,
+            kind::I16 => i64::from(bits as i16) as u64,
+            kind::I8 => i64::from(bits as i8) as u64,
+            _ => bits,
+        })
+    };
     let number: i128 = match value {
         RuntimeValue::Float(n) | RuntimeValue::F64(n) => return Some(from_float(*n)),
         RuntimeValue::F32(n) => return Some(from_float(f64::from(*n))),
@@ -601,6 +633,17 @@ pub fn converted_number(value: &RuntimeValue, how: u64) -> Option<u64> {
         RuntimeValue::U32(n) => i128::from(*n),
         RuntimeValue::U16(n) => i128::from(*n),
         RuntimeValue::U8(n) => i128::from(*n),
+        RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => *n,
+        RuntimeValue::U128(n) => match i128::try_from(*n) {
+            Ok(n) => n,
+            Err(_) => return wrap_low(*n as u64),
+        },
+        RuntimeValue::WideBigInt(text) => {
+            if matches!(kind, kind::F64 | kind::F32) {
+                return Some(from_float(text.parse::<f64>().unwrap_or(f64::INFINITY)));
+            }
+            return wrap_low(wide_low64(text));
+        }
         _ => return None,
     };
     Some(match kind {
@@ -805,6 +848,7 @@ fn runtime_value_to_format_value(v: &RuntimeValue) -> adesh_format::FormatValue 
         RuntimeValue::I16(n) => adesh_format::FormatValue::Int(*n as i128),
         RuntimeValue::I8(n) => adesh_format::FormatValue::Int(*n as i128),
         RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => adesh_format::FormatValue::Int(*n),
+        RuntimeValue::WideBigInt(n) => adesh_format::FormatValue::Other(n.clone()),
         RuntimeValue::U64(n) => adesh_format::FormatValue::UInt(*n as u128),
         RuntimeValue::U32(n) => adesh_format::FormatValue::UInt(*n as u128),
         RuntimeValue::U16(n) => adesh_format::FormatValue::UInt(*n as u128),

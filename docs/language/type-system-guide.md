@@ -194,8 +194,40 @@ print(new Box(2).map((n) => n * 10).value);
 
 Type parameters are plain names. Bounds such as `<T: Ord>` are not supported yet.
 
+## Sizes of numbers
+
+An integer without a type takes the smallest one that holds its value, and grows when
+a larger value is assigned. A written type stays as it is.
+
+```adesh
+let small = 42;
+let larger = 256;
+let negative = -1;
+print(typeof small, typeof larger, typeof negative);
+small += 1000;
+print(small, typeof small);
+```
+
+```text output
+u8 u16 i8
+1042 u16
+```
+
 ## Conversions
 
-`value as type` converts. `typeof value` gives the name of a type, and
-`value instanceof Class` tests for a class. Converting text to a number with `as`
-is not supported in compiled code yet.
+`value as type` converts. To a smaller integer it keeps the low bits, and from a
+floating-point number it stops at the limits of the type. Only `as` does this:
+arithmetic that does not fit is an error.
+
+```adesh
+print(300 as u8, -1 as u8, 1000 as i8);
+print(300.75 as u8, 3.9 as int, 1 as f64);
+```
+
+```text output
+44 255 -24
+255 3 1.0
+```
+
+`typeof value` gives the name of a type, and `value instanceof Class` tests for a
+class. Converting text to a number with `as` is not supported in compiled code yet.

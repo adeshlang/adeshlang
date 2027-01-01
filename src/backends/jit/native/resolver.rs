@@ -258,6 +258,18 @@ impl StandardHostSymbolResolver {
             "aot_unbox_f64_bits".to_string(),
             crate::backends::aot::runtime_bridge::aot_unbox_f64_bits as *const u8,
         );
+        symbols.insert(
+            "aot_wide_lo".to_string(),
+            crate::backends::aot::runtime_bridge::aot_wide_lo as *const u8,
+        );
+        symbols.insert(
+            "aot_wide_hi".to_string(),
+            crate::backends::aot::runtime_bridge::aot_wide_hi as *const u8,
+        );
+        symbols.insert(
+            "aot_check_wide_arith".to_string(),
+            crate::backends::aot::runtime_bridge::aot_check_wide_arith as *const u8,
+        );
 
         // Scalar values, containers, object access, and the generic runtime
         // operations used by the direct HIR -> Machine IR lowering path.
@@ -764,6 +776,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_arc_cell_store".to_string(),
             adesh_runtime::arc_cell::aot_arc_cell_store as *const u8,
+        );
+        symbols.insert(
+            "aot_cell_store".to_string(),
+            adesh_runtime::words::aot_cell_store as *const u8,
         );
         symbols.insert(
             "jit_arc_cell_keep".into(),

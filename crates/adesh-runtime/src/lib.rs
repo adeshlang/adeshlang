@@ -217,8 +217,11 @@ pub enum RuntimeValue {
     I32(i32),
     I64(i64),
     I128(i128),
-    /// Arbitrary-precision integer written with an `n` suffix.
+    /// Integer written with an `n` suffix that fits in 128 bits.
     BigInt(i128),
+    /// The same suffix when the literal needs more than 128 bits. Print and
+    /// float conversion use the decimal text. Integer arithmetic still stops.
+    WideBigInt(String),
     F32(f32),
     F64(f64),
     Array(SharedVec),
@@ -282,11 +285,36 @@ fn infer_array_layout(values: &[RuntimeValue]) -> (usize, usize) {
                     all_f32 = false;
                 }
             }
-            RuntimeValue::Int(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
-            RuntimeValue::I8(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
-            RuntimeValue::I16(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
-            RuntimeValue::I32(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
-            RuntimeValue::I64(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
+            RuntimeValue::Int(n) => note_int(
+                *n as i128,
+                &mut min_signed,
+                &mut max_signed,
+                &mut max_unsigned,
+            ),
+            RuntimeValue::I8(n) => note_int(
+                *n as i128,
+                &mut min_signed,
+                &mut max_signed,
+                &mut max_unsigned,
+            ),
+            RuntimeValue::I16(n) => note_int(
+                *n as i128,
+                &mut min_signed,
+                &mut max_signed,
+                &mut max_unsigned,
+            ),
+            RuntimeValue::I32(n) => note_int(
+                *n as i128,
+                &mut min_signed,
+                &mut max_signed,
+                &mut max_unsigned,
+            ),
+            RuntimeValue::I64(n) => note_int(
+                *n as i128,
+                &mut min_signed,
+                &mut max_signed,
+                &mut max_unsigned,
+            ),
             RuntimeValue::U8(n) => note_uint(*n as u128, &mut max_unsigned),
             RuntimeValue::U16(n) => note_uint(*n as u128, &mut max_unsigned),
             RuntimeValue::U32(n) => note_uint(*n as u128, &mut max_unsigned),
@@ -303,6 +331,13 @@ fn infer_array_layout(values: &[RuntimeValue]) -> (usize, usize) {
     }
     if any_float {
         return if all_f32 { (4, 16) } else { (8, 24) };
+    }
+    // A `u128` above `i128::MAX` cannot share a signed layout. Casting it to
+    // `i128` wraps to a negative maximum and picks a one-byte slot. A mixed
+    // array is dynamic (8-byte slots). An unsigned array of those values uses
+    // 16-byte slots, the same layout the interpreter reports.
+    if min_signed.is_some() && max_unsigned.is_some_and(|max_u| max_u > i128::MAX as u128) {
+        return (8, 24);
     }
     if min_signed.is_some() {
         let min_v = min_signed.unwrap_or(0);
@@ -460,6 +495,9 @@ impl PartialEq for RuntimeValue {
             (RuntimeValue::HashSet(a), RuntimeValue::HashSet(b)) => a == b,
             (RuntimeValue::BTreeMap(a), RuntimeValue::BTreeMap(b)) => a == b,
             (RuntimeValue::BitSet(a), RuntimeValue::BitSet(b)) => a == b,
+            (RuntimeValue::WideBigInt(a), RuntimeValue::WideBigInt(b)) => a == b,
+            (RuntimeValue::BigInt(a), RuntimeValue::WideBigInt(b))
+            | (RuntimeValue::WideBigInt(b), RuntimeValue::BigInt(a)) => a.to_string() == *b,
             _ => {
                 if let (Some(a), Some(b)) = (self.as_i64(), other.as_i64()) {
                     a == b
@@ -535,7 +573,7 @@ fn variant_index(v: &RuntimeValue) -> u8 {
         RuntimeValue::I32(_) => 13,
         RuntimeValue::I64(_) => 14,
         RuntimeValue::I128(_) => 15,
-        RuntimeValue::BigInt(_) => 35,
+        RuntimeValue::BigInt(_) | RuntimeValue::WideBigInt(_) => 35,
         RuntimeValue::F32(_) => 16,
         RuntimeValue::F64(_) => 17,
         RuntimeValue::Array(_) => 18,
@@ -679,6 +717,7 @@ impl RuntimeValue {
             RuntimeValue::I64(n) => n.to_string(),
             RuntimeValue::I128(n) => n.to_string(),
             RuntimeValue::BigInt(n) => n.to_string(),
+            RuntimeValue::WideBigInt(n) => n.clone(),
             RuntimeValue::F32(n) => float_text(*n),
             RuntimeValue::F64(n) => float_text(*n),
             RuntimeValue::Array(arr) => {
@@ -831,7 +870,7 @@ impl RuntimeValue {
             RuntimeValue::I16(_) => "i16",
             RuntimeValue::I8(_) => "i8",
             RuntimeValue::I128(_) => "i128",
-            RuntimeValue::BigInt(_) => "bigint",
+            RuntimeValue::BigInt(_) | RuntimeValue::WideBigInt(_) => "bigint",
             RuntimeValue::U64(_) => "u64",
             RuntimeValue::U32(_) => "u32",
             RuntimeValue::U16(_) => "u16",
@@ -900,7 +939,10 @@ impl RuntimeValue {
             | RuntimeValue::Function(_)
             | RuntimeValue::ArcCell(_)
             | RuntimeValue::Closure(_) => 8,
-            RuntimeValue::U128(_) | RuntimeValue::I128(_) | RuntimeValue::BigInt(_) => 16,
+            RuntimeValue::U128(_)
+            | RuntimeValue::I128(_)
+            | RuntimeValue::BigInt(_)
+            | RuntimeValue::WideBigInt(_) => 16,
             RuntimeValue::String(s) => s.len(),
             RuntimeValue::Array(arr) => dynamic_array_sizeof(arr),
             RuntimeValue::Tuple(tup) => 24 + tup.iter().map(|v| v.size_of_value()).sum::<usize>(),
@@ -977,6 +1019,7 @@ impl RuntimeValue {
             RuntimeValue::U16(u) => Some(*u as f64),
             RuntimeValue::U8(u) => Some(*u as f64),
             RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => Some(*n as f64),
+            RuntimeValue::WideBigInt(n) => n.parse::<f64>().ok(),
             RuntimeValue::U128(n) => Some(*n as f64),
             _ => None,
         }
@@ -1024,6 +1067,8 @@ impl RuntimeValue {
             | RuntimeValue::F64(_)
             // As in JavaScript, NaN is false.
             | RuntimeValue::F32(_) => self.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
+            RuntimeValue::BigInt(n) => *n != 0,
+            RuntimeValue::WideBigInt(n) => n != "0" && n != "-0",
             RuntimeValue::String(s) => !s.is_empty(),
             RuntimeValue::Array(a) | RuntimeValue::Tuple(a) => !a.is_empty(),
             RuntimeValue::Set(a) => !a.is_empty(),
@@ -2434,7 +2479,10 @@ fn pretty_print_inner(
         RuntimeValue::BigInt(n) => {
             let _ = write!(output, "{n}");
         }
-            RuntimeValue::F32(n) => print_typed_num(output, &ShownFloat(*n), "f32", options),
+        RuntimeValue::WideBigInt(n) => {
+            let _ = write!(output, "{n}");
+        }
+        RuntimeValue::F32(n) => print_typed_num(output, &ShownFloat(*n), "f32", options),
         RuntimeValue::F64(n) => print_typed_num(output, &ShownFloat(*n), "f64", options),
         RuntimeValue::Array(arr) => {
             if arr.is_empty() {
@@ -3047,6 +3095,10 @@ pub const fn looks_like_handle(word: u64) -> bool {
 /// [`looks_like_handle`], or stands for a negative number there.
 pub(crate) fn has_no_untyped_word(value: &RuntimeValue) -> bool {
     match value {
+        // One machine word cannot hold these. The low 64 bits of `u128::MAX`
+        // are `u64::MAX`, which an untyped place would print as -1.
+        // A BigInt keeps the older rule: a declared `i64` field takes its word.
+        RuntimeValue::U128(_) | RuntimeValue::I128(_) => true,
         RuntimeValue::U64(n) => *n > i64::MAX as u64 || looks_like_handle(*n),
         value => scalar_word(value).is_some_and(looks_like_handle),
     }
@@ -3151,7 +3203,12 @@ pub fn scalar_word(value: &RuntimeValue) -> Option<u64> {
         RuntimeValue::U8(u) => u64::from(u),
         // Explicit integer casts wrap. The low 64 bits are the word a later
         // mask uses; `300n as u8` is 44, not a range error.
+        RuntimeValue::U128(n) => n as u64,
         RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => n as u64,
+        RuntimeValue::WideBigInt(_) => match value {
+            RuntimeValue::WideBigInt(text) => wide_bigint_low64(text),
+            _ => return None,
+        },
         RuntimeValue::Bool(b) => u64::from(b),
         RuntimeValue::Char(c) => c as u64,
         _ => return None,
@@ -4671,6 +4728,80 @@ fn get_index_float(container_handle: u64, idx: i64, bits: fn(f64) -> u64) -> u64
     }
 }
 
+/// Low and high words of a 128-bit integer. A raw word that is not a handle
+/// is the low half already; the high half is then zero or a sign extension.
+fn wide_halves(word: u64, signed: bool) -> (u64, u64) {
+    if !is_handle_tagged(word) && !immediate::is_immediate(word) {
+        let hi = if signed {
+            ((word as i64) >> 63) as u64
+        } else {
+            0
+        };
+        return (word, hi);
+    }
+    with_arg(word, |value| match value {
+        RuntimeValue::U128(n) => (*n as u64, (*n >> 64) as u64),
+        RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => {
+            let bits = *n as u128;
+            (bits as u64, (bits >> 64) as u64)
+        }
+        other => {
+            let lo = other.as_i64().unwrap_or(0) as u64;
+            let hi = if signed {
+                ((lo as i64) >> 63) as u64
+            } else {
+                0
+            };
+            (lo, hi)
+        }
+    })
+}
+
+/// Raise `integer overflow` when a 128-bit add or subtract leaves its type.
+/// `op` is 0 for add and 1 for subtract. `signed` is nonzero for `i128`.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_check_wide_arith(
+    llo: u64,
+    lhi: u64,
+    rlo: u64,
+    rhi: u64,
+    op: u64,
+    signed: u64,
+) -> u64 {
+    let left = ((lhi as u128) << 64) | llo as u128;
+    let right = ((rhi as u128) << 64) | rlo as u128;
+    let overflow = if signed != 0 {
+        let left = left as i128;
+        let right = right as i128;
+        if op == 0 {
+            left.checked_add(right).is_none()
+        } else {
+            left.checked_sub(right).is_none()
+        }
+    } else if op == 0 {
+        left.checked_add(right).is_none()
+    } else {
+        left.checked_sub(right).is_none()
+    };
+    if overflow {
+        fail_invalid_index("integer overflow")
+    } else {
+        0
+    }
+}
+
+/// Low 64 bits of a 128-bit integer, including one read back from an array.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_wide_lo(word: u64) -> u64 {
+    wide_halves(word, false).0
+}
+
+/// High 64 bits of a 128-bit integer. `signed` is nonzero for `i128`.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_wide_hi(word: u64, signed: u64) -> u64 {
+    wide_halves(word, signed != 0).1
+}
+
 /// Unbox a number whose static type is `f64`.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_unbox_f64_bits(handle: u64) -> u64 {
@@ -4797,8 +4928,29 @@ fn wide_int_limit() -> ! {
     std::process::exit(101);
 }
 
+/// Low 64 bits of a decimal integer, including values past `i128`.
+fn wide_bigint_low64(text: &str) -> u64 {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let mut acc = 0u64;
+    for byte in digits.bytes() {
+        if byte.is_ascii_digit() {
+            acc = acc.wrapping_mul(10).wrapping_add(u64::from(byte - b'0'));
+        }
+    }
+    if negative { acc.wrapping_neg() } else { acc }
+}
+
+fn decimal_integer(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 fn wide_int(handle: u64) -> i128 {
     match unpack_aot_arg(handle) {
+        RuntimeValue::WideBigInt(_) => wide_int_limit(),
         RuntimeValue::Bool(b) => i128::from(b),
         // Truncates like the JIT's conversion.
         value => match value.as_f64() {
@@ -4829,12 +4981,16 @@ pub unsafe extern "C" fn aot_bigint_from_str(digits: *const c_char) -> u64 {
     }
     // SAFETY: the caller passes a NUL-terminated literal.
     let text = unsafe { std::ffi::CStr::from_ptr(digits) };
-    let parsed = text
-        .to_str()
-        .ok()
-        .and_then(|s| s.trim().parse::<i128>().ok())
-        .unwrap_or_else(|| wide_int_limit());
-    aot_store_value(RuntimeValue::BigInt(parsed))
+    let text = text.to_str().unwrap_or("").trim();
+    if let Ok(parsed) = text.parse::<i128>() {
+        return aot_store_value(RuntimeValue::BigInt(parsed));
+    }
+    // Keep the digits so `2^128 n as f64` can convert. Arithmetic past 128
+    // bits still stops in `wide_int`.
+    if decimal_integer(text) {
+        return aot_store_value(RuntimeValue::WideBigInt(text.to_string()));
+    }
+    wide_int_limit()
 }
 
 #[unsafe(no_mangle)]

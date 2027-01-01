@@ -42,6 +42,8 @@ Also open:
   refuses what it cannot do.
 - Static fields of classes, and converting text to a number with `as`, do not work
   in compiled code.
+- With `--njit`, `typeof` of a module variable can give the smallest type that fits its
+  value instead of the type that was written.
 - A nullable return type (`fn f(): int?`) is refused when the function returns a value.
 - Borrowed arrays as typed parameters (`&[int]`) and `region` work in the
   interpreter, but not in executables.

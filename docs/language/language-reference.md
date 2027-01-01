@@ -42,7 +42,8 @@ true null c text raw \n
 246913578024691357802469135780
 ```
 
-`n` makes a big integer, which has no limit.
+`n` makes a big integer, which has no limit. An integer without a type takes the
+[smallest one that fits](type-system-guide.md#sizes-of-numbers).
 
 ## Variables
 
