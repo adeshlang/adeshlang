@@ -2309,7 +2309,15 @@ impl Interpreter {
                         vis_str, key, defining_class
                     ));
                 }
+                let displaced = if crate::execution::runtime_core::interpreter::object_lifecycle::has_destructors() {
+                    i.get_field(key)
+                } else {
+                    None
+                };
                 store_field(i, key, val)?;
+                if let Some(previous) = displaced {
+                    self.discard_value(previous)?;
+                }
                 Ok(())
             }
             _ => Err(err("property set on non-object")),
@@ -5102,6 +5110,7 @@ impl Interpreter {
             return;
         }
         self.envs[fn_env].insert_value(name.to_string(), value);
+        self.envs[fn_env].note_container(name);
     }
 
     /// Whether a parameter whose type converted the argument to `value` can
@@ -5212,12 +5221,10 @@ impl Interpreter {
                     self.envs[id].values.get_mut(name).expect("binding exists"),
                     v,
                 );
+                self.envs[id].note_container(name);
                 // Assignment has succeeded and the new owner is visible to
                 // reentrant code. Never destroy an alias held by a temporary.
-                if let Value::Instance(old) = displaced
-                    && Arc::strong_count(&old.lifetime) == 1
-                    && let Err(error) = self.discard_popped_instance(&old)
-                {
+                if let Err(error) = self.discard_value(displaced) {
                     LAST_ASSIGN_ERROR.with(|cell| *cell.borrow_mut() = Some(error));
                     return false;
                 }
@@ -6381,19 +6388,7 @@ impl Interpreter {
             }) => self.exec_match_stmt(value, arms, env, loader, module_id),
             StmtKind::ExprStmt(e) => {
                 let value = self.eval_expr(e, env, loader)?;
-                if let Value::Instance(instance) = value
-                    && let ExprKind::Call(callee, ..) = &e.kind
-                    && let ExprKind::Get(receiver, method) = &callee.kind
-                    && method == "pop"
-                    && let ExprKind::Variable(name) = &receiver.kind
-                    && matches!(
-                        self.get(env, name),
-                        Some(Value::Array(_) | Value::DynArray(_))
-                    )
-                    && std::sync::Arc::strong_count(&instance.lifetime) == 1
-                {
-                    self.discard_popped_instance(&instance)?;
-                }
+                self.discard_value(value)?;
                 Ok(Flow::Next)
             }
             StmtKind::Block { .. } => self.exec_block_stmt(s, env, loader, module_id),
@@ -12884,99 +12879,52 @@ impl Interpreter {
         while let Value::Ref(inner, _) = it {
             it = (*inner).clone();
         }
-        if let Value::Array(xs) = it {
-            self.envs[env].insert_value(name.clone(), Value::Null);
-            let mut i: usize = 0;
-            while i < xs.len() {
-                let v = xs[i].clone();
-                if let Some(slot) = self.envs[env].values.get_mut(name) {
-                    *slot = v;
+        let elements = match &it {
+            Value::Array(items) | Value::RawArray(_, items) => Some(items.as_slice()),
+            Value::DynArray(array) => Some(array.data.as_slice()),
+            _ => None,
+        };
+        if let Some(xs) = elements {
+            // Keep the iterable alive through jumps. On every exit the last
+            // loop binding and any returned value still own their elements.
+            let outcome = (|| -> Result<Flow, RunErr> {
+                if let Some(old) = self.envs[env].insert_value(name.clone(), Value::Null) {
+                    self.discard_value(old).map_err(RunErr::Msg)?;
                 }
-                match self.exec_stmt(body, env, loader, module_id)? {
-                    Flow::Next => {
-                        i += 1;
+                let mut i: usize = 0;
+                while i < xs.len() {
+                    let v = xs[i].clone();
+                    if let Some(slot) = self.envs[env].values.get_mut(name) {
+                        let old = std::mem::replace(slot, v);
+                        self.envs[env].note_container(name);
+                        self.discard_value(old).map_err(RunErr::Msg)?;
                     }
-                    Flow::Return(v) => return Ok(Flow::Return(v)),
-                    Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
-                    Flow::Break => break,
-                    Flow::Continue => {
-                        i += 1;
-                    }
-                    Flow::Jump(n) => {
-                        if n < 0.0 {
-                            return Err(RunErr::Msg(err("jump index out of range")));
+                    match self.exec_stmt(body, env, loader, module_id)? {
+                        Flow::Next => {
+                            i += 1;
                         }
-                        let ni = n as usize;
-                        if ni > xs.len() {
-                            return Err(RunErr::Msg(err("jump index out of range")));
+                        Flow::Return(v) => return Ok(Flow::Return(v)),
+                        Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
+                        Flow::Break => break,
+                        Flow::Continue => {
+                            i += 1;
                         }
-                        i = ni;
-                    }
-                }
-            }
-            Ok(Flow::Next)
-        } else if let Value::RawArray(_, xs) = it {
-            self.envs[env].insert_value(name.clone(), Value::Null);
-            let mut i: usize = 0;
-            while i < xs.len() {
-                let v = xs[i].clone();
-                if let Some(slot) = self.envs[env].values.get_mut(name) {
-                    *slot = v;
-                }
-                match self.exec_stmt(body, env, loader, module_id)? {
-                    Flow::Next => {
-                        i += 1;
-                    }
-                    Flow::Return(v) => return Ok(Flow::Return(v)),
-                    Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
-                    Flow::Break => break,
-                    Flow::Continue => {
-                        i += 1;
-                    }
-                    Flow::Jump(n) => {
-                        if n < 0.0 {
-                            return Err(RunErr::Msg(err("jump index out of range")));
+                        Flow::Jump(n) => {
+                            if n < 0.0 {
+                                return Err(RunErr::Msg(err("jump index out of range")));
+                            }
+                            let ni = n as usize;
+                            if ni > xs.len() {
+                                return Err(RunErr::Msg(err("jump index out of range")));
+                            }
+                            i = ni;
                         }
-                        let ni = n as usize;
-                        if ni > xs.len() {
-                            return Err(RunErr::Msg(err("jump index out of range")));
-                        }
-                        i = ni;
                     }
                 }
-            }
-            Ok(Flow::Next)
-        } else if let Value::DynArray(da) = it {
-            self.envs[env].insert_value(name.clone(), Value::Null);
-            let mut i: usize = 0;
-            while i < da.data.len() {
-                let v = da.data[i].clone();
-                if let Some(slot) = self.envs[env].values.get_mut(name) {
-                    *slot = v;
-                }
-                match self.exec_stmt(body, env, loader, module_id)? {
-                    Flow::Next => {
-                        i += 1;
-                    }
-                    Flow::Return(v) => return Ok(Flow::Return(v)),
-                    Flow::TailCall(a) => return Ok(Flow::TailCall(a)),
-                    Flow::Break => break,
-                    Flow::Continue => {
-                        i += 1;
-                    }
-                    Flow::Jump(n) => {
-                        if n < 0.0 {
-                            return Err(RunErr::Msg(err("jump index out of range")));
-                        }
-                        let ni = n as usize;
-                        if ni > da.data.len() {
-                            return Err(RunErr::Msg(err("jump index out of range")));
-                        }
-                        i = ni;
-                    }
-                }
-            }
-            Ok(Flow::Next)
+                Ok(Flow::Next)
+            })();
+            self.discard_value(it).map_err(RunErr::Msg)?;
+            outcome
         } else if let Value::Str(s) = it {
             self.envs[env].insert_value(name.clone(), Value::Null);
             let mut i: usize = 0;

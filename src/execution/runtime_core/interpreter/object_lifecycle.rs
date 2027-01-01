@@ -51,48 +51,49 @@ fn collect_instance_ids(
     seen: &mut HashSet<u64>,
     exclude: &HashSet<u64>,
 ) {
-    match value {
-        Value::Instance(inst) => {
-            let id = inst.lifetime.id;
-            if exclude.contains(&id) || !seen.insert(id) {
-                return;
-            }
-            out.insert(id);
-            if let Ok(fields) = inst.fields.read() {
-                for field in fields.values() {
-                    collect_instance_ids(field, out, seen, exclude);
+    // Queue instance handles so walking a field chain neither recurses
+    // nor holds a parent's field lock while reading its children.
+    fn enqueue(value: &Value, pending: &mut Vec<UserInstance>) {
+        match value {
+            Value::Instance(inst) => pending.push(inst.clone()),
+            Value::Array(items)
+            | Value::Tuple(items)
+            | Value::Set(items)
+            | Value::RawArray(_, items) => {
+                for item in items {
+                    enqueue(item, pending);
                 }
             }
+            Value::DynArray(array) => {
+                for item in &array.data {
+                    enqueue(item, pending);
+                }
+            }
+            Value::Object(map) => {
+                for item in map.values() {
+                    enqueue(item, pending);
+                }
+            }
+            Value::Share(share) => enqueue(&share.snapshot(), pending),
+            Value::Ref(inner, _) => enqueue(inner, pending),
+            Value::BoundNative(_, inner) => enqueue(inner, pending),
+            Value::BoundMethod(_, inst) | Value::Super(_, inst) => pending.push((**inst).clone()),
+            _ => {}
         }
-        Value::Array(items) | Value::Tuple(items) | Value::Set(items) => {
-            for item in items {
-                collect_instance_ids(item, out, seen, exclude);
+    }
+    let mut pending = Vec::new();
+    enqueue(value, &mut pending);
+    while let Some(inst) = pending.pop() {
+        let id = inst.lifetime.id;
+        if exclude.contains(&id) || !seen.insert(id) {
+            continue;
+        }
+        out.insert(id);
+        if let Ok(fields) = inst.fields.read() {
+            for field in fields.values() {
+                enqueue(field, &mut pending);
             }
         }
-        Value::RawArray(_, items) => {
-            for item in items {
-                collect_instance_ids(item, out, seen, exclude);
-            }
-        }
-        Value::DynArray(array) => {
-            for item in &array.data {
-                collect_instance_ids(item, out, seen, exclude);
-            }
-        }
-        Value::Object(map) => {
-            for item in map.values() {
-                collect_instance_ids(item, out, seen, exclude);
-            }
-        }
-        Value::Share(share) => {
-            collect_instance_ids(&share.snapshot(), out, seen, exclude);
-        }
-        Value::Ref(inner, _) => collect_instance_ids(inner, out, seen, exclude),
-        Value::BoundMethod(_, inst) | Value::Super(_, inst) => {
-            collect_instance_ids(&Value::Instance((**inst).clone()), out, seen, exclude);
-        }
-        Value::BoundNative(_, inner) => collect_instance_ids(inner, out, seen, exclude),
-        _ => {}
     }
 }
 
@@ -259,19 +260,20 @@ impl Interpreter {
     }
 
     pub(crate) fn destroy_instance(&mut self, inst: &UserInstance) -> Result<(), String> {
-        self.destroy_instance_excluding(inst, &HashSet::new())
+        let Some(result) = self.begin_instance_cleanup(inst) else {
+            return Ok(());
+        };
+        self.destroy_initialized_fields(inst);
+        inst.lifetime.finish_destroy();
+        result
     }
 
-    fn destroy_instance_excluding(
-        &mut self,
-        inst: &UserInstance,
-        exclude: &HashSet<u64>,
-    ) -> Result<(), String> {
+    fn begin_instance_cleanup(&mut self, inst: &UserInstance) -> Option<Result<(), String>> {
         if inst.class_name == "<no class>" || inst.lifetime.is_destroyed() {
-            return Ok(());
+            return None;
         }
         if !inst.lifetime.begin_destroy() {
-            return Ok(());
+            return None;
         }
         let destructor_result = if inst.lifetime.construction_complete() {
             self.run_destructor_chain(inst, inst.class.as_ref())
@@ -284,11 +286,7 @@ impl Interpreter {
         } else {
             Ok(())
         };
-        let mut child_exclude = exclude.clone();
-        child_exclude.insert(inst.lifetime.id);
-        self.destroy_initialized_fields_excluding(inst, &child_exclude);
-        inst.lifetime.finish_destroy();
-        destructor_result
+        Some(destructor_result)
     }
 
     fn run_destructor_chain(
@@ -309,20 +307,50 @@ impl Interpreter {
     }
 
     fn destroy_initialized_fields(&mut self, inst: &UserInstance) {
-        self.destroy_initialized_fields_excluding(inst, &HashSet::new());
-    }
-
-    fn destroy_initialized_fields_excluding(
-        &mut self,
-        inst: &UserInstance,
-        exclude: &HashSet<u64>,
-    ) {
-        for name in inst.lifetime.take_initialized_lifo_names() {
-            let value = inst.get_field(&name);
-            if let Ok(mut fields) = inst.fields.write() {
-                fields.remove(&name);
+        // Resume parents only after their child has finished. Keep later
+        // fields visible to reentrant destructors until their own turn.
+        enum Work {
+            Fields(UserInstance, std::vec::IntoIter<String>),
+            Child(UserInstance),
+        }
+        let fields = |owner: &UserInstance| {
+            Work::Fields(
+                owner.clone(),
+                owner.lifetime.take_initialized_lifo_names().into_iter(),
+            )
+        };
+        let mut active = HashSet::from([inst.lifetime.id]);
+        let mut pending = vec![fields(inst)];
+        while let Some(work) = pending.pop() {
+            match work {
+                Work::Fields(owner, mut names) => {
+                    let Some(name) = names.next() else {
+                        active.remove(&owner.lifetime.id);
+                        if owner.lifetime.id != inst.lifetime.id {
+                            owner.lifetime.finish_destroy();
+                        }
+                        continue;
+                    };
+                    let value = owner.get_field(&name);
+                    if let Ok(mut map) = owner.fields.write() {
+                        map.remove(&name);
+                    }
+                    pending.push(Work::Fields(owner, names));
+                    if let Some(value) = value {
+                        let mut children = Vec::new();
+                        contained_instances(&value, &mut children);
+                        pending.extend(children.into_iter().map(Work::Child));
+                    }
+                }
+                Work::Child(child) => {
+                    if !self.instance_referenced_elsewhere(child.lifetime.id, None, &active)
+                        && self.begin_instance_cleanup(&child).is_some()
+                    {
+                        active.insert(child.lifetime.id);
+                        pending.push(fields(&child));
+                    }
+                }
             }
-            self.destroy_owned_value_excluding(value, exclude);
         }
     }
 
@@ -365,7 +393,13 @@ impl Interpreter {
                     // Other locals in the finishing scope are destroyed with it,
                     // so an alias among them is not a surviving reference.
                     // Borrowed receivers still belong to the caller.
-                    if env_idx == skip_env && !BORROWED_RECEIVERS.contains(&name.as_str()) {
+                    if env_idx == skip_env
+                        && !BORROWED_RECEIVERS.contains(&name.as_str())
+                        && !env
+                            .captured_names
+                            .as_ref()
+                            .is_some_and(|names| names.contains(name))
+                    {
                         continue;
                     }
                 }
@@ -379,30 +413,6 @@ impl Interpreter {
         false
     }
 
-    fn destroy_owned_value_excluding(&mut self, value: Option<Value>, exclude: &HashSet<u64>) {
-        match value {
-            Some(Value::Instance(child)) => {
-                if self.instance_referenced_elsewhere(child.lifetime.id, None, exclude) {
-                    return;
-                }
-                let _ = self.destroy_instance_excluding(&child, exclude);
-            }
-            Some(Value::Array(items)) | Some(Value::Tuple(items)) => {
-                for item in items.into_iter().rev() {
-                    self.destroy_owned_value_excluding(Some(item), exclude);
-                }
-            }
-            Some(Value::Object(map)) => {
-                let mut entries: Vec<_> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                entries.sort_by(|a, b| a.0.cmp(&b.0));
-                for (_, item) in entries.into_iter().rev() {
-                    self.destroy_owned_value_excluding(Some(item), exclude);
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// The instances that something outside of the locals of scope `idx` holds.
     fn instances_held_outside(&self, idx: usize) -> HashSet<u64> {
         let mut held = retained_ids();
@@ -414,6 +424,10 @@ impl Interpreter {
         for (env_idx, env) in self.envs.iter().enumerate() {
             for (name, value) in &env.values {
                 let ends = env_idx == idx
+                    && !env
+                        .captured_names
+                        .as_ref()
+                        .is_some_and(|names| names.contains(name))
                     && !BORROWED_RECEIVERS.contains(&name.as_str())
                     && (env.is_container(name) || matches!(value, Value::Instance(_)));
                 if !ends {
@@ -437,26 +451,37 @@ impl Interpreter {
             if held.contains(&instance.lifetime.id) || instance.lifetime.is_destroyed() {
                 continue;
             }
-            let mut reachable = HashSet::new();
-            collect_instance_ids(
-                &Value::Instance(instance.clone()),
-                &mut reachable,
-                &mut HashSet::new(),
-                &HashSet::new(),
-            );
             let _ = self.destroy_instance(&instance);
-            // The destructor can have stored what it reached.
-            if reachable.len() > 1 {
-                held = self.instances_held_outside(idx);
-            }
+            // A destructor can publish any sibling through a captured binding.
+            held = self.instances_held_outside(idx);
         }
     }
 
-    pub(crate) fn discard_popped_instance(
-        &mut self,
-        instance: &UserInstance,
-    ) -> Result<(), String> {
-        if !self.instance_referenced_elsewhere(instance.lifetime.id, None, &HashSet::new()) {
+    /// Run cleanup after publishing a replacement. Release the container
+    /// before checking counts so repeated elements cannot keep each other alive.
+    pub(crate) fn discard_value(&mut self, value: Value) -> Result<(), String> {
+        if let Value::Instance(instance) = value {
+            return self.discard_unique_instance(&instance);
+        }
+        if !has_destructors() {
+            return Ok(());
+        }
+        let mut instances = Vec::new();
+        contained_instances(&value, &mut instances);
+        drop(value);
+        let mut result = Ok(());
+        while let Some(instance) = instances.pop() {
+            // A destructor may publish a new alias or throw. Recheck each
+            // remaining owner and finish cleanup even after an error.
+            result = result.and(self.discard_unique_instance(&instance));
+        }
+        result
+    }
+
+    fn discard_unique_instance(&mut self, instance: &UserInstance) -> Result<(), String> {
+        if std::sync::Arc::strong_count(&instance.lifetime) == 1
+            && !self.instance_referenced_elsewhere(instance.lifetime.id, None, &HashSet::new())
+        {
             self.destroy_instance(instance)?;
         }
         Ok(())
@@ -472,10 +497,11 @@ impl Interpreter {
             .rev()
             .collect();
         for name in names {
-            if self.envs[idx].captured_names.as_ref().is_some_and(|names| {
-                names.contains(&name)
-                    || !matches!(self.envs[idx].values.get(&name), Some(Value::Instance(_)))
-            }) {
+            if self.envs[idx]
+                .captured_names
+                .as_ref()
+                .is_some_and(|names| names.contains(&name))
+            {
                 continue;
             }
             if BORROWED_RECEIVERS.contains(&name.as_str()) {
@@ -514,14 +540,28 @@ pub fn destroy_payload_only(inst: &UserInstance) {
     if inst.lifetime.is_destroyed() || !inst.lifetime.begin_destroy() {
         return;
     }
-    for name in inst.lifetime.take_initialized_lifo_names() {
-        let value = inst.get_field(&name);
-        if let Ok(mut fields) = inst.fields.write() {
+    let frame = |owner: &UserInstance| {
+        (
+            owner.clone(),
+            owner.lifetime.take_initialized_lifo_names().into_iter(),
+        )
+    };
+    let mut stack = vec![frame(inst)];
+    while let Some((owner, mut names)) = stack.pop() {
+        let Some(name) = names.next() else {
+            owner.lifetime.finish_destroy();
+            continue;
+        };
+        let value = owner.get_field(&name);
+        if let Ok(mut fields) = owner.fields.write() {
             fields.remove(&name);
         }
-        if let Some(Value::Instance(child)) = value {
-            destroy_payload_only(&child);
+        stack.push((owner, names));
+        if let Some(Value::Instance(child)) = value
+            && !child.lifetime.is_destroyed()
+            && child.lifetime.begin_destroy()
+        {
+            stack.push(frame(&child));
         }
     }
-    inst.lifetime.finish_destroy();
 }

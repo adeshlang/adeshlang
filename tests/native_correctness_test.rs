@@ -6563,9 +6563,12 @@ fn a_caught_instance_can_be_kept() {
     }
 }
 
-/// Executables on Linux x86-64 and both JITs; other targets end the process.
 #[test]
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(windows, target_arch = "x86_64"),
+    target_os = "macos"
+))]
 fn endless_recursion_can_be_caught() {
     let functions = [
         // One function, twice: the stack is free again after the first error.
@@ -7894,5 +7897,134 @@ fn main() {
 main();
  "#,
         "item\nfalse\nitem",
+    );
+}
+
+#[test]
+fn interpreter_releases_displaced_and_discarded_containers() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("replacement.adesh");
+    std::fs::write(
+        &program,
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        class Boxed { contents; constructor(v) { this.contents = v; } }
+        fn nested() {
+            let holder = new Boxed([[new D(5)]]);
+            holder.contents[0][0] = new D(6);
+            print("nested", holder.contents[0][0].n);
+        }
+        fn g() {
+            let a = [new D(1)];
+            a[0] = new D(2);
+            print("after", a[0].n);
+            let keep = a[0];
+            a[0] = new D(3);
+            print("kept", keep.n);
+            [[new D(4)]];
+            print("end");
+        }
+        g(); nested();"#,
+    )
+    .unwrap();
+    let output = adesh()
+        .args(JIT_AND_INTERPRETER[0])
+        .arg(program)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "drop 1\nafter 2\nkept 2\ndrop 4\nend\ndrop 2\ndrop 3\ndrop 5\nnested 6\ndrop 6"
+    );
+}
+
+#[test]
+fn interpreter_drops_deep_field_chains() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("chain.adesh");
+    std::fs::write(
+        &program,
+        r#"let count = 0;
+        class Link { next; constructor(tail) { this.next = tail; } fn drop() { count += 1; } }
+        fn build() {
+            let head = new Link(null);
+            for (i in 0..4096) { head = new Link(head); }
+        }
+        build();
+        print(count);"#,
+    )
+    .unwrap();
+    let output = adesh()
+        .args(JIT_AND_INTERPRETER[0])
+        .arg(program)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "4097");
+}
+
+#[test]
+fn interpreter_keeps_caller_containers_and_releases_loop_temporaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("owners.adesh");
+    std::fs::write(
+        &program,
+        r#"
+        class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        fn read(a) { print(a[0].n); }
+        fn g() {
+            let a = [new D(1)];
+            read(&a);
+            read([new D(2)]);
+            for (item in [new D(3), new D(4)]) { print(item.n); }
+            print("after", a[0].n, item.n);
+        }
+        g();"#,
+    )
+    .unwrap();
+    let output = adesh()
+        .args(JIT_AND_INTERPRETER[0])
+        .arg(program)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(
+        text(&output.stdout),
+        "1\n2\ndrop 2\n3\n4\ndrop 3\nafter 1 4\ndrop 4\ndrop 1"
+    );
+}
+
+#[test]
+fn callback_arrays_release_borrowed_instances_once() {
+    assert_prints(
+        r#"class D { n; constructor(n) { this.n = n; } fn drop() { print("drop", this.n); } }
+        fn g() {
+            let a = [new D(7)];
+            let b = a.filter(fn(x) { return true; });
+            let c = b.map(fn(x) { return x; });
+            print(a[0].n, b[0].n, c[0].n);
+        }
+        g(); print("end");"#,
+        "7 7 7\ndrop 7\nend",
+    );
+}
+
+#[test]
+fn failed_compound_stores_preserve_observed_fields() {
+    assert_prints(
+        r#"class D { small: u8 = 254; wide: u128 = 3; signed: i128 = -2; }
+        fn id(v) { return v; }
+        fn alive(w) { return w.is_alive(); }
+        fn g() {
+            let obj = new D();
+            weak observer = obj;
+            let alias = obj;
+            try { alias.small += id(2); } catch(e) { print("small", alias.small); }
+            try { alias.wide -= id(4); } catch(e) { print("wide", alias.wide); }
+            try { alias.signed += id(0.5); } catch(e) { print("signed", alias.signed); }
+            print(alive(observer));
+        }
+        g();"#,
+        "small 254\nwide 3\nsigned -2\ntrue",
     );
 }

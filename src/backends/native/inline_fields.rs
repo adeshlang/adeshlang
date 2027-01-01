@@ -106,6 +106,14 @@ impl<'a> FunctionLoweringContext<'a> {
             && self.target.operating_system == OperatingSystem::Linux
             || self.uses_jit_values();
         if !can_check {
+            // Worker stacks need not be below the main stack on these hosts.
+            // Ask the runtime about the calling thread on every recursive edge.
+            if matches!(
+                self.target.operating_system,
+                OperatingSystem::Windows | OperatingSystem::MacOS
+            ) {
+                self.check_current_stack(function);
+            }
             return;
         }
         let (slow, done) = (
@@ -132,13 +140,17 @@ impl<'a> FunctionLoweringContext<'a> {
             target: done.clone(),
         });
         let first = self.start_slow(&slow);
+        self.check_current_stack(function);
+        self.finish_slow(first, &done);
+    }
+
+    fn check_current_stack(&mut self, function: &str) {
         let is_low = self.call_for_word("adesh_rt_stack_is_low", &[]);
         self.emit(MachineInstruction::Compare {
             lhs: reg(is_low),
             rhs: MachineOperand::Immediate(0),
         });
         self.emit_error_branch(ConditionCode::NotEqual, &overflow_message(function));
-        self.finish_slow(first, &done);
     }
 
     /// Program threads of a JIT can have their stacks anywhere.

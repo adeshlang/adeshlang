@@ -5013,7 +5013,15 @@ impl<'a> FunctionLoweringContext<'a> {
             self.end_guards(guards);
             return out_reg;
         }
-        let target_handle = self.wrap_vreg_to_handle(target, target_reg);
+        // The fallback may be an ARC observer passed through an untyped
+        // parameter. Boxing the receiver as an integer loses its weak tag.
+        let target_handle = if args.is_empty()
+            && adesh_runtime::weak_instance::operation_for(method_name).is_some()
+        {
+            target_reg
+        } else {
+            self.wrap_vreg_to_handle(target, target_reg)
+        };
         let handles: Vec<VirtualRegister> = args
             .iter()
             .zip(values.iter())
@@ -12342,14 +12350,14 @@ impl<'a> FunctionLoweringContext<'a> {
                     }
                     Some(call @ HirExpr::MethodCall(_, method, _))
                         if (method == adesh_runtime::weak_instance::UPGRADE
-                            || (method == "pop"
+                            || (matches!(method.as_str(), "pop" | "map" | "filter")
                                 && self.method_in_jit(call, method)
                                     == instance_readers::Method::BuiltIn))
                             && self.uses_jit_values()
                             && !self.reassigned_names.contains(name)
                             && self.may_be_handle(inferred_ty.as_ref()) =>
                     {
-                        // The upgrade or removal made this variable an owner.
+                        // Upgrades, removals and fresh callback arrays transfer ownership.
                         self.owned_slots.insert(off);
                     }
                     Some(expr) => self.own_untyped_slot(expr, inferred_ty.as_ref(), off),

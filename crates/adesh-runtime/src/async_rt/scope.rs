@@ -16,7 +16,7 @@ use crate::async_rt::executor::{AsyncRuntime, JoinError, JoinHandle, SpawnError,
 
 struct CancelInner {
     cancelled: AtomicBool,
-    waiters: Mutex<Vec<Waker>>,
+    waiters: Mutex<Vec<Weak<Mutex<Waker>>>>,
     children: Mutex<Vec<Weak<CancelInner>>>,
 }
 
@@ -30,6 +30,14 @@ impl CancelInner {
     }
 
     fn cancel(&self) {
+        let mut pending = Vec::new();
+        self.cancel_one(&mut pending);
+        while let Some(child) = pending.pop() {
+            child.cancel_one(&mut pending);
+        }
+    }
+
+    fn cancel_one(&self, pending: &mut Vec<Arc<Self>>) {
         if self.cancelled.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -38,18 +46,16 @@ impl CancelInner {
             let mut guard = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *guard)
         };
-        for w in waiters {
-            w.wake();
+        for waiter in waiters.into_iter().filter_map(|w| w.upgrade()) {
+            let waker = waiter.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            waker.wake();
         }
-        // Propagate to all live child tokens.
-        let children: Vec<Arc<CancelInner>> = {
+        // Detach before descending. Child wakeups can reenter the parent.
+        let children = {
             let mut guard = self.children.lock().unwrap_or_else(|e| e.into_inner());
-            guard.retain(|w| w.strong_count() > 0);
-            guard.iter().filter_map(|w| w.upgrade()).collect()
+            std::mem::take(&mut *guard)
         };
-        for child in children {
-            child.cancel();
-        }
+        pending.extend(children.into_iter().rev().filter_map(|w| w.upgrade()));
     }
 }
 
@@ -94,6 +100,7 @@ impl AsyncCancellationToken {
     /// Returns a future that resolves as soon as this token is cancelled.
     pub fn cancelled(&self) -> CancelledFuture {
         CancelledFuture {
+            registration: None,
             inner: self.inner.clone(),
         }
     }
@@ -150,6 +157,7 @@ impl Drop for CancelTokenGuard {
 
 /// Future resolving when its `AsyncCancellationToken` is cancelled.
 pub struct CancelledFuture {
+    registration: Option<Arc<Mutex<Waker>>>,
     inner: Arc<CancelInner>,
 }
 
@@ -157,16 +165,24 @@ impl Future for CancelledFuture {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.inner.cancelled.load(Ordering::Acquire) {
+        let this = self.get_mut();
+        if this.inner.cancelled.load(Ordering::Acquire) {
             return Poll::Ready(());
         }
-        {
-            let mut waiters = self.inner.waiters.lock().unwrap_or_else(|e| e.into_inner());
-            if !waiters.iter().any(|w| w.will_wake(cx.waker())) {
-                waiters.push(cx.waker().clone());
-            }
+        // A future may move between executors. Keep only its latest waker,
+        // and let dropping the future release the task without cancellation.
+        if let Some(slot) = &this.registration {
+            let next = cx.waker().clone();
+            let old = std::mem::replace(&mut *slot.lock().unwrap_or_else(|e| e.into_inner()), next);
+            drop(old);
+        } else {
+            let slot = Arc::new(Mutex::new(cx.waker().clone()));
+            let mut waiters = this.inner.waiters.lock().unwrap_or_else(|e| e.into_inner());
+            waiters.retain(|w| w.strong_count() != 0);
+            waiters.push(Arc::downgrade(&slot));
+            this.registration = Some(slot);
         }
-        if self.inner.cancelled.load(Ordering::Acquire) {
+        if this.inner.cancelled.load(Ordering::Acquire) {
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -340,4 +356,52 @@ pub enum ScopeError {
 /// Convenience helper creating a scope attached to the global native async runtime.
 pub fn global_task_scope() -> AsyncTaskScope<'static> {
     AsyncTaskScope::new(global_runtime())
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::task::Wake;
+
+    #[derive(Default)]
+    struct Counter(AtomicUsize);
+
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn cancellation_reaches_deep_descendants() {
+        let root = AsyncCancellationToken::new();
+        let mut chain = vec![root.clone()];
+        for _ in 0..8192 {
+            chain.push(chain.last().unwrap().child_token());
+        }
+        root.cancel();
+        assert!(chain.iter().all(AsyncCancellationToken::is_cancelled));
+    }
+
+    #[test]
+    fn cancellation_only_wakes_current_live_waiters() {
+        let token = AsyncCancellationToken::new();
+        let old = Arc::new(Counter::default());
+        let new = Arc::new(Counter::default());
+        let mut future = token.cancelled();
+        let mut abandoned = token.cancelled();
+        let old_waker = Waker::from(old.clone());
+        let new_waker = Waker::from(new.clone());
+        let mut first = Context::from_waker(&old_waker);
+        let mut second = Context::from_waker(&new_waker);
+        assert!(Pin::new(&mut future).poll(&mut first).is_pending());
+        assert!(Pin::new(&mut abandoned).poll(&mut first).is_pending());
+        assert!(Pin::new(&mut future).poll(&mut second).is_pending());
+        drop(abandoned);
+        token.cancel();
+        assert_eq!(old.0.load(Ordering::Relaxed), 0);
+        assert_eq!(new.0.load(Ordering::Relaxed), 1);
+        assert!(Pin::new(&mut future).poll(&mut second).is_ready());
+    }
 }

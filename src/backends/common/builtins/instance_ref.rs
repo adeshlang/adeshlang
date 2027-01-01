@@ -77,6 +77,11 @@ impl InstanceRef {
         Self { handle, table }
     }
 
+    /// Borrow the handle for a callback while its argument remains alive.
+    pub(crate) fn borrowed_handle(&self) -> u64 {
+        self.handle
+    }
+
     /// The handle, which the caller owns now.
     pub fn into_handle(self) -> u64 {
         let handle = self.handle;

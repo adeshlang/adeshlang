@@ -1,7 +1,10 @@
 //! The stack of the threads that run code of the program.
 
+#[cfg(not(any(windows, target_os = "macos")))]
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
+#[cfg(not(any(windows, target_os = "macos")))]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The stack size for a thread that runs code of the program. The default of
 /// the standard library, 2 MiB, is a small part of what the main thread has, so
@@ -73,10 +76,14 @@ pub fn remaining() -> Option<usize> {
 /// the actual stack pointer so that space already reserved is not counted.
 #[inline]
 fn stack_bounds() -> Option<(usize, usize)> {
+    #[cfg(not(any(windows, target_os = "macos")))]
     thread_local! {
         static LOWEST: Option<usize> = lowest_address();
     }
+    #[cfg(not(any(windows, target_os = "macos")))]
     let lowest = LOWEST.try_with(|lowest| *lowest).ok()??;
+    #[cfg(any(windows, target_os = "macos"))]
+    let lowest = lowest_address()?;
     let here: usize;
     // SAFETY: read SP without changing memory, flags or the stack.
     #[cfg(target_arch = "aarch64")]
@@ -123,12 +130,14 @@ pub extern "C" fn adesh_rt_stack_is_low() -> u64 {
     if here.saturating_sub(lowest) < RESERVE {
         return 1;
     }
+    #[cfg(not(any(windows, target_os = "macos")))]
     publish_bounds(here, lowest);
     0
 }
 
 /// Let compiled code check the stack of this thread by itself, unless it
 /// already does so for another one. Other threads ask each time.
+#[cfg(not(any(windows, target_os = "macos")))]
 fn publish_bounds(here: usize, lowest: usize) {
     /// Takes the bounds back: the stack may become one of another thread.
     struct Bounds;
@@ -162,6 +171,7 @@ fn publish_bounds(here: usize, lowest: usize) {
 
 /// How far above the first question the frames of the program may start. Other
 /// threads have their stacks much further away than this.
+#[cfg(not(any(windows, target_os = "macos")))]
 const CALLERS: usize = 64 * 1024;
 
 #[cfg(test)]
