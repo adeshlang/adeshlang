@@ -90,6 +90,8 @@ impl ElfDynamicRelocKind {
 /// `ElfWriter::encode_elf`.
 #[derive(Debug, Clone, Default)]
 pub struct ElfLinkInfo {
+    /// Omit the ordinary symbol and string tables, retaining loader metadata.
+    pub strip_symtab: bool,
     /// Position-independent executable (`ET_DYN` + `DF_1_PIE` +
     /// `R_X86_64_RELATIVE` relocations).
     pub pie: bool,

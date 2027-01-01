@@ -431,6 +431,7 @@ fn executable_drops_only_unreachable_import_thunks() {
     Linker::link(&[path], config).unwrap();
     let bytes = std::fs::read(output).unwrap();
     assert!(bytes.windows(5).any(|w| w == b"puts\0"));
+    assert!(!bytes.windows(8).any(|w| w == b".symtab\0"));
     assert!(!bytes.windows(7).any(|w| w == b"getenv\0"));
 }
 
@@ -871,4 +872,79 @@ fn a_large_bss_section_takes_no_space_in_the_file() {
             assert_eq!(status.code(), Some(42), "pie {pie}");
         }
     }
+}
+
+#[test]
+fn stripped_static_elf_omits_only_the_ordinary_symbol_tables() {
+    for triple in [
+        "i686-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "riscv64-unknown-linux-gnu",
+    ] {
+        let dir = tempdir().unwrap();
+        let target = Target::from_triple(triple).unwrap();
+        let input = dir.path().join("start.o");
+        let mut obj = ObjectFile::new(input.clone(), target.clone(), 0);
+        let section = obj.add_section(Section::new_code(".text", vec![1, 2, 3, 4], 16));
+        obj.add_symbol(Symbol::new_defined(
+            "_start",
+            SymbolBinding::Global,
+            SymbolType::Function,
+            section,
+            0,
+            4,
+            0,
+        ));
+        ObjectWriter::write_to_file(&obj, &input).unwrap();
+        let output = dir.path().join("program");
+        let mut config = LinkConfig::new(output.clone(), target);
+        let link = |config| {
+            Linker::link(std::slice::from_ref(&input), config).unwrap();
+            std::fs::read(&output).unwrap()
+        };
+        let full = link(config.clone());
+        config.strip = true;
+        let compact = link(config);
+        assert!(compact.len() < full.len(), "{triple}");
+        for name in [b".symtab\0", b".strtab\0"] {
+            assert!(full.windows(8).any(|w| w == name), "{triple}");
+            assert!(!compact.windows(8).any(|w| w == name), "{triple}");
+        }
+        let end = if full[4] == 1 { 28 } else { 32 };
+        assert_eq!(&full[24..end], &compact[24..end], "{triple} entry");
+        let parsed = ElfReader::read(&compact, &output, 0).unwrap();
+        assert!(parsed.sections.iter().any(|s| s.data == [1, 2, 3, 4]));
+    }
+}
+
+#[test]
+fn discarded_archive_functions_do_not_become_absolute_symbols() {
+    let target = Target::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    let mut obj = ObjectFile::new("runtime.o".into(), target.clone(), 0);
+    obj.is_archive_member = true;
+    for name in ["main", "unused"] {
+        let idx = obj.add_section(Section::new_code(format!(".text.{name}"), vec![0xc3], 16));
+        obj.add_symbol(Symbol::new_defined(
+            name,
+            SymbolBinding::Global,
+            SymbolType::Function,
+            idx,
+            0,
+            1,
+            0,
+        ));
+    }
+    let mut objects = vec![obj];
+    let mut resolver = SymbolResolver::new();
+    resolver
+        .resolve_with_target(&mut objects, &[], &target)
+        .unwrap();
+    objects[0].sections[1].is_live = false;
+    let mut layout = LayoutEngine::new();
+    layout
+        .layout_and_relocate(&objects, &resolver, &target, "main", false, false)
+        .unwrap();
+    assert!(layout.resolved_symbols.iter().any(|s| s.name == "main"));
+    assert!(!layout.resolved_symbols.iter().any(|s| s.name == "unused"));
 }

@@ -1337,84 +1337,6 @@ impl ElfWriter {
             ]
         });
 
-        let symtab_name_off = {
-            let off = shstrtab.len() as u32;
-            shstrtab.extend_from_slice(b".symtab\0");
-            off
-        };
-        let strtab_name_off = {
-            let off = shstrtab.len() as u32;
-            shstrtab.extend_from_slice(b".strtab\0");
-            off
-        };
-        let shstrtab_name_off = {
-            let off = shstrtab.len() as u32;
-            shstrtab.extend_from_slice(b".shstrtab\0");
-            off
-        };
-
-        let mut strtab = vec![0u8];
-        let mut elf_syms = Vec::new();
-        let null_sym = Elf64_Sym {
-            st_name: 0,
-            st_info: 0,
-            st_other: 0,
-            st_shndx: 0,
-            st_value: 0,
-            st_size: 0,
-        };
-        elf_syms.push(null_sym);
-
-        let mut input_sec_to_out: HashMap<(usize, usize), usize> = HashMap::new();
-        for (out_idx, sec) in merged_sections.iter().enumerate() {
-            for &(f_idx, s_idx, _) in &sec.input_sections {
-                input_sec_to_out.insert((f_idx, s_idx), out_idx);
-            }
-        }
-        let output_section_index = |sym: &Symbol| -> Option<u16> {
-            sym.file_index
-                .zip(sym.section_index)
-                .and_then(|key| input_sec_to_out.get(&key).copied())
-                .or_else(|| {
-                    merged_sections.iter().position(|sec| {
-                        sec.size > 0
-                            && sym.value >= sec.virtual_address
-                            && sym.value < sec.virtual_address + sec.size
-                    })
-                })
-                .map(shndx_for_merged)
-        };
-
-        for sym in symbols {
-            if sym.name.is_empty() {
-                continue;
-            }
-            let s = build_sym(&sym.name, Some(sym), &output_section_index, &mut strtab);
-            elf_syms.push(s);
-        }
-
-        let symtab_offset = align_to(output.len() as u64, 8);
-        if symtab_offset > output.len() as u64 {
-            output.resize(symtab_offset as usize, 0);
-        }
-        let symtab_size = (elf_syms.len() * 24) as u64;
-        for s in &elf_syms {
-            encode_sym(s, bo, &mut output);
-        }
-
-        let strtab_offset = output.len() as u64;
-        let strtab_size = strtab.len() as u64;
-        output.extend_from_slice(&strtab);
-
-        let shstrtab_offset = output.len() as u64;
-        let shstrtab_size = shstrtab.len() as u64;
-        output.extend_from_slice(&shstrtab);
-
-        let shoff = align_to(output.len() as u64, 8);
-        if shoff > output.len() as u64 {
-            output.resize(shoff as usize, 0);
-        }
-
         // 7. Section headers.
         let mut section_headers = Vec::new();
         section_headers.push(Elf64_Shdr {
@@ -1620,31 +1542,111 @@ impl ElfWriter {
             }
         }
 
-        let strtab_shndx = section_headers.len() as u32 + 1;
-        section_headers.push(Elf64_Shdr {
-            sh_name: symtab_name_off,
-            sh_type: SHT_SYMTAB,
-            sh_flags: 0,
-            sh_addr: 0,
-            sh_offset: symtab_offset,
-            sh_size: symtab_size,
-            sh_link: strtab_shndx,
-            sh_info: 1,
-            sh_addralign: 8,
-            sh_entsize: 24,
-        });
-        section_headers.push(Elf64_Shdr {
-            sh_name: strtab_name_off,
-            sh_type: SHT_STRTAB,
-            sh_flags: 0,
-            sh_addr: 0,
-            sh_offset: strtab_offset,
-            sh_size: strtab_size,
-            sh_link: 0,
-            sh_info: 0,
-            sh_addralign: 1,
-            sh_entsize: 0,
-        });
+        // The loader uses .dynsym/.dynstr, built above independently.
+        if is_shared || !elf_info.is_some_and(|info| info.strip_symtab) {
+            let symtab_name_off = {
+                let off = shstrtab.len() as u32;
+                shstrtab.extend_from_slice(b".symtab\0");
+                off
+            };
+            let strtab_name_off = {
+                let off = shstrtab.len() as u32;
+                shstrtab.extend_from_slice(b".strtab\0");
+                off
+            };
+            let mut strtab = vec![0u8];
+            let mut elf_syms = Vec::new();
+            let null_sym = Elf64_Sym {
+                st_name: 0,
+                st_info: 0,
+                st_other: 0,
+                st_shndx: 0,
+                st_value: 0,
+                st_size: 0,
+            };
+            elf_syms.push(null_sym);
+
+            let mut input_sec_to_out: HashMap<(usize, usize), usize> = HashMap::new();
+            for (out_idx, sec) in merged_sections.iter().enumerate() {
+                for &(f_idx, s_idx, _) in &sec.input_sections {
+                    input_sec_to_out.insert((f_idx, s_idx), out_idx);
+                }
+            }
+            let output_section_index = |sym: &Symbol| -> Option<u16> {
+                sym.file_index
+                    .zip(sym.section_index)
+                    .and_then(|key| input_sec_to_out.get(&key).copied())
+                    .or_else(|| {
+                        merged_sections.iter().position(|sec| {
+                            sec.size > 0
+                                && sym.value >= sec.virtual_address
+                                && sym.value < sec.virtual_address + sec.size
+                        })
+                    })
+                    .map(shndx_for_merged)
+            };
+
+            for sym in symbols {
+                if sym.name.is_empty() {
+                    continue;
+                }
+                let s = build_sym(&sym.name, Some(sym), &output_section_index, &mut strtab);
+                elf_syms.push(s);
+            }
+
+            let symtab_offset = align_to(output.len() as u64, 8);
+            if symtab_offset > output.len() as u64 {
+                output.resize(symtab_offset as usize, 0);
+            }
+            let symtab_size = (elf_syms.len() * 24) as u64;
+            for s in &elf_syms {
+                encode_sym(s, bo, &mut output);
+            }
+
+            let strtab_offset = output.len() as u64;
+            let strtab_size = strtab.len() as u64;
+            output.extend_from_slice(&strtab);
+
+            let strtab_shndx = section_headers.len() as u32 + 1;
+            section_headers.push(Elf64_Shdr {
+                sh_name: symtab_name_off,
+                sh_type: SHT_SYMTAB,
+                sh_flags: 0,
+                sh_addr: 0,
+                sh_offset: symtab_offset,
+                sh_size: symtab_size,
+                sh_link: strtab_shndx,
+                sh_info: 1,
+                sh_addralign: 8,
+                sh_entsize: 24,
+            });
+            section_headers.push(Elf64_Shdr {
+                sh_name: strtab_name_off,
+                sh_type: SHT_STRTAB,
+                sh_flags: 0,
+                sh_addr: 0,
+                sh_offset: strtab_offset,
+                sh_size: strtab_size,
+                sh_link: 0,
+                sh_info: 0,
+                sh_addralign: 1,
+                sh_entsize: 0,
+            });
+        }
+        let shstrtab_name_off = {
+            let off = shstrtab.len() as u32;
+            shstrtab.extend_from_slice(b".shstrtab\0");
+            off
+        };
+
+        let shstrtab_offset = output.len() as u64;
+        let shstrtab_size = shstrtab.len() as u64;
+        output.extend_from_slice(&shstrtab);
+
+        let shoff = align_to(output.len() as u64, 8);
+        if shoff > output.len() as u64 {
+            output.resize(shoff as usize, 0);
+        }
 
         let shstrtab_shndx = section_headers.len() as u16;
         section_headers.push(Elf64_Shdr {

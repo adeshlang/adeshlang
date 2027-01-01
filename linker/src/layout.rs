@@ -1759,6 +1759,20 @@ impl LayoutEngine {
             if sym_name != &resolved.symbol.name {
                 continue;
             }
+            // GC may discard individual sections of an extracted archive
+            // member even at O0. Its old section offsets are not absolute
+            // symbols. Keep definitions with a live replacement (e.g. ICF),
+            // imports and true absolute symbols.
+            if resolved.symbol.is_defined
+                && !symbol_va_map.contains_key(sym_name)
+                && let Some(index) = resolved.defined_in_sec_index
+                && let Some(section) = objects
+                    .get(resolved.defined_in_file_index)
+                    .and_then(|obj| obj.sections.get(index))
+                && !section.is_live
+            {
+                continue;
+            }
             let mut final_sym = resolved.symbol.clone();
             if let Some(&va) = symbol_va_map.get(sym_name) {
                 final_sym.value = va;

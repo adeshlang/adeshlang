@@ -1436,6 +1436,7 @@ impl Linker {
         match ctx.config.target.format {
             ObjectFormat::Elf => {
                 let mut elf_info = crate::elf::dynamic::ElfLinkInfo {
+                    strip_symtab: compact,
                     pie: ctx.config.pie,
                     imports: {
                         let mut imports = ctx.resolver.dynamic_imports.clone();
@@ -1564,6 +1565,10 @@ impl Linker {
                     }
                 }
 
+                let static_info = crate::elf::dynamic::ElfLinkInfo {
+                    strip_symtab: compact,
+                    ..Default::default()
+                };
                 ElfWriter::write_elf(
                     &ctx.config.output_path,
                     &ctx.config.target,
@@ -1574,6 +1579,8 @@ impl Linker {
                     ctx.config.shared,
                     if elf_dynamic_mode {
                         Some(&elf_info)
+                    } else if compact {
+                        Some(&static_info)
                     } else {
                         None
                     },
