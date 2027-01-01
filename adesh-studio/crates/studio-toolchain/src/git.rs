@@ -576,4 +576,42 @@ mod tests {
         assert!(validate_branch_name("bad..ref").is_err());
         assert!(validate_branch_name("HEAD.lock").is_err());
     }
+
+    #[tokio::test]
+    async fn exercises_real_git_workflow_in_temp_repo() {
+        if git_executable().is_none() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        init(root).await.unwrap();
+        let file = root.join("hello.adesh");
+        std::fs::write(&file, "print(\"hello\");\n").unwrap();
+
+        let st = status(root).await.unwrap();
+        assert!(st.is_repo);
+        assert_eq!(st.changes.len(), 1);
+        assert!(st.changes[0].untracked);
+
+        let untracked_diff = diff(root, "hello.adesh", false).await.unwrap();
+        assert!(untracked_diff.contains("print(\"hello\")"));
+
+        stage(root, &["hello.adesh".into()]).await.unwrap();
+        let staged = status(root).await.unwrap();
+        assert!(staged.changes[0].staged);
+
+        // Configure repo-local identity so commit works in CI without global config.
+        let exe = git_executable().unwrap();
+        run_git(&exe, root, false, &["config".into(), "user.name".into(), "Studio Test".into()], 10).await.unwrap();
+        run_git(&exe, root, false, &["config".into(), "user.email".into(), "test@example.invalid".into()], 10).await.unwrap();
+
+        commit(root, "Initial test commit").await.unwrap();
+        let commits = log(root, 10).await.unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].subject, "Initial test commit");
+
+        create_branch(root, "feat/temp-check").await.unwrap();
+        let on_branch = status(root).await.unwrap();
+        assert_eq!(on_branch.branch.as_deref(), Some("feat/temp-check"));
+    }
 }

@@ -75,7 +75,7 @@ pub fn parse_locations(root: &Path, data: &Value) -> Vec<SymbolLocation> {
 
 fn symbol_kind_label(kind: u64) -> &'static str {
     match kind {
-        2 | 3 | 4 => "mod",
+        2..=4 => "mod",
         5 => "class",
         6 | 12 => "fn",
         10 => "enum",
@@ -193,10 +193,10 @@ impl LanguageSession {
         if !matches!(session.info.sync_kind, 1 | 2) {
             return Err(StudioError::new("unsupported_capability", "ALS does not advertise supported document synchronization."));
         }
-        if let Some(encoding) = initialized["capabilities"]["positionEncoding"].as_str() {
-            if encoding != "utf-16" {
-                return Err(StudioError::new("unsupported_capability", "ALS selected an unsupported position encoding."));
-            }
+        if let Some(encoding) = initialized["capabilities"]["positionEncoding"].as_str()
+            && encoding != "utf-16"
+        {
+            return Err(StudioError::new("unsupported_capability", "ALS selected an unsupported position encoding."));
         }
         session.info.name = initialized["serverInfo"]["name"].as_str().unwrap_or("ALS").chars().take(128).collect();
         session.info.version = initialized["serverInfo"]["version"].as_str().map(|s| s.chars().take(128).collect());

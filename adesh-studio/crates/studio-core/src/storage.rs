@@ -36,6 +36,16 @@ pub struct StoredDocument {
     pub recovery: Option<String>,
 }
 
+pub struct NewBuildRun {
+    pub workspace_id: String,
+    pub document_path: String,
+    pub mode: String,
+    pub exit_code: Option<i32>,
+    pub cancelled: bool,
+    pub timed_out: bool,
+    pub wall_duration_ms: f64,
+}
+
 fn db_error(_: DbErr) -> StudioError {
     StudioError::new("storage_error", "Local metadata or recovery could not be stored.")
 }
@@ -212,7 +222,7 @@ impl Storage {
     }
 
     pub fn journal(&self, id: String, version: u32, base: String, text: String) -> StudioResult<()> {
-        if text.len() > MAX_DOCUMENT_BYTES as usize {
+        if text.len() > MAX_DOCUMENT_BYTES {
             return Err(StudioError::new("file_too_large", "Recovery content exceeds the document size limit."));
         }
         self.call(move |state| state.runtime.block_on(async {
@@ -274,30 +284,22 @@ impl Storage {
         }))
     }
 
-    pub fn record_build_run(
-        &self,
-        workspace_id: String,
-        document_path: String,
-        mode: String,
-        exit_code: Option<i32>,
-        cancelled: bool,
-        timed_out: bool,
-        wall_duration_ms: f64,
-    ) -> StudioResult<String> {
+    pub fn record_build_run(&self, run: NewBuildRun) -> StudioResult<String> {
         const MAX_BUILD_HISTORY_PER_WORKSPACE: u64 = 200;
         let run_id = uuid::Uuid::new_v4().to_string();
         let inserted_id = run_id.clone();
         self.call(move |state| state.runtime.block_on(async {
             let transaction = state.database.begin().await.map_err(db_error)?;
+            let workspace_id = run.workspace_id;
             build_run::ActiveModel {
                 id: Set(inserted_id),
                 workspace_id: Set(workspace_id.clone()),
-                document_path: Set(document_path.chars().take(512).collect()),
-                mode: Set(mode.chars().take(64).collect()),
-                exit_code: Set(exit_code),
-                cancelled: Set(cancelled),
-                timed_out: Set(timed_out),
-                wall_duration_ms: Set(wall_duration_ms.max(0.0)),
+                document_path: Set(run.document_path.chars().take(512).collect()),
+                mode: Set(run.mode.chars().take(64).collect()),
+                exit_code: Set(run.exit_code),
+                cancelled: Set(run.cancelled),
+                timed_out: Set(run.timed_out),
+                wall_duration_ms: Set(run.wall_duration_ms.max(0.0)),
                 started_at_ms: Set(now()),
             }.insert(&transaction).await.map_err(db_error)?;
             let extra = build_run::Entity::find()

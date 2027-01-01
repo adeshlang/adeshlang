@@ -255,17 +255,17 @@ fn parse_source(content: &str, lang: &str) -> FileStats {
                         imports.push(ParsedImport { specifier: spec, kind: GraphEdgeKind::Import });
                     }
                 }
-                if trimmed.starts_with("export ") && trimmed.contains("from ") {
-                    if let Some(from_idx) = trimmed.rfind("from ") {
-                        if let Some(spec) = extract_quoted(&trimmed[from_idx..]) {
-                            imports.push(ParsedImport { specifier: spec, kind: GraphEdgeKind::Reexport });
-                        }
-                    }
+                if trimmed.starts_with("export ")
+                    && trimmed.contains("from ")
+                    && let Some(from_idx) = trimmed.rfind("from ")
+                    && let Some(spec) = extract_quoted(&trimmed[from_idx..])
+                {
+                    imports.push(ParsedImport { specifier: spec, kind: GraphEdgeKind::Reexport });
                 }
-                if let Some(req_idx) = trimmed.find("require(") {
-                    if let Some(spec) = extract_quoted(&trimmed[req_idx..]) {
-                        imports.push(ParsedImport { specifier: spec, kind: GraphEdgeKind::Import });
-                    }
+                if let Some(req_idx) = trimmed.find("require(")
+                    && let Some(spec) = extract_quoted(&trimmed[req_idx..])
+                {
+                    imports.push(ParsedImport { specifier: spec, kind: GraphEdgeKind::Import });
                 }
                 if trimmed.contains("function ") || trimmed.starts_with("async function ") {
                     functions += 1;
@@ -283,14 +283,14 @@ fn parse_source(content: &str, lang: &str) -> FileStats {
                 }
             }
             "rust" => {
-                if let Some(rest) = trimmed.strip_prefix("mod ").or_else(|| trimmed.strip_prefix("pub mod ")) {
-                    if !rest.contains('{') {
-                        let name = rest.trim_end_matches(';').trim();
-                        if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                            imports.push(ParsedImport { specifier: format!("mod::{name}"), kind: GraphEdgeKind::Import });
-                            if trimmed.starts_with("pub mod ") {
-                                push_export(&mut exports, &mut seen_exports, name.to_string());
-                            }
+                if let Some(rest) = trimmed.strip_prefix("mod ").or_else(|| trimmed.strip_prefix("pub mod "))
+                    && !rest.contains('{')
+                {
+                    let name = rest.trim_end_matches(';').trim();
+                    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                        imports.push(ParsedImport { specifier: format!("mod::{name}"), kind: GraphEdgeKind::Import });
+                        if trimmed.starts_with("pub mod ") {
+                            push_export(&mut exports, &mut seen_exports, name.to_string());
                         }
                     }
                 }
@@ -302,13 +302,13 @@ fn parse_source(content: &str, lang: &str) -> FileStats {
                             specifier: spec.to_string(),
                             kind: if is_reexport { GraphEdgeKind::Reexport } else { GraphEdgeKind::Import },
                         });
-                    } else if let Some(first) = spec.split("::").next() {
-                        if !first.is_empty() {
-                            imports.push(ParsedImport {
-                                specifier: first.trim_start_matches('{').trim().to_string(),
-                                kind: if is_reexport { GraphEdgeKind::Reexport } else { GraphEdgeKind::Import },
-                            });
-                        }
+                    } else if let Some(first) = spec.split("::").next()
+                        && !first.is_empty()
+                    {
+                        imports.push(ParsedImport {
+                            specifier: first.trim_start_matches('{').trim().to_string(),
+                            kind: if is_reexport { GraphEdgeKind::Reexport } else { GraphEdgeKind::Import },
+                        });
                     }
                 }
                 if trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") || trimmed.starts_with("pub async fn ") || trimmed.starts_with("async fn ") || trimmed.starts_with("pub(crate) fn ") {
@@ -342,26 +342,26 @@ fn parse_source(content: &str, lang: &str) -> FileStats {
                 }
                 if trimmed.starts_with("def ") || trimmed.starts_with("async def ") {
                     functions += 1;
-                    if let Some(name) = extract_ident_after(trimmed, "def ") {
-                        if !name.starts_with('_') {
-                            push_export(&mut exports, &mut seen_exports, name);
-                        }
+                    if let Some(name) = extract_ident_after(trimmed, "def ")
+                        && !name.starts_with('_')
+                    {
+                        push_export(&mut exports, &mut seen_exports, name);
                     }
                 }
                 if trimmed.starts_with("class ") {
                     types += 1;
-                    if let Some(name) = extract_ident_after(trimmed, "class ") {
-                        if !name.starts_with('_') {
-                            push_export(&mut exports, &mut seen_exports, name);
-                        }
+                    if let Some(name) = extract_ident_after(trimmed, "class ")
+                        && !name.starts_with('_')
+                    {
+                        push_export(&mut exports, &mut seen_exports, name);
                     }
                 }
             }
             "c" | "cpp" => {
-                if trimmed.starts_with("#include") {
-                    if let Some(spec) = extract_quoted(trimmed) {
-                        imports.push(ParsedImport { specifier: spec, kind: GraphEdgeKind::Import });
-                    }
+                if trimmed.starts_with("#include")
+                    && let Some(spec) = extract_quoted(trimmed)
+                {
+                    imports.push(ParsedImport { specifier: spec, kind: GraphEdgeKind::Import });
                 }
             }
             _ => {}
@@ -477,7 +477,7 @@ fn resolve_import(from_rel: &str, specifier: &str, lang: &str, file_ids: &HashSe
     if lang == "adesh" && (specifier.contains('/') || specifier.ends_with(".adesh") || !specifier.contains("::")) {
         let base = from_dir.join(specifier);
         let b1 = normalize_rel(&base);
-        let b2 = normalize_rel(&Path::new(specifier));
+        let b2 = normalize_rel(Path::new(specifier));
         for prefix in [b1, b2] {
             if file_ids.contains(&prefix) {
                 return Some((prefix, true));

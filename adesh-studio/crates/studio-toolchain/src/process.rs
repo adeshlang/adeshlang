@@ -273,7 +273,7 @@ pub fn strip_ansi(input: &str) -> String {
     while let Some(c) = chars.next() {
         if c == '\x1b' && chars.peek() == Some(&'[') {
             chars.next();
-            while let Some(next) = chars.next() {
+            for next in chars.by_ref() {
                 if ('@'..='~').contains(&next) { break; }
             }
             continue;
@@ -450,5 +450,55 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(child.job.active_processes(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_owns_process_and_collects_output() {
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let sink: EventSink = Arc::new(move |event| { let _ = sender.send(event); });
+        let root = std::env::temp_dir();
+        let child = ManagedChild::spawn(Path::new("/bin/sh"), &root, &["-c".into(), "echo supervised-unix".into()]).await.unwrap();
+        let run = supervise(child, Duration::from_secs(5), sink);
+        let mut output = String::new();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(8), events.recv()).await.unwrap().unwrap() {
+                StudioEvent::Output { text, .. } => output.push_str(&text),
+                StudioEvent::JobFinished { exit_code, cancelled, timed_out, .. } => {
+                    assert_eq!(exit_code, Some(0));
+                    assert!(!cancelled && !timed_out);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(run.is_finished());
+        assert!(output.contains("supervised-unix"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_cancellation_reaps_process_group_descendants() {
+        let mut child = ManagedChild::spawn(
+            Path::new("/bin/sh"),
+            &std::env::temp_dir(),
+            &["-c".into(), "sleep 60 & echo ready; wait".into()],
+        ).await.unwrap();
+        let mut output = child.child.stdout.take().unwrap();
+        let mut first = [0; 64];
+        assert!(tokio::time::timeout(Duration::from_secs(3), output.read(&mut first)).await.unwrap().unwrap() > 0);
+        let group = child.group;
+        child.kill_tree();
+        tokio::time::timeout(Duration::from_secs(2), child.child.wait()).await.unwrap().unwrap();
+        let mut alive = true;
+        for _ in 0..40 {
+            // SAFETY: signal 0 only checks whether any member of the owned process group remains.
+            if unsafe { libc::kill(-(group as i32), 0) } != 0 {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(!alive, "expected process group {group} to be terminated");
     }
 }

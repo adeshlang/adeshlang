@@ -103,12 +103,30 @@ processes to meet a goal. Investigate regressions against the same corpus and
 retain raw failed runs. Long-running jobs and benchmark cancellation must reap
 all owned children.
 
+## Measured Linux Debug Baseline (2027-01-01)
+
+Host: Linux x86_64, `rustc 1.100.1 (20ddd0171 2026-11-25)`, `node v22.23.5`, `npm 12.2.2`.
+Profile: debug only (no release optimization or packaging run).
+
+| Metric | Measured Result | Notes |
+| --- | --- | --- |
+| `adesh-studio/Cargo.lock` packages | 501 | `128,124 bytes` |
+| `adesh-studio/package-lock.json` | `113,057 bytes` | 172 npm packages installed via `npm ci` |
+| Frontend debug bundle (`bundle:debug`) | `15.12s` | 187 modules transformed (`vite v7.3.8`, unminified) |
+| `dist/index.html` | `526 B` (`0.53 kB`, gzip `0.32 kB`) | Unminified |
+| `dist/assets/Logo-*.svg` | `10.05 kB` (gzip `4.47 kB`) | Local asset |
+| `dist/assets/index-*.css` | `60.23 kB` (gzip `13.42 kB`) | Unminified |
+| `dist/assets/index-*.js` | `2,521.99 kB` (gzip `637.09 kB`) | Unminified debug bundle; source map `4,678.75 kB` |
+| Total `apps/desktop/dist/` | `7,271,548 bytes` | Includes `4.5M` source map |
+| `studio-core` + `studio-toolchain` tests | 51 passed, 0 failed, 1 ignored | `26` unit + `10` workspace + `15` toolchain (1 Windows-only ALS test ignored) |
+| Frontend `svelte-check` / `vitest` | 0 errors, 0 warnings / 91 passed | 10 test files |
+
 ## Pending reports
 
-- Studio native binary and installer-size report: pending implementation/build.
+- Tauri native desktop binary & launch on Linux: blocked on missing system dev libraries (`gtk+-3.0`, `webkit2gtk-4.1`, `libsoup-3.0`, `javascriptcoregtk-4.1`).
+- Live `adesh` / `als` / `adl` execution on Linux: `../target/debug/adesh` and `../target/debug/als` not built on this host.
 - Studio linked dependency-size attribution: pending resolved graph/link map.
 - Startup and first-use benchmark: pending launched desktop application.
 - Idle/peak memory and CPU report: pending application and process-tree harness.
-- Build-time report: pending first debug build.
-- Windows ARM64/Linux/macOS certification: not run here.
+- Windows ARM64/macOS certification: not run here.
 - Release certification: pending explicit authorization for each requested build.

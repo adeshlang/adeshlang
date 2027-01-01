@@ -178,15 +178,15 @@ impl Application {
         let sink: EventSink = Arc::new(move |event| {
             if let StudioEvent::JobFinished { exit_code, cancelled, timed_out, wall_duration_ms, .. } = &event {
                 if let Ok(b) = backend_ref.lock() {
-                    let _ = b.storage.record_build_run(
-                        ws_id.clone(),
-                        rel_path.clone(),
-                        mode_label.clone(),
-                        *exit_code,
-                        *cancelled,
-                        *timed_out,
-                        *wall_duration_ms,
-                    );
+                    let _ = b.storage.record_build_run(studio_core::storage::NewBuildRun {
+                        workspace_id: ws_id.clone(),
+                        document_path: rel_path.clone(),
+                        mode: mode_label.clone(),
+                        exit_code: *exit_code,
+                        cancelled: *cancelled,
+                        timed_out: *timed_out,
+                        wall_duration_ms: *wall_duration_ms,
+                    });
                 }
             }
             base_sink(event);
