@@ -103,6 +103,9 @@ fn print_help_command(command: &str) {
 }
 
 fn main() {
+    // SAFETY: nothing has started a thread yet.
+    unsafe { adeshlang::debugger::session::connect() };
+
     let args: Vec<String> = env::args().collect();
 
     // Parse arguments using new CLI system
@@ -277,6 +280,9 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
     if parsed.command == "inspect-ir" {
         adeshlang::cli::inspect_ir::execute_inspect_ir(&args[2..]);
         return;
+    }
+    if parsed.command == "debug-adapter" {
+        std::process::exit(adeshlang::debugger::adapter::serve());
     }
 
     let execution_mode = if args

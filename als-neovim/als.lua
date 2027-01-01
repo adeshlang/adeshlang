@@ -107,6 +107,7 @@ function M.setup(opts)
 
   -- Setup highlights
   M.setup_highlights()
+  M.setup_debugger()
 
   -- Default on attach function
   local on_attach = opts.on_attach or function(client, bufnr)
@@ -281,6 +282,16 @@ function M.run(action)
 end
 
 -- Setup additional syntax patterns
+-- Debugging with nvim-dap, if that is installed.
+function M.setup_debugger()
+  local found, dap = pcall(require, 'dap')
+  if not found then return end
+  dap.adapters.adesh = { type = 'executable', command = M.compiler, args = { 'debug-adapter' } }
+  dap.configurations.adesh = dap.configurations.adesh or {
+    { type = 'adesh', request = 'launch', name = 'Debug this file', program = '${file}', cwd = '${workspaceFolder}' },
+  }
+end
+
 function M.setup_syntax()
   local group_id = vim.api.nvim_create_augroup('adesh_syntax', { clear = true })
   vim.api.nvim_create_autocmd('FileType', {

@@ -37,7 +37,8 @@ pub fn strip_compile_directive(src: &str) -> String {
     if let Some(first) = lines.next() {
         let t = first.trim();
         if t.starts_with("@compile") {
-            return lines.collect::<Vec<&str>>().join("\n");
+            // An empty line in its place keeps the numbers of the others.
+            return format!("\n{}", lines.collect::<Vec<&str>>().join("\n"));
         }
     }
     clean.to_string()

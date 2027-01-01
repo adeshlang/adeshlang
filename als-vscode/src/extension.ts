@@ -22,6 +22,7 @@ import {
     State,
 } from 'vscode-languageclient/node';
 import { registerCompilerStages } from './compilerStages';
+import { registerDebugger } from './debugging';
 import { registerTestExplorer } from './testExplorer';
 
 let client: LanguageClient | undefined;
@@ -263,6 +264,7 @@ export function activate(context: vscode.ExtensionContext) {
         })
     );
     registerTestExplorer(context, compilerPath);
+    registerDebugger(context, compilerPath);
     registerCompilerStages(context, compilerPath);
 
     // Register commands

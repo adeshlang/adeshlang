@@ -39,6 +39,47 @@ impl Parser {
         }
     }
 
+    /// The body of a function. The debugger needs to know where it is from.
+    pub(super) fn code(
+        &self,
+        body: Vec<crate::parsing::ast::Stmt>,
+    ) -> std::sync::Arc<Vec<crate::parsing::ast::Stmt>> {
+        let body = std::sync::Arc::new(body);
+        if crate::debugger::is_enabled()
+            && let Some(module) = &self.module
+        {
+            crate::debugger::source_map::record_function(module, &body);
+        }
+        body
+    }
+
+    /// Where the next statement begins, if this is for the debugger.
+    #[inline]
+    pub(super) fn debugged_start(&self) -> Option<Span> {
+        (crate::debugger::is_enabled() && self.module.is_some()).then(|| self.peek_span())
+    }
+
+    /// The debugger stops where a statement begins. Errors name the place where
+    /// it ends in most cases, so this is done only for the debugger.
+    pub(super) fn record_start(&self, start: &Span, statements: &mut [crate::parsing::ast::Stmt]) {
+        for statement in statements {
+            statement.span = start.clone();
+            if let Some(module) = &self.module {
+                crate::debugger::source_map::record_statement(module, statement);
+            }
+        }
+    }
+
+    /// The expression that the tokens are, and nothing after it.
+    pub fn parse_whole_expression(&mut self) -> Result<crate::parsing::ast::Expr, LangError> {
+        let expression = self.expr().map_err(|error| *error)?;
+        if self.is_end() {
+            Ok(expression)
+        } else {
+            Err(*self.make_error("Expect the end of the expression"))
+        }
+    }
+
     /// Record a recoverable parse error
     pub(super) fn record_error(&mut self, err: LangError) {
         // Prevent duplicate errors at the exact same location with the same message

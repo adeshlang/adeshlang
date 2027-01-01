@@ -123,6 +123,14 @@ impl Exec {
         &mut self,
         s: &Stmt,
     ) -> Result<ExecFlow, String> {
+        if crate::debugger::is_enabled()
+            && let Some(result) =
+                crate::execution::runtime_core::debug::run(self, s, self.current, None, |exec| {
+                    exec.exec_stmt(s)
+                })
+        {
+            return result;
+        }
         match &s.kind {
             StmtKind::ExprStmt(crate::parsing::ast::Expr {
                 kind: ExprKind::Match(value, arms),

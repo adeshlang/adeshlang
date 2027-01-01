@@ -47,6 +47,9 @@ impl Parser {
             }
         }
 
+        if crate::debugger::is_enabled() && self.module.is_some() {
+            crate::execution::runtime_core::debug::file_loaded();
+        }
         let errors = std::mem::take(&mut self.errors);
         (statements, errors)
     }
@@ -114,7 +117,12 @@ impl Parser {
             return Ok(vec![s]);
         }
 
-        self.declaration_with_prefix()
+        let start = self.debugged_start();
+        let mut declared = self.declaration_with_prefix()?;
+        if let Some(start) = start {
+            self.record_start(&start, &mut declared);
+        }
+        Ok(declared)
     }
 
     fn is_decl_start(&self) -> bool {

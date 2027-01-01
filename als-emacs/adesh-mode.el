@@ -258,5 +258,20 @@ version requirements, strings, and comments.
 ;;;###autoload
 (add-to-list 'auto-mode-alist '("\\.adl\\'" . adl-mode))
 
+;; Debugging with dape
+(defvar adesh-executable "adesh"
+  "The compiler, which is the debug adapter as well.")
+
+(defvar dape-configs)
+(with-eval-after-load 'dape
+  (add-to-list 'dape-configs
+               `(adesh
+                 modes (adesh-mode)
+                 command ,adesh-executable
+                 command-args ("debug-adapter")
+                 :type "adesh"
+                 :request "launch"
+                 :program dape-buffer-default)))
+
 (provide 'adesh-mode)
 ;;; adesh-mode.el ends here

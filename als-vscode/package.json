@@ -1,7 +1,7 @@
 {
   "name": "adesh-vscode",
   "displayName": "Adesh Language Support",
-  "description": "Adesh language support: diagnostics, completion, navigation, refactoring, tests, compiler stages and ADL manifests.",
+  "description": "Adesh language support: diagnostics, completion, navigation, refactoring, debugging, tests, compiler stages and ADL manifests.",
   "version": "0.5.0",
   "publisher": "adesh-lang-org",
   "author": {
@@ -39,7 +39,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Highlighting and snippets work. The language server, tests, tasks and compiler stages need a trusted workspace.",
+      "description": "Highlighting and snippets work. The language server, debugger, tests, tasks and compiler stages need a trusted workspace.",
       "restrictedConfigurations": [
         "adesh.serverPath",
         "adesh.executablePath"
@@ -52,6 +52,7 @@
   },
   "categories": [
     "Programming Languages",
+    "Debuggers",
     "Linters",
     "Formatters",
     "Snippets",
@@ -515,6 +516,12 @@
         "icon": "$(play)"
       },
       {
+        "command": "adesh.debugFile",
+        "title": "Debug File",
+        "category": "Adesh",
+        "icon": "$(debug-alt)"
+      },
+      {
         "command": "adesh.checkFile",
         "title": "Check File",
         "category": "Adesh",
@@ -561,14 +568,19 @@
           "group": "navigation@1"
         },
         {
-          "command": "adesh.checkFile",
+          "command": "adesh.debugFile",
           "when": "resourceLangId == adesh",
           "group": "navigation@2"
         },
         {
-          "command": "adesh.runTest",
+          "command": "adesh.checkFile",
           "when": "resourceLangId == adesh",
           "group": "navigation@3"
+        },
+        {
+          "command": "adesh.runTest",
+          "when": "resourceLangId == adesh",
+          "group": "navigation@4"
         }
       ],
       "editor/title": [
@@ -678,6 +690,80 @@
             "file": 1,
             "line": 2,
             "column": 3
+          }
+        ]
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "adesh"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "adesh",
+        "label": "Adesh",
+        "languages": [
+          "adesh"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "File to debug.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Arguments of the program.",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Folder to run the program in.",
+                "default": "${workspaceFolder}"
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "description": "Environment variables. `null` removes one.",
+                "default": {}
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the first statement.",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "adesh",
+            "request": "launch",
+            "name": "Debug Adesh File",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Adesh: Debug File",
+            "description": "Debug an Adesh program",
+            "body": {
+              "type": "adesh",
+              "request": "launch",
+              "name": "${1:Debug main}",
+              "program": "^\"\\${workspaceFolder}/${2:src/main.adesh}\""
+            }
           }
         ]
       }

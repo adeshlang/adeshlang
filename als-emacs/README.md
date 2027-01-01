@@ -34,5 +34,13 @@ If `als` is not in `PATH`, set this before loading the mode:
 (setq adesh-lsp-server-command '("/path/to/als"))
 ```
 
+## Debugging
+
+With [dape](https://github.com/svaante/dape) installed, `M-x dape` offers the
+configuration `adesh`, which debugs the current file. `adesh-executable` names the
+compiler if it is not in `PATH`.
+
+## Settings
+
 `adesh-lsp-settings` holds the server settings, which the
 [ALS README](../als/README.md#settings) describes.

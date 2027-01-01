@@ -14,6 +14,8 @@ Language support for [Adesh](https://adeshlang.org) source files (`.adesh`,
   symbols, call and type hierarchy.
 - **Refactoring**: rename across files, quick fixes, organize imports,
   formatting.
+- **Debugger**: breakpoints with conditions, hit counts and log messages,
+  stepping, call stack, variables you can change, watch, and stops at errors.
 - **Tests** in the Testing view, with the failure message on the test that
   failed, and a Run action above each test.
 - **Run, check and test** from the editor title, or as tasks whose errors go to
@@ -31,7 +33,7 @@ the server `als`. If they are in `PATH`, open an `.adesh` file and the status ba
 shows **Adesh** once the server runs. Otherwise set `adesh.executablePath` to the
 compiler; the server is found next to it.
 
-The language server, tests, tasks and compiler stages run programs, so they need a
+The language server, debugger, tests, tasks and compiler stages run programs, so they need a
 trusted workspace. Highlighting and snippets always work.
 
 ## Commands
@@ -39,6 +41,7 @@ trusted workspace. Highlighting and snippets always work.
 | Command | What it does |
 | --- | --- |
 | Adesh: Run File | Runs the file |
+| Adesh: Debug File | Runs it in the debugger |
 | Adesh: Check File | Type-checks it without running |
 | Adesh: Run Tests in File | Runs its tests |
 | Adesh: Show Compiler Stage | Shows a stage of the compiler beside the file |
@@ -47,6 +50,30 @@ trusted workspace. Highlighting and snippets always work.
 | Adesh: Add Dependency | Adds an entry to `[dependencies]` in a manifest |
 | Adesh: Toggle Inlay Hints, Auto-Completion, Diagnostics | Turns each on or off |
 | Adesh: Restart, Stop Language Server, Show Server Output | Server control |
+
+## Debugging
+
+Click beside a line number to set a breakpoint and press F5. This needs no
+`launch.json`; add one for arguments or a fixed file:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "adesh",
+      "request": "launch",
+      "name": "Debug main",
+      "program": "${workspaceFolder}/src/main.adesh",
+      "args": ["--verbose"]
+    }
+  ]
+}
+```
+
+`cwd`, `env` and `stopOnEntry` work as well. The debugger runs the program with
+the interpreter, whichever engine you use otherwise. It stops only in code of the
+main thread, and the program gets no input from a terminal.
 
 ## Tasks
 

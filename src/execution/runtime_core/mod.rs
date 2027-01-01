@@ -5,6 +5,7 @@
 pub mod arc_dispatch;
 pub mod builtins;
 pub mod bytecode;
+pub(crate) mod debug;
 pub mod exec;
 pub mod flow;
 pub mod format;

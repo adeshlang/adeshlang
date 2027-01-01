@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Needs VS Code 1.91 or later.
 
 ### Added
+- Debugging: breakpoints with conditions, hit counts and log messages, stepping,
+  call stack, variables that can be changed, watch, hover, and stops at errors. F5
+  works without a `launch.json`.
 - Adesh tests in the Testing view.
 - `Adesh: Check File`, and `Adesh: Show Compiler Stage` for the AST, HIR, CFG, MIR,
   VIR, LIR and MLIR of a file.

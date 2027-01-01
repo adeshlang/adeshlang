@@ -85,7 +85,7 @@ test('client settings, discovery, commands, and trusted process tasks', async ()
         require(name) {
             if (name === 'vscode') return vscode;
             if (name === 'vscode-languageclient/node') return { LanguageClient, TransportKind: { stdio: 0 }, State: {} };
-            if (name.startsWith('./')) return { registerTestExplorer() {}, registerCompilerStages() {} };
+            if (name.startsWith('./')) return { registerTestExplorer() {}, registerCompilerStages() {}, registerDebugger() {} };
             if (name === 'fs') return { existsSync(candidate) { return candidate === binary; } };
             return require(name);
         },
@@ -96,7 +96,7 @@ test('client settings, discovery, commands, and trusted process tasks', async ()
     assert.equal(options.initializationOptions.adesh.inlayHints.showParameterNames, false);
     assert.equal(options.initializationOptions.adesh.completion.snippets, false, 'the extension has its own');
     const contributed = require('../package.json').contributes.commands.map(c => c.command);
-    for (const command of contributed.filter(c => c !== 'adesh.showCompilerStage')) {
+    for (const command of contributed.filter(c => !['adesh.showCompilerStage', 'adesh.debugFile'].includes(c))) {
         assert.ok(commands.has(command), `${command} is offered but does nothing`);
     }
     const fromFile = taskProvider.resolveTask({ definition: { type: 'adesh', action: 'check', file: 'src/a.adesh' }, scope: folder });

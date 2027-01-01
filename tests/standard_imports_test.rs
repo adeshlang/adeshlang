@@ -21,8 +21,8 @@ fn last_line(args: &[&str], file: &Path) -> String {
         "{args:?}: {text}{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
-    lines.last().unwrap_or_default().to_string()
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    lines.next_back().unwrap_or_default().to_string()
 }
 
 const ENGINES: [&[&str]; 3] = [

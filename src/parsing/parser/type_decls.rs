@@ -129,7 +129,7 @@ impl Parser {
                 mname,
                 method_type_params,
                 params,
-                std::sync::Arc::new(body),
+                self.code(body),
                 None,
                 ret_type,
                 method_is_async,

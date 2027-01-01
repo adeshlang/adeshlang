@@ -27,4 +27,10 @@ hx --health adesh
 Every server setting in that file is described in the
 [ALS README](../als/README.md#settings).
 
+## Debugging
+
+The file also sets up Helix's debugger, which Helix calls experimental: `<space>gb`
+sets a breakpoint and `<space>gl` starts. It asks for the file to run. `adesh` has
+to be in `PATH`.
+
 If nothing happens when you open a file, read `~/.cache/helix/helix.log`.

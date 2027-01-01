@@ -255,6 +255,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Analysis,
     },
     CommandSpec {
+        name: "debug-adapter",
+        aliases: &[],
+        summary: "Debug a program from an editor (Debug Adapter Protocol)",
+        group: Group::Analysis,
+    },
+    CommandSpec {
         name: "crypto",
         aliases: &[],
         summary: "Hashing, secure random bytes, certificate inspection",
@@ -624,6 +630,7 @@ pub fn help_for_command(command: &str, _subtopic: Option<&str>) -> Option<String
         "adob" => adob_help(),
         "inspect" => inspect_help(),
         "inspect-ir" => inspect_ir_help(),
+        "debug-adapter" => debug_adapter_help(),
         "crypto" => crypto_help(),
         "size" | "symbols" | "sections" | "relocations" | "map" => binary_tool_help(canonical),
         "self-test" => self_test_help(),
@@ -1458,6 +1465,31 @@ EXAMPLES:
         "export an IR without running the program",
         body,
     )
+}
+
+fn debug_adapter_help() -> String {
+    let body = r#"USAGE:
+    adesh debug-adapter
+
+Speaks the Debug Adapter Protocol on stdin and stdout. An editor starts it, so
+there is nothing to type here. Adesh Studio and the VS Code extension need no
+setup. Use `adesh debug-adapter` as the command in nvim-dap, dape or Helix.
+
+The program runs with the interpreter, without input from the terminal.
+
+LAUNCH ARGUMENTS:
+    program        File to run (required)
+    args           Arguments of the program
+    cwd            Folder to run it in
+    env            Environment variables; null removes one
+    stopOnEntry    Stop at the first statement
+    noDebug        Run without stopping
+
+SUPPORTED:
+    Breakpoints with a condition, a hit count (5, >= 5, > 5, % 5) or a log
+    message such as `total = {total}`; step over, into and out; pause; stop at
+    uncaught or all errors; call stack, variables, watch and changing values."#;
+    page("debug-adapter", "debug a program from an editor", body)
 }
 
 fn inspect_help() -> String {

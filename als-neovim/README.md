@@ -50,6 +50,12 @@ file in a split.
 | `<space>f` | Format |
 | `<space>ci` / `<space>co` | Incoming, outgoing calls |
 
+## Debugging
+
+With [nvim-dap](https://github.com/mfussenegger/nvim-dap) installed, `setup()`
+adds a configuration for `.adesh` files: set a breakpoint with
+`:DapToggleBreakpoint` and start with `:DapContinue`.
+
 ## Colours
 
 Moved, dropped and unsafe names get their own look. To change one:

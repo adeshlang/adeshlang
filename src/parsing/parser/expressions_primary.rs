@@ -257,7 +257,7 @@ impl Parser {
                 let body = self.function_body(None)?;
                 let span = self.previous_span();
                 let fn_expr = Expr {
-                    kind: ExprKind::Fn(vec![], std::sync::Arc::new(body), true),
+                    kind: ExprKind::Fn(vec![], self.code(body), true),
                     span: span.clone(),
                 };
                 return Ok(Some(Expr {
@@ -289,7 +289,7 @@ impl Parser {
                 span: self.previous_span(),
             }];
             return Ok(Expr {
-                kind: ExprKind::Fn(vec![param], std::sync::Arc::new(body), is_async),
+                kind: ExprKind::Fn(vec![param], self.code(body), is_async),
                 span,
             });
         }
@@ -409,7 +409,7 @@ impl Parser {
                 body
             };
             Ok(Expr {
-                kind: ExprKind::Fn(params, std::sync::Arc::new(final_body), is_async),
+                kind: ExprKind::Fn(params, self.code(final_body), is_async),
                 span,
             })
         } else if self.matchk(&[TokenKind::Arrow]) {
@@ -426,7 +426,7 @@ impl Parser {
                 }];
             }
             Ok(Expr {
-                kind: ExprKind::Fn(params, std::sync::Arc::new(body), is_async),
+                kind: ExprKind::Fn(params, self.code(body), is_async),
                 span,
             })
         } else {
@@ -713,7 +713,7 @@ impl Parser {
                 span: self.previous_span(),
             }];
             return Ok(Expr {
-                kind: ExprKind::Fn(vec![param], std::sync::Arc::new(body), is_async),
+                kind: ExprKind::Fn(vec![param], self.code(body), is_async),
                 span,
             });
         }
@@ -796,7 +796,7 @@ impl Parser {
                 let body = self.function_body(None)?;
                 self.allow_struct_literal = old_allow_struct;
                 return Ok(Some(Expr {
-                    kind: ExprKind::Fn(params, std::sync::Arc::new(body), is_async),
+                    kind: ExprKind::Fn(params, self.code(body), is_async),
                     span: span.clone(),
                 }));
             } else {
@@ -807,7 +807,7 @@ impl Parser {
                     span: self.previous_span(),
                 }];
                 return Ok(Some(Expr {
-                    kind: ExprKind::Fn(params, std::sync::Arc::new(body), is_async),
+                    kind: ExprKind::Fn(params, self.code(body), is_async),
                     span: span.clone(),
                 }));
             }
@@ -972,7 +972,7 @@ impl Parser {
             let body = self.function_body(None)?;
             let span = self.previous_span();
             let fn_expr = Expr {
-                kind: ExprKind::Fn(vec![], std::sync::Arc::new(body), false),
+                kind: ExprKind::Fn(vec![], self.code(body), false),
                 span: span.clone(),
             };
             return Ok(Expr {

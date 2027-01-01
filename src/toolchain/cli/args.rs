@@ -97,7 +97,12 @@ impl ParsedArgs {
         // These commands parse their own options.
         let is_passthrough_cmd = args
             .get(1)
-            .map(|s| matches!(s.as_str(), "monitor" | "aro" | "observatory" | "inspect-ir"))
+            .map(|s| {
+                matches!(
+                    s.as_str(),
+                    "monitor" | "aro" | "observatory" | "inspect-ir" | "debug-adapter"
+                )
+            })
             .unwrap_or(false);
 
         // Read ahead: an option of the test runner can precede `--test`.

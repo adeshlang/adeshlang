@@ -119,7 +119,7 @@ impl Parser {
             name,
             type_params,
             params,
-            std::sync::Arc::new(body),
+            self.code(body),
             None,
             ret_type,
             is_async,
@@ -188,7 +188,7 @@ impl Parser {
                     self.consume(TokenKind::RightParen, "Expect ')' after parameter")?;
                     self.consume(TokenKind::LeftBrace, "Expect '{' for compile block")?;
                     let body = self.function_body(None)?;
-                    phases.push(DecoratorPhase::Compile(std::sync::Arc::new(body)));
+                    phases.push(DecoratorPhase::Compile(self.code(body)));
                 } else if self.matchk(&[TokenKind::Runtime]) {
                     // runtime(call) { ... }
                     self.consume(TokenKind::LeftParen, "Expect '(' after 'runtime'")?;
@@ -196,7 +196,7 @@ impl Parser {
                     self.consume(TokenKind::RightParen, "Expect ')' after parameter")?;
                     self.consume(TokenKind::LeftBrace, "Expect '{' for runtime block")?;
                     let body = self.function_body(None)?;
-                    phases.push(DecoratorPhase::Runtime(std::sync::Arc::new(body)));
+                    phases.push(DecoratorPhase::Runtime(self.code(body)));
                 } else if self.matchk(&[TokenKind::Typecheck]) {
                     // typecheck(fn) { ... }
                     self.consume(TokenKind::LeftParen, "Expect '(' after 'typecheck'")?;
@@ -204,7 +204,7 @@ impl Parser {
                     self.consume(TokenKind::RightParen, "Expect ')' after parameter")?;
                     self.consume(TokenKind::LeftBrace, "Expect '{' for typecheck block")?;
                     let body = self.function_body(None)?;
-                    phases.push(DecoratorPhase::Typecheck(std::sync::Arc::new(body)));
+                    phases.push(DecoratorPhase::Typecheck(self.code(body)));
                 } else if self.matchk(&[TokenKind::Emit]) {
                     // emit(ir) { ... }
                     self.consume(TokenKind::LeftParen, "Expect '(' after 'emit'")?;
@@ -212,7 +212,7 @@ impl Parser {
                     self.consume(TokenKind::RightParen, "Expect ')' after parameter")?;
                     self.consume(TokenKind::LeftBrace, "Expect '{' for emit block")?;
                     let body = self.function_body(None)?;
-                    phases.push(DecoratorPhase::Emit(std::sync::Arc::new(body)));
+                    phases.push(DecoratorPhase::Emit(self.code(body)));
                 } else {
                     let span = self.previous_span();
                     return Err(Box::new(
@@ -252,7 +252,7 @@ impl Parser {
             let body = self.function_body(None)?;
 
             // Create a runtime phase with the body
-            phases.push(DecoratorPhase::Runtime(std::sync::Arc::new(body)));
+            phases.push(DecoratorPhase::Runtime(self.code(body)));
 
             let _ = self.matchk(&[TokenKind::Semicolon]);
 

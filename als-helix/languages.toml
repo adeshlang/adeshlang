@@ -14,6 +14,18 @@ indent = { tab-width = 4, unit = "    " }
 roots = ["adesh.adl", ".adesh"]
 language-servers = ["als"]
 
+[language.debugger]
+name = "adesh"
+transport = "stdio"
+command = "adesh"
+args = ["debug-adapter"]
+
+[[language.debugger.templates]]
+name = "launch"
+request = "launch"
+completion = [{ name = "program", completion = "filename" }]
+args = { program = "{0}" }
+
 [language.auto-pairs]
 '(' = ')'
 '{' = '}'
