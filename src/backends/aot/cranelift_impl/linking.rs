@@ -1710,6 +1710,20 @@ pub fn link_with_adesh_linker(
     }
 
     let mut config = adesh_linker::config::LinkConfig::new(output.to_path_buf(), target);
+    // The bundled Rust runtime imports libc and the platform unwinder. The
+    // built-in linker must resolve those through the system loader for an
+    // executable, just as the native ADOB build path does.
+    if options.output_format == OutputFormat::Executable
+        && matches!(
+            config.target.format,
+            adesh_linker::ObjectFormat::Elf | adesh_linker::ObjectFormat::MachO
+        )
+        && config.target.os != adesh_linker::target::Os::None
+        && !(config.target.arch == adesh_linker::target::Arch::X86
+            && config.target.pointer_width.bits() == 32)
+    {
+        config.dynamic = true;
+    }
     if config.target.arch == adesh_linker::target::Arch::X86
         && config.target.pointer_width.bits() == 32
     {

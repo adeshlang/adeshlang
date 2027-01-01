@@ -1,3 +1,13 @@
+## P1 verification on PR #121
+
+Linux debug checks passed seeded backend and native differential tests, dynamic
+ELF and TLS/unwind tests, and all nine cross-link tests. The Cranelift AOT
+built-in linker now resolves hosted system imports and executes a throw/catch
+fixture on Linux. Standalone WASM callback values and equal-arity type
+overloads remain explicit compile errors, covered by regression tests. Windows
+and both Mac runner results for the new AOT fixture are pending. No release
+build was run.
+
 ## Engineering handoff at 97acc56f
 
 Start with [the handoff](docs/ENGINEERING_HANDOFF.md) for test evidence,

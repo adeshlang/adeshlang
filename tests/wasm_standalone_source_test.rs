@@ -212,6 +212,7 @@ fn refuses_unsupported_features_without_emitting_or_overwriting_output() {
         "export fn bad(x): i64 { return x; }",
         "export fn bad(x: i64 | null): i64 { return 1; }",
         "export fn bad<T>(x: i64): i64 { return x; }",
+        "fn inc(x: i64): i64 { return x + 1; } export fn bad(x: i64): i64 { let callback = inc; return callback(x); }",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("main.wasm");
