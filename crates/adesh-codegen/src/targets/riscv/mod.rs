@@ -311,6 +311,7 @@ impl RegisterFile for RiscVRegisterFile {
 }
 
 pub struct RiscVBackend {
+    optimize: bool,
     target: TargetDescriptor,
     capabilities: TargetCapabilities,
 }
@@ -321,6 +322,7 @@ impl RiscVBackend {
         Self {
             target,
             capabilities,
+            optimize: false,
         }
     }
 
@@ -2568,6 +2570,10 @@ impl CodegenBackend for RiscVBackend {
         self.capabilities.clone()
     }
 
+    fn set_opt_level(&mut self, level: crate::opt::OptLevel) {
+        self.optimize = level.is_optimized();
+    }
+
     fn lower_module(&mut self, module: &NativeModule) -> Result<NativeModule, CodegenError> {
         let mut lowered = module.clone();
         let reg_file = RiscVRegisterFile;
@@ -2579,6 +2585,9 @@ impl CodegenBackend for RiscVBackend {
                 CodegenError::new(self.target.triple_string(), e.to_string())
                     .with_function(func.name.clone())
             })?;
+            if self.optimize {
+                crate::opt::remove_jumps_to_next_block(func);
+            }
         }
         Ok(lowered)
     }

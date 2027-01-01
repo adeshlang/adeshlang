@@ -633,6 +633,7 @@ fn condition_code(cc: ConditionCode) -> u8 {
 }
 
 pub struct I686Backend {
+    optimize: bool,
     target: TargetDescriptor,
     capabilities: TargetCapabilities,
 }
@@ -643,6 +644,7 @@ impl I686Backend {
         Self {
             target,
             capabilities,
+            optimize: false,
         }
     }
 }
@@ -654,6 +656,10 @@ impl CodegenBackend for I686Backend {
 
     fn capabilities(&self) -> TargetCapabilities {
         self.capabilities.clone()
+    }
+
+    fn set_opt_level(&mut self, level: crate::opt::OptLevel) {
+        self.optimize = level.is_optimized();
     }
 
     fn lower_module(&mut self, module: &NativeModule) -> Result<NativeModule, CodegenError> {
@@ -724,6 +730,9 @@ impl CodegenBackend for I686Backend {
                     block.instructions.drain(start..end);
                     index = start;
                 }
+            }
+            if self.optimize {
+                crate::opt::remove_jumps_to_next_block(func);
             }
         }
         let mut referenced = HashSet::default();

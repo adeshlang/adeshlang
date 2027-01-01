@@ -1399,3 +1399,43 @@ fn riscv64_flags_cross_edges_and_survive_overwritten_operands() {
         assert_eq!(results, vec![Some(1), Some(42)]);
     }
 }
+
+#[test]
+fn optimized_targets_omit_direct_jumps_to_the_next_block() {
+    use adesh_codegen::opt::OptLevel;
+    for triple in [
+        "i686-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "riscv64gc-unknown-linux-gnu",
+    ] {
+        let mut backend =
+            adesh_codegen::targets::create_backend(TargetDescriptor::from_triple(triple).unwrap())
+                .unwrap();
+        let mut module = NativeModule::new("fallthrough");
+        let mut f = MachineFunction::new("test");
+        f.entry_block_mut().push(I::Branch {
+            target: "exit".into(),
+        });
+        f.create_block("exit");
+        f.blocks[1].push(I::Return);
+        module.functions.push(f);
+        let mut emit = |level| {
+            backend.set_opt_level(level);
+            let lowered = backend.lower_module(&module).unwrap();
+            backend
+                .generate_function(&lowered.functions[0])
+                .unwrap()
+                .len()
+        };
+        let full = emit(OptLevel::O0);
+        for level in [
+            OptLevel::O1,
+            OptLevel::O2,
+            OptLevel::O3,
+            OptLevel::Os,
+            OptLevel::Oz,
+        ] {
+            assert!(emit(level) < full, "{triple} {level:?}");
+        }
+    }
+}

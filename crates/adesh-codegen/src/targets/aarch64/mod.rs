@@ -262,6 +262,7 @@ impl RegisterFile for AArch64RegisterFile {
 }
 
 pub struct AArch64Backend {
+    optimize: bool,
     target: TargetDescriptor,
     capabilities: TargetCapabilities,
 }
@@ -272,6 +273,7 @@ impl AArch64Backend {
         Self {
             target,
             capabilities,
+            optimize: false,
         }
     }
 
@@ -652,6 +654,10 @@ impl CodegenBackend for AArch64Backend {
         self.capabilities.clone()
     }
 
+    fn set_opt_level(&mut self, level: crate::opt::OptLevel) {
+        self.optimize = level.is_optimized();
+    }
+
     fn lower_module(&mut self, module: &NativeModule) -> Result<NativeModule, CodegenError> {
         let mut lowered = module.clone();
         let reg_file = AArch64RegisterFile;
@@ -665,6 +671,9 @@ impl CodegenBackend for AArch64Backend {
                 CodegenError::new(self.target.triple_string(), e.to_string())
                     .with_function(func.name.clone())
             })?;
+            if self.optimize {
+                crate::opt::remove_jumps_to_next_block(func);
+            }
         }
         Ok(lowered)
     }

@@ -270,7 +270,7 @@ fn bisect_allows(pass: &str, func: &MachineFunction) -> bool {
 }
 
 /// Drop jumps to the block that follows anyway.
-fn remove_jumps_to_next_block(func: &mut MachineFunction) -> usize {
+pub(crate) fn remove_jumps_to_next_block(func: &mut MachineFunction) -> usize {
     let mut removed = 0;
     for i in 1..func.blocks.len() {
         let (before, after) = func.blocks.split_at_mut(i);
