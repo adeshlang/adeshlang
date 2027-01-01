@@ -428,6 +428,14 @@ fn lower_stmt_parts(
                         if func.var_map.contains_key(name) || !lir.globals.contains_key(name) {
                             func.set_var(name.clone(), stored_val);
                         }
+                        // An unannotated variable takes the type of the value
+                        // it holds now. Keeping the first literal's width made
+                        // `sizeof` stay 1 after `loose = 300`.
+                        if !ctx.int_vars.contains_key(name)
+                            && let Some(value_type) = ctx.value_types.get(&stored_val)
+                        {
+                            ctx.var_types.insert(name.clone(), *value_type);
+                        }
                     }
                 }
                 HirExpr::Deref(pointer) => {

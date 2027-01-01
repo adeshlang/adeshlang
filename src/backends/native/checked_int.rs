@@ -1057,8 +1057,9 @@ impl FunctionLoweringContext<'_> {
             target: done_lbl.clone(),
         });
         self.current_block_id = self.func.create_block(&ask_lbl);
-        let untyped = self.emit_imm_vreg(adesh_runtime::words::kind::BORROWED as i64);
-        let word = self.call_for_word("aot_word_of_kind", &[value, untyped]);
+        // Keep a fixed-width integer boxed. Unboxing it would make the caller
+        // see only the numeric value, and `typeof(id(1u32))` would report `u8`.
+        let word = self.call_for_word("aot_keep_typed_word", &[value]);
         self.emit(MachineInstruction::Move {
             dst: reg(out),
             src: reg(word),

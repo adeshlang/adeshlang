@@ -378,6 +378,11 @@ pub struct FunctionLoweringContext<'a> {
     /// Local variables holding heap-backed arbitrary-precision `BigInt` handles.
     /// Variables that start as null and may take a class from an assignment.
     null_locals: HashSet<String>,
+    /// Locals declared without a type annotation. Their type follows the
+    /// latest assignment, so `let a = 1i64; a = 1u32` reports `u32`.
+    unannotated_locals: HashSet<String>,
+    /// Latest inferred type of an unannotated module variable in this function.
+    pub(super) global_type_override: HashMap<String, HirType>,
     pub bigint_vars: std::collections::HashSet<String>,
     /// Block-scope stack for shadowing: declarations are recorded in the
     /// innermost scope and the outer binding is restored when the block exits.
@@ -2452,6 +2457,8 @@ pub struct ModuleScope {
     /// bodies, mapped to their storage symbol, inferred type, and whether the
     /// symbol lives in `.tls` (Phase 18) rather than `.data`.
     pub globals: HashMap<String, (String, Option<HirType>, bool /* is_tls */)>,
+    /// Module variables declared without a type annotation.
+    pub unannotated_globals: HashSet<String>,
     /// Variables that can get another value; see `parsing::replaced_variables`.
     pub replaced_variables: HashSet<String>,
     /// Class name -> parent class name.
@@ -2627,8 +2634,9 @@ fn infer_hir_expr_type(expr: &HirExpr) -> Option<HirType> {
             HirLiteral::I16(_) => Some(HirType::I16),
             HirLiteral::I32(_) => Some(HirType::I32),
             HirLiteral::I64(_) => Some(HirType::I64),
+            HirLiteral::U128(_) => Some(HirType::U128),
+            HirLiteral::I128(_) => Some(HirType::I128),
             HirLiteral::BigInt(_) => Some(HirType::U64),
-            _ => None,
         },
         HirExpr::ArrayLiteral(elems) => {
             let elem_ty = if !elems.is_empty() {
@@ -2933,6 +2941,8 @@ impl<'a> FunctionLoweringContext<'a> {
             call_conv,
             local_vars: HashMap::new(),
             null_locals: HashSet::new(),
+            unannotated_locals: HashSet::new(),
+            global_type_override: HashMap::new(),
             bigint_vars: std::collections::HashSet::new(),
             var_scopes: vec![HashMap::new()],
             var_scope_order: vec![Vec::new()],
@@ -3036,6 +3046,8 @@ impl<'a> FunctionLoweringContext<'a> {
             call_conv,
             local_vars: HashMap::new(),
             null_locals: HashSet::new(),
+            unannotated_locals: HashSet::new(),
+            global_type_override: HashMap::new(),
             bigint_vars: std::collections::HashSet::new(),
             var_scopes: vec![HashMap::new()],
             var_scope_order: vec![Vec::new()],
@@ -4701,7 +4713,11 @@ impl<'a> FunctionLoweringContext<'a> {
         if self.local_vars.contains_key(name) || self.captured_vars.contains_key(name) {
             return None;
         }
-        self.scope.globals.get(name).cloned()
+        let mut found = self.scope.globals.get(name).cloned()?;
+        if let Some(ty) = self.global_type_override.get(name) {
+            found.1 = Some(ty.clone());
+        }
+        Some(found)
     }
 
     pub(super) fn emit_global_addr(&mut self, sym: &str, is_tls: bool) -> VirtualRegister {
@@ -8429,7 +8445,8 @@ impl<'a> FunctionLoweringContext<'a> {
             | "aot_to_int"
             | "aot_to_float"
             | "aot_to_bool"
-            | "aot_print_with_options" => ("allocation / dynamic runtime", caps.allocation),
+            | "aot_print_with_options"
+            | "aot_keep_typed_word" => ("allocation / dynamic runtime", caps.allocation),
             s if s.starts_with("aot_make_")
                 || s.starts_with("aot_array_")
                 || s.starts_with("aot_object_")
@@ -8908,6 +8925,28 @@ impl<'a> FunctionLoweringContext<'a> {
             let handle = self.wrap_vreg_to_handle(arg, value);
             self.guard_boxed(arg, handle, guards);
             handle
+        } else if param.is_none()
+            && self.scalar_slot_size() == 8
+            && matches!(
+                self.infer_expr_type(arg),
+                Some(
+                    HirType::U8
+                        | HirType::U16
+                        | HirType::U32
+                        | HirType::U64
+                        | HirType::U128
+                        | HirType::I8
+                        | HirType::I16
+                        | HirType::I32
+                        | HirType::I64
+                        | HirType::I128
+                )
+            )
+        {
+            // An untyped parameter must keep the argument's declared width.
+            let handle = self.wrap_vreg_to_handle(arg, value);
+            self.guard_boxed(arg, handle, guards);
+            handle
         } else if param.is_none() && self.may_be_ambiguous(arg) {
             let word = self.box_ambiguous(arg, value);
             self.guard_ambiguous(word, guards);
@@ -9263,6 +9302,20 @@ impl<'a> FunctionLoweringContext<'a> {
     /// The direct call that `alias.method(args)` compiles to, if `alias` names
     /// a module of the standard library. Otherwise a call goes through the
     /// module object, and its result has no static type.
+    fn emit_parallel_for_each(&mut self, args: &[HirExpr]) -> VirtualRegister {
+        let start_reg = self.lower_expression(&args[0]);
+        let end_reg = self.lower_expression(&args[1]);
+        let cb_reg = self.lower_expression(&args[2]);
+        self.emit_call_with_args("aot_parallel_for_each", &[start_reg, end_reg, cb_reg]);
+        self.emit_index_error_check();
+        let out_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
+            src: MachineOperand::Immediate(0),
+        });
+        out_reg
+    }
+
     fn direct_stdlib_call(
         &self,
         alias: &str,
@@ -10770,6 +10823,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
             }
         };
+        if matches!(inferred, Some(HirType::U128 | HirType::I128)) {
+            return self.box_wide_int(expr, vreg);
+        }
         let out = self.func.alloc_vreg();
         if make_fn == Some("aot_make_string_literal")
             && let Some(word) = self.short_text_word(expr)
@@ -10837,6 +10893,48 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.infer_expr_type(expr),
                 Some(HirType::Bool | HirType::Char)
             )
+    }
+
+    /// Box a 128-bit integer. The high word lives in `i128_pairs` when the
+    /// value was lowered as a pair; otherwise the low word is sign- or
+    /// zero-extended from the inferred type.
+    fn box_wide_int(&mut self, expr: &HirExpr, lo: VirtualRegister) -> VirtualRegister {
+        let hi = if let Some(&hi) = self.i128_pairs.get(&lo) {
+            hi
+        } else {
+            let hi = self.func.alloc_vreg();
+            let fill = if matches!(self.infer_expr_type(expr), Some(HirType::I128)) {
+                // Sign-extend the low word when the high word was not kept.
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(hi)),
+                    src: MachineOperand::Register(MachineRegister::Virtual(lo)),
+                });
+                self.emit(MachineInstruction::Sar {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(hi)),
+                    src: MachineOperand::Immediate(63),
+                });
+                hi
+            } else {
+                self.emit(MachineInstruction::Move {
+                    dst: MachineOperand::Register(MachineRegister::Virtual(hi)),
+                    src: MachineOperand::Immediate(0),
+                });
+                hi
+            };
+            fill
+        };
+        let name = if matches!(self.infer_expr_type(expr), Some(HirType::I128)) {
+            "aot_make_i128"
+        } else {
+            "aot_make_u128"
+        };
+        self.emit_call_with_args(name, &[lo, hi]);
+        let out = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(out)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        out
     }
 
     /// The Adesh JIT keeps characters in containers as handles. Where the type
@@ -11573,16 +11671,15 @@ impl<'a> FunctionLoweringContext<'a> {
                             src: MachineOperand::Register(MachineRegister::Virtual(reg)),
                         });
                     }
-                    HirLiteral::Null => self.emit_null(out_handle),
-                    _ => {
-                        self.emit_call_with_args("aot_make_null", &[]);
+                    HirLiteral::U128(_) | HirLiteral::I128(_) => {
+                        let value = self.lower_expression(expr);
+                        let boxed = self.box_wide_int(expr, value);
                         self.emit(MachineInstruction::Move {
                             dst: MachineOperand::Register(MachineRegister::Virtual(out_handle)),
-                            src: MachineOperand::Register(MachineRegister::Physical(
-                                PhysicalRegister(0),
-                            )),
+                            src: MachineOperand::Register(MachineRegister::Virtual(boxed)),
                         });
                     }
+                    HirLiteral::Null => self.emit_null(out_handle),
                 }
                 out_handle
             }
@@ -11694,6 +11791,9 @@ impl<'a> FunctionLoweringContext<'a> {
                                 )),
                             });
                             return out;
+                        }
+                        HirType::U128 | HirType::I128 => {
+                            return self.box_wide_int(expr, val_reg);
                         }
                         HirType::F32 => {
                             let out = self.func.alloc_vreg();
@@ -11889,6 +11989,11 @@ impl<'a> FunctionLoweringContext<'a> {
                     None
                 };
                 self.null_locals.remove(name);
+                if ty.is_none() {
+                    self.unannotated_locals.insert(name.clone());
+                } else {
+                    self.unannotated_locals.remove(name);
+                }
                 if self.scalar_slot_size() == 8
                     && ty.is_none()
                     && matches!(inferred_ty, Some(HirType::Null))
@@ -12612,7 +12717,13 @@ impl<'a> FunctionLoweringContext<'a> {
                             }
                             self.assign_owned_slot(slot, var_ty.as_ref(), value, val_vreg);
                             let assigned_type = self.infer_expr_type(value);
-                            self.refine_null_local_type(name, assigned_type);
+                            self.refine_null_local_type(name, assigned_type.clone());
+                            if self.unannotated_locals.contains(name)
+                                && let Some(assigned) = assigned_type
+                                && let Some((_, ty)) = self.local_vars.get_mut(name)
+                            {
+                                *ty = Some(assigned);
+                            }
                         } else if let Some(&env_offset) = self.captured_vars.get(name) {
                             let env_ptr_reg = self.func.alloc_vreg();
                             let env_slot =
@@ -15193,6 +15304,12 @@ impl<'a> FunctionLoweringContext<'a> {
                         if let Some(spec) = self.direct_stdlib_call(name, method_name, args) {
                             return self.emit_stdlib_call(spec, args);
                         }
+                        if stdlib_mod == NativeStdlibModule::Parallel
+                            && method_name == "forEach"
+                            && args.len() >= 3
+                        {
+                            return self.emit_parallel_for_each(args);
+                        }
                         let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
                             || stdlib_module_init_symbol(stdlib_mod).is_none();
                         // In AOT mode, only module initializers supplied by the
@@ -17715,6 +17832,12 @@ impl<'a> FunctionLoweringContext<'a> {
                             if let Some(spec) = self.direct_stdlib_call(name, method_name, args) {
                                 return self.emit_stdlib_call(spec, args);
                             }
+                            if stdlib_mod == NativeStdlibModule::Parallel
+                                && method_name == "forEach"
+                                && args.len() >= 3
+                            {
+                                return self.emit_parallel_for_each(args);
+                            }
                             let prefer_spec = self.scope.async_stdlib_aliases.contains(name)
                                 || stdlib_module_init_symbol(stdlib_mod).is_none();
                             if !(self.scope.enable_native_unwind
@@ -19751,13 +19874,29 @@ impl<'a> FunctionLoweringContext<'a> {
             }
             HirExpr::Cast(inner, target_ty) => {
                 let inner_reg = self.lower_expression(inner);
-                // A BigInt is a handle. It has to fit the type.
+                // An explicit integer cast wraps. A BigInt is a handle, so
+                // take its low word first; `declared_word` would reject 300n
+                // as out of range for `u8` instead of wrapping to 44.
+                let inner_reg = if self.is_bigint_expr(inner)
+                    && !matches!(
+                        target_ty,
+                        HirType::F32 | HirType::F64 | HirType::Float | HirType::Bool
+                    ) {
+                    self.call_for_word("aot_unbox", &[inner_reg])
+                } else {
+                    inner_reg
+                };
                 if self.is_bigint_expr(inner)
+                    && matches!(
+                        target_ty,
+                        HirType::F32 | HirType::F64 | HirType::Float | HirType::Bool
+                    )
                     && let Some(word) = self.declared_word(inner, inner_reg, Some(target_ty), true)
                 {
                     return word;
                 }
-                if self.func.vreg_class(inner_reg) != RegisterClass::Float
+                if !self.is_bigint_expr(inner)
+                    && self.func.vreg_class(inner_reg) != RegisterClass::Float
                     && self.has_no_static_type(inner)
                     && let Some(number) = ownership::number_kind(target_ty)
                 {
@@ -24032,6 +24171,7 @@ fn lower_hir_module_internal(
     }
     collect_fn_var_refs_stmts(&hir.statements, false, &mut fn_refs);
     let mut globals: HashMap<String, (String, Option<HirType>, bool)> = HashMap::new();
+    let mut unannotated_globals = HashSet::new();
     {
         let mut scratch_func = MachineFunction::new("__globals_scratch");
         let mut scratch_module = NativeModule::new("__globals_scratch");
@@ -24059,6 +24199,9 @@ fn lower_hir_module_internal(
                 scratch
                     .local_vars
                     .insert(name.clone(), (0, inferred.clone()));
+                if ty.is_none() {
+                    unannotated_globals.insert(name.clone());
+                }
                 if fn_refs.contains(name) {
                     let sym = format!("__adesh_global_{}", name);
                     // `null` says nothing about what a function assigns later.
@@ -24163,6 +24306,7 @@ fn lower_hir_module_internal(
     }
     let scope = std::rc::Rc::new(ModuleScope {
         globals,
+        unannotated_globals,
         class_parents,
         class_fields,
         method_owners,

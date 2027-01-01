@@ -87,8 +87,8 @@ export test fn test_typeof_and_sizeof() {
     assert_eq(typeof(s), "string");
     assert_eq(sizeof(s), 3);
     let n = 42;
-    assert_eq(typeof(n), "i64");
-    assert_eq(sizeof(n), 8);
+    assert_eq(typeof(n), "u8");
+    assert_eq(sizeof(n), 1);
     let f = 2.5;
     assert_eq(typeof(f), "f64");
     assert_eq(sizeof(f), 8);

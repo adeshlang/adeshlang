@@ -129,17 +129,13 @@ fn inline_tiny_leaves(funcs: &mut [CodeEntry], func_index_base: u32, level: Wasm
         if !scan_call_targets(body).is_empty() {
             continue;
         }
-        // Only pure arithmetic / local ops — refuse control flow for safety.
-        if body
-            .iter()
-            .any(|&b| matches!(b, 0x02 | 0x03 | 0x04 | 0x0C | 0x0D | 0x0E | 0x00))
-        {
+        let Some(inlined) = super::encoder_helpers::inline_leaf_body(body) else {
+            continue;
+        };
+        if matches!(level, WasmOptLevel::Oz) && inlined.len() > 12 {
             continue;
         }
-        if matches!(level, WasmOptLevel::Oz) && body.len() > 12 {
-            continue;
-        }
-        candidates.push((abs, body.clone()));
+        candidates.push((abs, inlined));
     }
     if candidates.is_empty() {
         return 0;
@@ -255,6 +251,21 @@ mod tests {
     }
 
     #[test]
+    fn inline_strips_callee_return() {
+        // `i32.const 1; return` must not return from the caller.
+        let leaf = vec![0x41, 0x01, 0x0F];
+        let inlined = super::super::encoder_helpers::inline_leaf_body(&leaf).unwrap();
+        assert_eq!(inlined, vec![0x41, 0x01]);
+        // `i32.const 0` contains a 0x00 immediate and is still a leaf.
+        let zero = vec![0x41, 0x00, 0x0F];
+        assert_eq!(
+            super::super::encoder_helpers::inline_leaf_body(&zero).unwrap(),
+            vec![0x41, 0x00]
+        );
+        // local.get is the callee frame and must stay a call.
+        assert!(super::super::encoder_helpers::inline_leaf_body(&[0x20, 0x00, 0x0F]).is_none());
+    }
+
     fn keeps_callee_of_export() {
         // Non-inlinable leaf (contains a block) so DCE must keep it via the call graph.
         let mut funcs = vec![

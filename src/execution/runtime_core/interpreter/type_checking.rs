@@ -1026,15 +1026,13 @@ pub(in crate::execution::runtime_core) fn coerce_to_fixed_width(
 
 /// Untyped integer bindings stay language integers.
 ///
-/// Narrowing them to u8/u16 made shifts and `std` bit intrinsics use the
-/// value's decimal width. Keeping an exact whole `Number` preserves that
-/// 64-bit bitwise width, integer division, and the compact `typeof`/`sizeof`
-/// that literals and the native engines already report. Values outside the
-/// exact `f64` integer range stay `I64`. Floats stay `Number`.
+/// A bare whole `Number` keeps 64-bit bitwise width, integer division, and the
+/// compact `typeof`/`sizeof` that reads the value's range (`0..=255` is `u8`).
+/// A value that already has a fixed width, such as `1i64` or `1u32`, keeps that
+/// width. Erasing `I64` to `Number` made `let a = 1i64` report `u8`.
 pub(in crate::execution::runtime_core) fn untyped_integer(v: Value) -> Value {
     match v {
         Value::Number(n) if exact_i64(n).is_some() => Value::Number(n),
-        Value::I64(n) => language_integer_result(n),
         other => other,
     }
 }

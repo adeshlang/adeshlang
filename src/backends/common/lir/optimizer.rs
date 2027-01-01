@@ -78,6 +78,7 @@ impl LirOptimizer {
         let mut changed = false;
         let mut constants: HashMap<ValueId, ConstVal> = HashMap::new();
         let mut aliases: HashMap<ValueId, ValueId> = HashMap::new();
+        let static_types = func.static_types.clone();
 
         for block in &mut func.blocks {
             let mut var_map: HashMap<String, ValueId> = HashMap::new();
@@ -115,7 +116,18 @@ impl LirOptimizer {
                             changed = true;
                             continue;
                         }
-                        aliases.insert(dst, root_src);
+                        // A widening cast is a copy of the bits and a new type.
+                        // Aliasing it would make `typeof(1u8 as u64)` report `u8`.
+                        let type_changes = match (
+                            static_types.get(&dst),
+                            static_types.get(&root_src),
+                        ) {
+                            (Some(dst_ty), Some(src_ty)) => dst_ty != src_ty,
+                            _ => false,
+                        };
+                        if !type_changes {
+                            aliases.insert(dst, root_src);
+                        }
                         if let Some(c) = constants.get(&root_src).cloned() {
                             constants.insert(dst, c);
                         }

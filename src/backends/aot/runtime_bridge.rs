@@ -2885,6 +2885,17 @@ pub extern "C" fn aot_make_u64(value: u64) -> u64 {
     aot_store_value(RuntimeValue::U64(value))
 }
 
+/// Create an unsigned 128-bit integer from its low and high words.
+pub extern "C" fn aot_make_u128(lo: u64, hi: u64) -> u64 {
+    aot_store_value(RuntimeValue::U128(((hi as u128) << 64) | lo as u128))
+}
+
+/// Create a signed 128-bit integer from its low and high words.
+pub extern "C" fn aot_make_i128(lo: u64, hi: u64) -> u64 {
+    let bits = ((hi as u128) << 64) | lo as u128;
+    aot_store_value(RuntimeValue::I128(bits as i128))
+}
+
 /// Create a signed 8-bit integer value (i8)
 pub extern "C" fn aot_make_i8(value: i64) -> u64 {
     aot_store_value(RuntimeValue::I8(value as i8))
@@ -4239,6 +4250,17 @@ pub extern "C" fn aot_store_narrow_field(object: u64, table: u64, word: u64, kin
     }
 }
 
+/// What [`adesh_runtime::aot_keep_typed_word`] is to the Adesh JIT.
+pub extern "C" fn aot_keep_typed_word(value: u64) -> u64 {
+    let Some(held) = aot_get_value(value) else {
+        return value;
+    };
+    match held {
+        RuntimeValue::Int(n) if !adesh_runtime::looks_like_handle(n as u64) => n as u64,
+        _ => value,
+    }
+}
+
 /// What [`adesh_runtime::words::aot_word_of_kind`] is to executables, for
 /// booleans and characters.
 pub extern "C" fn aot_word_of_kind(value: u64, _kind: u64) -> u64 {
@@ -4389,11 +4411,7 @@ pub extern "C" fn aot_declared_word(value: u64, kind: u64, _owned: u64) -> u64 {
 /// Fields and elements without a static type are read as 64-bit integers, so
 /// only a number beyond them stays a BigInt.
 fn store_bigint(number: num_bigint::BigInt) -> u64 {
-    use num_traits::ToPrimitive;
-    aot_store_value(match number.to_i64() {
-        Some(small) => RuntimeValue::Int(small),
-        None => RuntimeValue::BigInt(number),
-    })
+    aot_store_value(RuntimeValue::BigInt(number))
 }
 
 /// Construct an arbitrary-precision `RuntimeValue::BigInt` handle from a
