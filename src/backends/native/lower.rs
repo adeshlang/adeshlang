@@ -4369,16 +4369,20 @@ impl<'a> FunctionLoweringContext<'a> {
             let s = self.alloc_stack_slot(8);
             let off = -(s + 8);
             self.declare_local(var, off, Some(HirType::Int));
+            self.box_loop_variable(var, off);
             off
         };
         // The body sees a copy of the counter if it might assign the variable,
-        // or if the variable outlives the loop.
-        let counter_slot =
-            if existing || crate::backends::native::reg_loop_opt::may_assign_var(body, var) {
-                -(self.alloc_stack_slot(8) + 8)
-            } else {
-                var_slot
-            };
+        // if the variable outlives the loop, or if the variable lives in a cell.
+        let boxed = self.boxed_vars.contains(var);
+        let counter_slot = if existing
+            || boxed
+            || crate::backends::native::reg_loop_opt::may_assign_var(body, var)
+        {
+            -(self.alloc_stack_slot(8) + 8)
+        } else {
+            var_slot
+        };
         self.emit(MachineInstruction::Move {
             dst: MachineOperand::StackSlot(counter_slot),
             src: MachineOperand::Register(MachineRegister::Virtual(s_reg)),
@@ -5557,6 +5561,13 @@ impl<'a> FunctionLoweringContext<'a> {
             && Self::raw_word_integer(assigned.as_ref())
         {
             assigned
+        } else if is_float_type(current.as_ref())
+            && (is_float_type(assigned.as_ref())
+                || Self::raw_word_integer(assigned.as_ref())
+                || matches!(assigned.as_ref(), Some(HirType::U64)))
+        {
+            // The store converts the integer to the float already in the slot.
+            return;
         } else if current == assigned
             && !matches!(current, None | Some(HirType::Any | HirType::Null))
         {
@@ -13051,7 +13062,8 @@ impl<'a> FunctionLoweringContext<'a> {
                             && !range_integer
                             && is_float_type(current_ty.as_ref())
                             && (is_float_type(assigned_ty.as_ref())
-                                || Self::raw_word_integer(assigned_ty.as_ref()));
+                                || Self::raw_word_integer(assigned_ty.as_ref())
+                                || matches!(assigned_ty.as_ref(), Some(HirType::U64)));
                         let same_typed = unannotated
                             && current_ty.is_some()
                             && (current_ty == assigned_ty || same_float)
@@ -13859,10 +13871,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 // needed any more.
                 let jit_literal =
                     self.uses_jit_values() && matches!(iter, HirExpr::ArrayLiteral(_));
+                // The loop itself assigns `var`, so that assignment is not a
+                // reassignment. A body that stores something else into `var`
+                // keeps the items with the array.
                 let own_item = jit_literal
                     && !self.local_vars.contains_key(var)
-                    && !self.kept_names.contains(var)
-                    && !self.reassigned_names.contains(var)
+                    && !crate::backends::native::reg_loop_opt::may_assign_var(body, var)
                     && matches!(iter, HirExpr::ArrayLiteral(items) if !items.is_empty() && items.iter().all(|v| matches!(v,HirExpr::NewInstance(..))));
                 let owner = (counts_owners || jit_literal).then(|| {
                     if counts_owners {

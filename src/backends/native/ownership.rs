@@ -2239,7 +2239,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 && Self::raw_word_integer(Some(&assigned));
             let same_float = !range_integer
                 && is_float_type(current.as_ref())
-                && (is_float_type(Some(&assigned)) || Self::raw_word_integer(Some(&assigned)));
+                && (is_float_type(Some(&assigned))
+                    || Self::raw_word_integer(Some(&assigned))
+                    || assigned == HirType::U64);
             let next = if range_integer {
                 HirType::Int
             } else if same_float {

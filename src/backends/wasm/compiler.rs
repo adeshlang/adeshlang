@@ -55,12 +55,10 @@ enum WasmCtrl {
     If,
     LoopExit,
     Catch,
-    TryEnd,
 }
 
 /// Linear-memory slots below the string data segment.
 const THROW_FLAG_SLOT: i32 = 32;
-const THROW_VAL_SLOT: i32 = 40;
 
 pub(super) struct CompilerContext<'a> {
     pub(super) locals_f64: &'a FastMap<String, u32>,
@@ -111,8 +109,6 @@ pub(super) struct CompilerContext<'a> {
     ctrl_stack: Vec<WasmCtrl>,
     /// Compile-time `for name in array` binding for the current unroll step.
     for_in_binding: Option<(String, Value)>,
-    /// Return type of the function currently being emitted, if any.
-    current_ret: Option<u8>,
 }
 
 /// Emission state for one `async fn` state machine.
@@ -5292,48 +5288,10 @@ fn emit_wasm_cast_f64(
     gen_expr_f64(inner, out, ctx)
 }
 
-fn emit_wasm_store_throw_value(
-    e: &Expr,
-    out: &mut Vec<u8>,
-    ctx: &mut CompilerContext,
-) -> Result<(), String> {
-    emit_i32_const(out, THROW_VAL_SLOT);
-    if is_string_expr(e, ctx) || matches!(&e.kind, ExprKind::Literal(Value::Str(_))) {
-        gen_expr_i32(e, out, ctx)?;
-        out.push(0xB7);
-    } else {
-        gen_expr_f64(e, out, ctx)?;
-    }
-    out.push(0x39);
-    out.push(0x03);
-    out.push(0x00);
-    emit_i32_const(out, THROW_FLAG_SLOT);
-    emit_i32_const(out, 1);
-    emit_i32_store_to_slot_from_stack_value(out);
-    Ok(())
-}
-
 fn emit_wasm_throw(e: &Expr, out: &mut Vec<u8>, ctx: &mut CompilerContext) -> Result<(), String> {
-    emit_wasm_store_throw_value(e, out, ctx)?;
-    if ctx.ctrl_stack.contains(&WasmCtrl::Catch) {
-        return Ok(());
-    }
-    if ctx.is_main {
-        out.push(0x00);
-        return Ok(());
-    }
-    match ctx.current_ret {
-        Some(0x7F) => {
-            out.push(0x41);
-            write_i32_leb(0, out);
-        }
-        Some(_) => {
-            out.push(0x44);
-            out.extend(&0f64.to_bits().to_le_bytes());
-        }
-        None => {}
-    }
-    out.push(0x0F);
+    // `try/catch` is refused, so every executed throw is unhandled and must trap.
+    let _ = (e, ctx);
+    out.push(0x00);
     Ok(())
 }
 
@@ -6656,43 +6614,8 @@ fn gen_stmt_emit(
             }
             Ok(())
         }
-        StmtKind::TryCatch {
-            try_block,
-            err_name,
-            catch_block,
-        } => {
-            ctx.ctrl_stack.push(WasmCtrl::TryEnd);
-            out.push(0x02);
-            out.push(0x40);
-            ctx.ctrl_stack.push(WasmCtrl::Catch);
-            out.push(0x02);
-            out.push(0x40);
-            gen_stmt(try_block, out, ctx, ret_type)?;
-            let depth_end = wasm_br_depth(ctx, WasmCtrl::TryEnd)?;
-            out.push(0x0C);
-            write_u32_leb(depth_end, out);
-            ctx.ctrl_stack.pop();
-            out.push(0x0B);
-            if !err_name.is_empty() {
-                emit_i32_load_slot_f64(out, THROW_VAL_SLOT);
-                if let Some(&bind) = ctx.locals_i32.get(err_name) {
-                    out.push(0xFC);
-                    out.push(0x02);
-                    out.push(0x21);
-                    write_u32_leb(bind, out);
-                    ctx.locals_types.insert(err_name.clone(), "string".into());
-                } else if let Some(&bind) = ctx.locals_f64.get(err_name) {
-                    out.push(0x21);
-                    write_u32_leb(bind, out);
-                }
-            }
-            emit_i32_const(out, THROW_FLAG_SLOT);
-            emit_i32_const(out, 0);
-            emit_i32_store_to_slot_from_stack_value(out);
-            gen_stmt(catch_block, out, ctx, ret_type)?;
-            ctx.ctrl_stack.pop();
-            out.push(0x0B);
-            Ok(())
+        StmtKind::TryCatch { .. } => {
+            Err("unsupported statement in WASM codegen: try/catch".to_string())
         }
         StmtKind::Break => emit_wasm_loop_jump(out, ctx, false, ret_type),
         StmtKind::Continue => emit_wasm_loop_jump(out, ctx, true, ret_type),
@@ -8569,7 +8492,6 @@ pub(crate) fn compile_ast_to_file_with_options(
             current_fn: Some(f.name.as_str()),
             ctrl_stack: Vec::new(),
             for_in_binding: None,
-            current_ret: ret_byte,
         };
 
         let mut fn_snapshots: Vec<FastMap<String, Value>> = Vec::with_capacity(f.body.len());
@@ -8578,13 +8500,19 @@ pub(crate) fn compile_ast_to_file_with_options(
             fn_snapshots.push(fn_env.clone());
             eval_stmts_for_env(std::slice::from_ref(s), &mut fn_env);
         }
+        let fn_fold_envs: Vec<FastMap<String, Value>> = f
+            .body
+            .iter()
+            .enumerate()
+            .map(|(i, s)| wasm_fold_env_for_stmt(&fn_snapshots[i], s))
+            .collect();
         let mut fbody: Vec<u8> = Vec::new();
         if let Some(plan) = async_plan.as_ref() {
             emit_async_fn_state_machine(&f.body, &mut fbody, &mut ctx, ret_byte, plan)
                 .map_err(|m| LangError::new(ErrorKind::User, m, 0, 0, "".into()))?;
         } else {
             for (i, s) in f.body.iter().enumerate() {
-                ctx.var_values = &fn_snapshots[i];
+                ctx.var_values = &fn_fold_envs[i];
                 gen_stmt(s, &mut fbody, &mut ctx, ret_byte)
                     .map_err(|m| LangError::new(ErrorKind::User, m, 0, 0, "".into()))?;
             }
@@ -8666,13 +8594,17 @@ pub(crate) fn compile_ast_to_file_with_options(
         current_fn: None,
         ctrl_stack: Vec::new(),
         for_in_binding: None,
-        current_ret: None,
     };
+    let main_fold_envs: Vec<FastMap<String, Value>> = prog
+        .iter()
+        .enumerate()
+        .map(|(i, s)| wasm_fold_env_for_stmt(&env_snapshots[i], s))
+        .collect();
     for (i, s) in prog.iter().enumerate() {
         match &s.kind {
             StmtKind::Function(..) => {}
             _ => {
-                ctx.var_values = &env_snapshots[i];
+                ctx.var_values = &main_fold_envs[i];
                 gen_stmt(s, &mut main_body, &mut ctx, None)
                     .map_err(|m| LangError::new(ErrorKind::User, m, 0, 0, "".into()))?
             }
@@ -8969,6 +8901,107 @@ fn emit_str_ptr_len(
     emit_i32_const(out, off as i32);
     emit_i32_const(out, s.len() as i32);
     Ok(())
+}
+
+/// Names written while `stmt` runs. A snapshot taken before the statement is
+/// stale for these names, so call folding must not read them.
+fn collect_wasm_assigned_names(stmt: &Stmt, names: &mut Vec<String>) {
+    match &stmt.kind {
+        StmtKind::Let(name, ..) | StmtKind::ForIn { name, .. } => {
+            if !names.iter().any(|existing| existing == name) {
+                names.push(name.clone());
+            }
+            if let StmtKind::ForIn { iter, body, .. } = &stmt.kind {
+                collect_wasm_assigned_names_expr(iter, names);
+                collect_wasm_assigned_names(body, names);
+            } else if let StmtKind::Let(_, Some(init), ..) = &stmt.kind {
+                collect_wasm_assigned_names_expr(init, names);
+            }
+        }
+        StmtKind::ExprStmt(expr) => collect_wasm_assigned_names_expr(expr, names),
+        StmtKind::Block(body) => {
+            for inner in body {
+                collect_wasm_assigned_names(inner, names);
+            }
+        }
+        StmtKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            collect_wasm_assigned_names_expr(cond, names);
+            collect_wasm_assigned_names(then_branch, names);
+            if let Some(branch) = else_branch {
+                collect_wasm_assigned_names(branch, names);
+            }
+        }
+        StmtKind::While { cond, body } => {
+            collect_wasm_assigned_names_expr(cond, names);
+            collect_wasm_assigned_names(body, names);
+        }
+        StmtKind::TryCatch {
+            try_block,
+            catch_block,
+            ..
+        } => {
+            collect_wasm_assigned_names(try_block, names);
+            collect_wasm_assigned_names(catch_block, names);
+        }
+        StmtKind::UnsafeBlock(body) | StmtKind::Region { body, .. } | StmtKind::Defer(body) => {
+            collect_wasm_assigned_names(body, names);
+        }
+        StmtKind::Return(Some(expr)) => collect_wasm_assigned_names_expr(expr, names),
+        _ => {}
+    }
+}
+
+fn collect_wasm_assigned_names_expr(expr: &Expr, names: &mut Vec<String>) {
+    match &expr.kind {
+        ExprKind::Assign(name, rhs) => {
+            if !names.iter().any(|existing| existing == name) {
+                names.push(name.clone());
+            }
+            collect_wasm_assigned_names_expr(rhs, names);
+        }
+        ExprKind::AssignOp(lhs, _, rhs) => {
+            if let ExprKind::Variable(name) = &lhs.kind
+                && !names.iter().any(|existing| existing == name)
+            {
+                names.push(name.clone());
+            }
+            collect_wasm_assigned_names_expr(lhs, names);
+            collect_wasm_assigned_names_expr(rhs, names);
+        }
+        ExprKind::Binary(l, _, r) | ExprKind::Logical(l, _, r) => {
+            collect_wasm_assigned_names_expr(l, names);
+            collect_wasm_assigned_names_expr(r, names);
+        }
+        ExprKind::Unary(_, inner)
+        | ExprKind::Grouping(inner)
+        | ExprKind::NonNull(inner)
+        | ExprKind::Await(inner)
+        | ExprKind::Throw(inner) => collect_wasm_assigned_names_expr(inner, names),
+        ExprKind::Call(callee, args, _) => {
+            collect_wasm_assigned_names_expr(callee, names);
+            for arg in args {
+                collect_wasm_assigned_names_expr(arg, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn wasm_fold_env_for_stmt(
+    snapshot: &FastMap<String, Value>,
+    stmt: &Stmt,
+) -> FastMap<String, Value> {
+    let mut env = snapshot.clone();
+    let mut assigned = Vec::new();
+    collect_wasm_assigned_names(stmt, &mut assigned);
+    for name in assigned {
+        env.remove(&name);
+    }
+    env
 }
 
 fn expr_uses_runtime_binding(e: &Expr, ctx: &CompilerContext) -> bool {
@@ -9492,13 +9525,6 @@ fn emit_i32_load_slot(out: &mut Vec<u8>, slot: i32) {
     emit_i32_const(out, slot);
     out.push(0x28); // i32.load
     out.push(0x02);
-    out.push(0x00);
-}
-
-fn emit_i32_load_slot_f64(out: &mut Vec<u8>, slot: i32) {
-    emit_i32_const(out, slot);
-    out.push(0x2B); // f64.load
-    out.push(0x03);
     out.push(0x00);
 }
 
