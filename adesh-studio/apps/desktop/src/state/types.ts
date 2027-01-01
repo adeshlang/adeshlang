@@ -18,6 +18,7 @@ import type { FolderAnalysis } from '../ipc/generated/FolderAnalysis';
 import type { BuildRunRecord } from '../ipc/generated/BuildRunRecord';
 import type { BoardProfile } from '../ipc/generated/BoardProfile';
 import type { TestRunReport } from '../ipc/generated/TestRunReport';
+import type { EngineComparison } from '../engines';
 
 export interface DiffState {
   readonly path: string;
@@ -74,6 +75,7 @@ export interface StudioState {
   readonly buildHistory: BuildRunRecord[];
   readonly boards: BoardProfile[];
   readonly testReport: TestRunReport | null;
+  readonly engines: EngineComparison | null;
   readonly git: GitStatus | null;
   readonly gitLog: GitCommit[];
   readonly gitDiff: DiffState | null;
@@ -87,7 +89,8 @@ export interface StudioState {
   readonly recents: RecentWorkspace[];
   readonly tools: ToolInfo[];
   readonly settings: Settings;
-  readonly operations: Readonly<Record<string, true>>;
+  /** True for a command that leaves the editor usable, such as a push. */
+  readonly operations: Readonly<Record<string, boolean>>;
   readonly error: string | null;
   readonly status: string;
   readonly readyMs: number | null;
@@ -118,6 +121,7 @@ export interface UiState {
   buildHistory: BuildRunRecord[];
   boards: BoardProfile[];
   testReport: TestRunReport | null;
+  engines: EngineComparison | null;
   git: GitStatus | null;
   gitLog: GitCommit[];
   gitDiff: DiffState | null;
@@ -129,6 +133,8 @@ export interface UiState {
   adob: AdobState | null;
   doctor: DoctorState | null;
   busy: boolean;
+  /** A background command is running; `busy` may be false. */
+  toolBusy: boolean;
   error: string | null;
   status: string;
   readyMs: number | null;

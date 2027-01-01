@@ -65,6 +65,7 @@ pub enum Action {
     Tools,
     Doctor,
     InspectAdob { entry_id: String, mode: AdobMode },
+    InspectIr { document_id: String, version: u32, stage: crate::ir_artifact::IrStage },
     InspectAdobHex { entry_id: String, #[ts(type = "number")] offset: u64, length: usize },
     ConnectAls,
     StopAls,
@@ -91,7 +92,14 @@ pub enum Action {
     ListSerialPorts,
     ListFlashers,
     FlashFirmware { request: FlashRequest },
-    AdiAgents,
+    AdiState,
+    AdiConnect { request: AdiConnectRequest },
+    AdiDisconnect { provider: String },
+    AdiAsk { request: AdiAskRequest },
+    AdiStop,
+    AdiChats,
+    AdiChat { id: String },
+    AdiDeleteChat { id: String },
     AdiRun { request: AdiActionRequest },
     ParseTestReport { raw_json: String },
     FindFiles { query: String },
@@ -157,6 +165,7 @@ pub enum Value {
     DoctorReport { text: String, env_json: String },
     AdobReport { path: String, mode: AdobMode, output: String },
     AdobHex { page: AdobHexPage },
+    IrArtifact { artifact: crate::ir_artifact::IrArtifact },
     Language { info: LanguageInfo },
     LanguageResult { #[ts(type = "unknown")] data: serde_json::Value },
     Locations { locations: Vec<SymbolLocation> },
@@ -167,7 +176,11 @@ pub enum Value {
     SerialPorts { ports: Vec<SerialPortInfo> },
     Flashers { flashers: Vec<FlasherInfo> },
     FlashOutput { result: FlashResult },
-    AdiAgents { agents: Vec<AdiAgentInfo> },
+    AdiState { state: AdiState },
+    AdiConnected { models: Vec<String>, error: Option<AdiFailure> },
+    AdiAsked { turn_id: String },
+    AdiChats { chats: Vec<AdiChatInfo> },
+    AdiChat { chat: AdiChat },
     AdiOutput { result: AdiActionResult },
     TestReport { report: crate::test_report::TestRunReport },
     Formatted { text: String },
@@ -286,6 +299,12 @@ pub struct Settings {
     pub fold_gutter: bool,
     #[serde(default)]
     pub show_whitespace: bool,
+    #[serde(default = "default_true")]
+    pub inlay_hints: bool,
+    #[serde(default = "default_true")]
+    pub inline_diagnostics: bool,
+    #[serde(default = "default_true")]
+    pub auto_start_als: bool,
     #[serde(default)]
     pub format_on_save: bool,
     #[serde(default)]
@@ -302,16 +321,6 @@ pub struct Settings {
     pub terminal_font_size: u16,
     #[serde(default = "default_true")]
     pub terminal_cursor_blink: bool,
-    #[serde(default = "default_ai_provider")]
-    pub ai_provider: String,
-    #[serde(default = "default_ai_model")]
-    pub ai_model: String,
-    #[serde(default = "default_ai_base_url")]
-    pub ai_base_url: String,
-    #[serde(default)]
-    pub ai_api_key_env: String,
-    #[serde(default = "default_ai_mode")]
-    pub ai_mode: String,
     #[serde(default = "default_ai_agent")]
     pub ai_default_agent: String,
     #[serde(default = "default_ai_temperature")]
@@ -322,10 +331,6 @@ pub struct Settings {
     pub ai_include_active_file: bool,
     #[serde(default = "default_true")]
     pub ai_include_diagnostics: bool,
-    #[serde(default = "default_true")]
-    pub ai_stream_output: bool,
-    #[serde(default)]
-    pub ai_allow_cloud_fallback: bool,
     #[serde(default)]
     pub ai_custom_instructions: String,
     #[serde(default = "default_ai_panel_width")]
@@ -337,10 +342,6 @@ fn default_auto_save_delay_ms() -> u32 { 1000 }
 fn default_true() -> bool { true }
 fn default_line_height() -> f32 { 1.55 }
 fn default_terminal_font_size() -> u16 { 13 }
-fn default_ai_provider() -> String { "ollama".into() }
-fn default_ai_model() -> String { "adesh-coder-0.5b-q4_0".into() }
-fn default_ai_base_url() -> String { "http://localhost:11434".into() }
-fn default_ai_mode() -> String { "local".into() }
 fn default_ai_agent() -> String { "syntax".into() }
 fn default_ai_temperature() -> f32 { 0.2 }
 fn default_ai_max_tokens() -> u32 { 2048 }
@@ -384,6 +385,9 @@ impl Default for Settings {
             auto_close_brackets: true,
             fold_gutter: true,
             show_whitespace: false,
+            inlay_hints: true,
+            inline_diagnostics: true,
+            auto_start_als: true,
             format_on_save: false,
             trim_trailing_whitespace_on_save: false,
             insert_final_newline_on_save: false,
@@ -392,18 +396,11 @@ impl Default for Settings {
             show_status_bar: true,
             terminal_font_size: 13,
             terminal_cursor_blink: true,
-            ai_provider: "ollama".into(),
-            ai_model: "adesh-coder-0.5b-q4_0".into(),
-            ai_base_url: "http://localhost:11434".into(),
-            ai_api_key_env: String::new(),
-            ai_mode: "local".into(),
-            ai_default_agent: "syntax".into(),
+            ai_default_agent: String::new(),
             ai_temperature: 0.2,
             ai_max_tokens: 2048,
             ai_include_active_file: true,
             ai_include_diagnostics: true,
-            ai_stream_output: true,
-            ai_allow_cloud_fallback: false,
             ai_custom_instructions: String::new(),
             ai_panel_width: 360,
         }
@@ -449,6 +446,8 @@ pub enum RunMode {
     BuildDev,
     Check,
     Test,
+    /// `adesh test --format json`, for the Test Explorer.
+    TestReport,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -507,19 +506,128 @@ pub struct AdiAgentInfo {
     pub responsibility: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AdiKey { Saved, Environment, Missing, NotNeeded }
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AdiProvider {
+    pub id: String,
+    pub kind: String,
+    pub local: bool,
+    pub base_url: Option<String>,
+    pub api_key_env: Option<String>,
+    pub key: AdiKey,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AdiModel {
+    pub alias: String,
+    pub provider: String,
+    pub model: String,
+}
+
+/// What `adesh ai editor state` reports. ADI's own configuration is the only
+/// copy of the setup, so the command line and Studio always agree.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AdiState {
+    pub configured: bool,
+    pub mode: String,
+    pub current_provider: Option<String>,
+    pub current_model: Option<String>,
+    pub providers: Vec<AdiProvider>,
+    pub models: Vec<AdiModel>,
+    pub agents: Vec<AdiAgentInfo>,
+}
+
+/// An API key on its way to ADI's key file. It is never logged or sent back.
+#[derive(Clone, Serialize, Deserialize, TS)]
+pub struct ApiKey(pub String);
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ApiKey([hidden])") }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AdiConnectRequest {
+    pub provider: String,
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+    pub api_key: Option<ApiKey>,
+    pub api_key_env: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AdiFailure {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AdiAttachment {
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct AdiAskRequest {
+    pub prompt: String,
+    pub chat: Option<String>,
+    pub agent: Option<String>,
+    pub attachments: Vec<AdiAttachment>,
+    /// Keep only this many earlier messages, to ask an earlier question again.
+    pub keep_messages: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AdiTurnEvent {
+    Started { session: String, title: String, shortened: Vec<String> },
+    Delta { text: String },
+    Done {
+        text: String,
+        provider: String,
+        model: String,
+        prompt_tokens: Option<u32>,
+        completion_tokens: Option<u32>,
+        cut_off: bool,
+    },
+    Error { code: String, message: String },
+    Stopped,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AdiChatInfo {
+    pub id: String,
+    pub title: String,
+    pub updated_at: String,
+    pub messages: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AdiChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AdiChat {
+    pub id: String,
+    pub title: String,
+    pub agent: Option<String>,
+    pub messages: Vec<AdiChatMessage>,
+}
+
+/// A tool of `adesh ai` that answers with text, such as an index or a scan.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct AdiActionRequest {
     pub kind: String,
-    pub prompt: String,
     pub file_path: Option<String>,
-    pub agent: Option<String>,
     pub subcommand: Option<String>,
     pub stage: Option<String>,
-    pub mode: Option<String>,
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    pub base_url: Option<String>,
-    pub api_key_env: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -800,6 +908,7 @@ pub enum StudioEvent {
     Diagnostics { session_id: String, uri: String, version: Option<u32>, diagnostics: Vec<Diagnostic> },
     LanguageStopped { session_id: String, message: String },
     Output { job_id: String, stream: String, text: String, truncated: bool },
+    AdiTurn { turn_id: String, event: AdiTurnEvent },
     JobFinished { job_id: String, exit_code: Option<i32>, cancelled: bool, timed_out: bool, wall_duration_ms: f64 },
 }
 

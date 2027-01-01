@@ -2,7 +2,7 @@ use crate::{EventSink, process::ManagedChild};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::{AtomicU64, AtomicBool, Ordering}},
     time::Duration,
 };
@@ -14,12 +14,16 @@ use tokio::{
 };
 
 const MAX_MESSAGE: usize = 8 * 1024 * 1024;
+/// The server's own diagnostics per file. Quick fixes are derived from their
+/// `code` and `data`, which the editor never sees, so they are sent back verbatim.
+type RawDiagnostics = Arc<Mutex<HashMap<PathBuf, Vec<Value>>>>;
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<StudioResult<Value>>>>>;
 
 pub struct LanguageSession {
     pub info: LanguageInfo,
     writer: Arc<AsyncMutex<ChildStdin>>,
     pending: Pending,
+    raw_diagnostics: RawDiagnostics,
     sequence: AtomicU64,
     stop: watch::Sender<bool>,
     stopped: Arc<AtomicBool>,
@@ -34,11 +38,13 @@ pub fn file_uri(path: &Path) -> StudioResult<String> {
         .map_err(|_| StudioError::new("invalid_uri", "File path cannot be represented as an LSP URI."))
 }
 
+fn uri_path(uri: &str) -> Option<PathBuf> {
+    let parsed = url::Url::parse(uri).ok().filter(|u| u.scheme() == "file")?;
+    Some(dunce::simplified(&parsed.to_file_path().ok()?).to_path_buf())
+}
+
 pub fn uri_to_relative(root: &Path, uri: &str) -> Option<String> {
-    let parsed = url::Url::parse(uri).ok()?;
-    if parsed.scheme() != "file" { return None; }
-    let raw = parsed.to_file_path().ok()?;
-    let target = dunce::simplified(&raw);
+    let target = uri_path(uri)?;
     let base = dunce::simplified(root);
     let rel = target.strip_prefix(base).ok()?;
     let text = rel.to_string_lossy().replace('\\', "/");
@@ -115,6 +121,8 @@ impl LanguageSession {
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let id = uuid::Uuid::new_v4().to_string();
         let stopped = Arc::new(AtomicBool::new(false));
+        let raw_diagnostics: RawDiagnostics = Arc::default();
+        let read_diagnostics = raw_diagnostics.clone();
         let read_pending = pending.clone();
         let read_writer = writer.clone();
         let read_sink = sink.clone();
@@ -140,6 +148,9 @@ impl LanguageSession {
                     let params = &message["params"];
                     let Some(uri) = params["uri"].as_str().filter(|s| s.len() <= 16_384) else { continue; };
                     let Some(items) = params["diagnostics"].as_array() else { continue; };
+                    if let Some(path) = uri_path(uri) {
+                        read_diagnostics.lock().expect("diagnostics lock").insert(path, items.iter().take(2000).cloned().collect());
+                    }
                     let diagnostics = items.iter().take(2000).filter_map(|v| serde_json::from_value::<Diagnostic>(v.clone()).ok())
                         .map(|mut d| { if d.message.len() > 4096 { d.message = d.message.chars().take(1024).collect(); } d }).collect();
                     read_sink(StudioEvent::Diagnostics {
@@ -176,13 +187,13 @@ impl LanguageSession {
         });
         let mut session = Self {
             info: LanguageInfo { session_id: id, name: "ALS".into(), version: None, sync_kind: 0, capabilities: json!({}) },
-            writer, pending, sequence: AtomicU64::new(1), stop, stopped,
+            writer, pending, raw_diagnostics, sequence: AtomicU64::new(1), stop, stopped,
         };
         let initialized = session.request("initialize", json!({
             "processId":std::process::id(), "rootUri":file_uri(root)?,
             "capabilities":{"general":{"positionEncodings":["utf-16"]},"textDocument":{
                 "hover":{"contentFormat":["plaintext","markdown"]},
-                "completion":{"completionItem":{"snippetSupport":false}},
+                "completion":{"completionItem":{"snippetSupport":true,"documentationFormat":["markdown","plaintext"]}},
                 "publishDiagnostics":{"versionSupport":true}
             }},
             "initializationOptions":{"codeLens":{"enabled":false}},
@@ -240,7 +251,7 @@ impl LanguageSession {
 
     pub async fn open(&self, path: &Path, document: &DocumentSnapshot) -> StudioResult<()> {
         self.notify("textDocument/didOpen", json!({"textDocument":{
-            "uri":file_uri(path)?,"languageId":"adesh","version":document.version,"text":document.text
+            "uri":file_uri(path)?,"languageId":if path.extension().is_some_and(|e| e == "adl") { "adl" } else { "adesh" },"version":document.version,"text":document.text
         }})).await
     }
 
@@ -251,6 +262,7 @@ impl LanguageSession {
     }
 
     pub async fn close(&self, path: &Path) -> StudioResult<()> {
+        self.raw_diagnostics.lock().expect("diagnostics lock").remove(dunce::simplified(path));
         self.notify("textDocument/didClose", json!({"textDocument":{"uri":file_uri(path)?}})).await
     }
 
@@ -299,6 +311,14 @@ impl LanguageSession {
         })).await
     }
 
+    fn diagnostics_in(&self, path: &Path, start_line: u32, end_line: u32) -> Value {
+        let known = self.raw_diagnostics.lock().expect("diagnostics lock");
+        known.get(dunce::simplified(path)).into_iter().flatten().filter(|d| {
+            let (start, end) = (d["range"]["start"]["line"].as_u64(), d["range"]["end"]["line"].as_u64());
+            start.is_some_and(|line| line <= end_line.into()) && end.is_some_and(|line| line >= start_line.into())
+        }).cloned().collect()
+    }
+
     pub async fn code_actions(
         &self,
         path: &Path,
@@ -313,7 +333,7 @@ impl LanguageSession {
                 "start": { "line": start_line, "character": start_character },
                 "end": { "line": end_line, "character": end_character }
             },
-            "context": { "diagnostics": [] }
+            "context": { "diagnostics": self.diagnostics_in(path, start_line, end_line) }
         })).await
     }
 

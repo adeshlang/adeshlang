@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseAdiSegments } from './adiBlocks';
+import { parseAdiSegments } from './blocks';
 
 describe('parseAdiSegments', () => {
   it('separates prose and fenced code blocks cleanly', () => {

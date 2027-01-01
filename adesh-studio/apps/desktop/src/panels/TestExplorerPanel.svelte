@@ -4,67 +4,37 @@
   interface Props {
     report: TestRunReport | null;
     running: boolean;
+    canRun: boolean;
     trusted: boolean;
-    hasActiveDoc: boolean;
     onrun: () => void;
-    onparseoutput: () => void;
+    onopen: (name: string) => void;
   }
-
-  let { report, running, trusted, hasActiveDoc, onrun, onparseoutput }: Props = $props();
-
-  function statusClass(status: string): string {
-    if (status === 'passed') return 'ok';
-    if (status === 'failed') return 'err';
-    return 'warn';
-  }
+  let { report, running, canRun, trusted, onrun, onopen }: Props = $props();
+  let failedOnly = $state(false);
+  let shown = $derived(report?.tests.filter(t => !failedOnly || t.status === 'failed') ?? []);
+  const marks: Record<string, string> = { passed: '✓', failed: '✕', skipped: '–', unknown: '?' };
+  const time = (ms: number | null) => ms === null ? '' : `${ms.toFixed(ms < 10 ? 1 : 0)} ms`;
 </script>
 
-<div class="history-list" aria-label="Test Explorer">
-  <div class="problem-row" style="justify-content: space-between; gap: 8px;">
-    <div style="display: flex; align-items: center; gap: 8px;">
-      {#if report}
-        <span class="count ok">Passed {report.passed}</span>
-        <span class={["count", report.failed > 0 ? 'err' : 'ok']}>Failed {report.failed}</span>
-        <span class="count warn">Skipped {report.skipped}</span>
-        {#if !report.schema_version}
-          <span class="panel-caption">unversioned JSON</span>
-        {/if}
-      {:else}
-        <span class="panel-caption">No structured test report loaded yet.</span>
-      {/if}
-    </div>
-    <div style="display: flex; align-items: center; gap: 6px;">
-      <button class="subtle-button" disabled={!trusted || !hasActiveDoc || running} onclick={onrun}>Run Tests</button>
-      <button class="subtle-button" disabled={running} onclick={onparseoutput}>Parse Output JSON</button>
-    </div>
+<div class="tests-panel" aria-label="Test Explorer">
+  <div class="engines-head">
+    {#if report}
+      <strong class={['engines-verdict', report.failed ? 'differ' : 'agree']} role="status">{report.failed ? `${report.failed} of ${report.total} failed` : `${report.passed} passed`}</strong>
+      {#if report.skipped}<span class="panel-caption">{report.skipped} skipped</span>{/if}
+      {#if report.failed}<label class="tests-filter"><input type="checkbox" bind:checked={failedOnly} /> Failed only</label>{/if}
+    {:else if running}<span class="panel-caption">Running tests…</span>
+    {:else}<span class="panel-caption">{trusted ? 'Runs every test fn in the saved file.' : 'Trust the workspace to run tests.'}</span>{/if}
+    <button class="subtle-button" disabled={!canRun || running} onclick={onrun}>Run tests</button>
   </div>
-
-  {#if report && report.tests.length}
-    <div role="list" aria-label="Test cases">
-      {#each report.tests as test (`${test.name}-${test.status}`)}
-        <div class="problem-row" role="listitem" style="flex-direction: column; align-items: flex-start; gap: 2px;">
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span class={["count", statusClass(test.status)]}>{test.status}</span>
-            <strong>{test.name}</strong>
-            {#if test.duration_ms !== null}
-              <span class="panel-caption">{test.duration_ms.toFixed(1)} ms</span>
-            {/if}
-            {#if test.file}
-              <span class="panel-caption">{test.file}{test.line ? `:${test.line}` : ''}</span>
-            {/if}
-          </div>
-          {#if test.message}
-            <span class="panel-caption">{test.message}</span>
-          {/if}
-        </div>
-      {/each}
-    </div>
-  {:else if !report}
-    <p class="panel-empty">
-      Run <code>adesh test</code> on an open <code>.adesh</code> file, or parse JSON output from the Output panel.
-      Source locations are shown only when reported upstream.
-    </p>
-  {:else}
-    <p class="panel-empty">Test report contained 0 test cases.</p>
-  {/if}
+  {#each shown as test (test.name)}
+    <button class="problem-row test-row" onclick={() => onopen(test.name)} title="Go to test">
+      <span class={['test-mark', test.status]} aria-label={test.status}>{marks[test.status]}</span>
+      <span class="problem-message"><strong>{test.name}</strong>
+        {#if test.message}<small class="test-message">{test.message}</small>{/if}
+        {#if test.backends.length > 1}<small>{#each test.backends as b}<span class={['test-backend', b.status]}>{marks[b.status]} {b.backend} {time(b.duration_ms)}</span>{/each}</small>{/if}
+      </span>
+      <span>{time(test.duration_ms)}</span>
+    </button>
+  {/each}
+  {#if report && !report.tests.length}<p class="panel-empty">The file has no <code>test fn</code>.</p>{/if}
 </div>

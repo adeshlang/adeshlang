@@ -1,105 +1,175 @@
-use std::path::Path;
-use std::process::Command;
+//! Runs `adesh ai`. Prompts, files and keys go through stdin, never through
+//! arguments, which every program on the computer can read.
+
+use crate::process::{ManagedChild, read_capped, strip_ansi};
+use serde::Serialize;
+use std::{ffi::OsString, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::Duration};
 use studio_core::{
     StudioError, StudioResult,
-    contracts::{AdiActionRequest, AdiActionResult, AdiAgentInfo},
+    contracts::{AdiActionRequest, AdiActionResult, AdiAskRequest, AdiChat, AdiChatInfo, AdiConnectRequest, AdiFailure, AdiState, AdiTurnEvent, Settings},
 };
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-pub fn builtin_agents() -> Vec<AdiAgentInfo> {
-    vec![
-        AdiAgentInfo {
-            id: "architect".into(),
-            name: "Architect".into(),
-            responsibility: "Language architecture, compiler organization, and project structure.".into(),
-        },
-        AdiAgentInfo {
-            id: "syntax".into(),
-            name: "Syntax".into(),
-            responsibility: "Syntax, types, functions, classes, objects, modules, and stdlib APIs.".into(),
-        },
-        AdiAgentInfo {
-            id: "compiler".into(),
-            name: "Compiler".into(),
-            responsibility: "Compiler internals: AST, HIR, MIR, LIR, VIR, SSA, optimize, regalloc, link.".into(),
-        },
-        AdiAgentInfo {
-            id: "debugger".into(),
-            name: "Debugger".into(),
-            responsibility: "Compilation failures, runtime errors, and incorrect program behavior.".into(),
-        },
-        AdiAgentInfo {
-            id: "memory-safety".into(),
-            name: "Memory Safety".into(),
-            responsibility: "Ownership, borrowing, allocation, ARC, and unsafe operations.".into(),
-        },
-        AdiAgentInfo {
-            id: "async".into(),
-            name: "Async".into(),
-            responsibility: "Futures, async execution, cancellation, channels, and concurrency.".into(),
-        },
-    ]
+const MAX_OUTPUT: usize = 8 * 1024 * 1024;
+const MAX_PROMPT: usize = 32 * 1024;
+const MAX_ATTACHMENTS: usize = 2 * 1024 * 1024;
+const QUICK: Duration = Duration::from_secs(20);
+/// Longer than ADI waits for a provider, so its own explanation arrives.
+const CONNECT: Duration = Duration::from_secs(75);
+const TOOL: Duration = Duration::from_secs(600);
+
+pub type TurnSink = Arc<dyn Fn(AdiTurnEvent) + Send + Sync>;
+
+/// Stops the work it was given to.
+#[derive(Clone, Default)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn stop(&self) { self.0.store(true, Ordering::Release); }
+    async fn requested(&self) {
+        while !self.0.load(Ordering::Acquire) { tokio::time::sleep(Duration::from_millis(30)).await; }
+    }
+}
+
+struct Finished { ok: bool, code: Option<i32>, stdout: String, stderr: String }
+
+async fn run(bin: &Path, root: &Path, args: &[String], input: &[u8], limit: Duration, stop: &Stop) -> StudioResult<Finished> {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    let mut child = ManagedChild::spawn_inheriting(bin, root, &args).await?;
+    let mut stdin = child.child.stdin.take().expect("piped stdin");
+    let mut stdout = child.child.stdout.take().expect("piped stdout");
+    let mut stderr = child.child.stderr.take().expect("piped stderr");
+    let work = async {
+        let write = async { let _ = stdin.write_all(input).await; drop(stdin); };
+        let ((), (out, cut), (err, _)) = tokio::join!(write, read_capped(&mut stdout, MAX_OUTPUT), read_capped(&mut stderr, MAX_OUTPUT));
+        let status = child.child.wait().await?;
+        if cut { return Err(StudioError::new("resource_limit", "ADI answered with more than 8 MiB.")); }
+        let text = |bytes: &[u8]| strip_ansi(&String::from_utf8_lossy(bytes));
+        Ok(Finished { ok: status.success(), code: status.code(), stdout: text(&out), stderr: text(&err) })
+    };
+    let result = tokio::select! {
+        result = work => result,
+        () = tokio::time::sleep(limit) => Err(StudioError::new("timeout", format!("ADI did not answer within {} seconds.", limit.as_secs()))),
+        () = stop.requested() => Err(StudioError::new("cancelled", "Stopped.")),
+    };
+    if result.is_err() { child.kill_tree(); }
+    result
+}
+
+/// Runs one `adesh ai editor` request and reads its JSON answer.
+async fn editor<T: serde::de::DeserializeOwned>(bin: &Path, root: &Path, args: &[&str], input: &impl Serialize, limit: Duration) -> StudioResult<T> {
+    let args: Vec<String> = ["ai", "editor"].iter().chain(args).map(ToString::to_string).collect();
+    let input = serde_json::to_vec(input).expect("plain data");
+    let done = run(bin, root, &args, &input, limit, &Stop::default()).await?;
+    if !done.ok { return Err(failure(&done.stderr)); }
+    serde_json::from_str(&done.stdout).map_err(|_| outdated())
+}
+
+fn outdated() -> StudioError {
+    StudioError::new("unsupported_capability", "The installed adesh is too old for this ADI panel. Update the toolchain.")
+}
+
+fn failure(stderr: &str) -> StudioError {
+    if stderr.contains("editor") || stderr.contains("unrecognized") { return outdated(); }
+    let message = stderr.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("ADI stopped without an explanation.");
+    StudioError::new("adi_error", message.trim().trim_start_matches("error: "))
+}
+
+pub async fn state(bin: &Path, root: &Path) -> StudioResult<AdiState> { editor(bin, root, &["state"], &(), QUICK).await }
+
+pub async fn connect(bin: &Path, root: &Path, request: &AdiConnectRequest) -> StudioResult<(Vec<String>, Option<AdiFailure>)> {
+    #[derive(serde::Deserialize)]
+    struct Answer { #[serde(default)] models: Vec<String>, error: Option<AdiFailure> }
+    if request.api_key_env.as_deref().is_some_and(|name| !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+        return Err(StudioError::new("invalid_request", "A variable name has only letters, digits and underscores."));
+    }
+    let answer: Answer = editor(bin, root, &["connect"], request, CONNECT).await?;
+    Ok((answer.models, answer.error))
+}
+
+pub async fn disconnect(bin: &Path, root: &Path, provider: &str) -> StudioResult<()> {
+    simple(bin, root, &["providers", "remove", identifier(provider)?]).await
+}
+
+pub async fn chats(bin: &Path, root: &Path) -> StudioResult<Vec<AdiChatInfo>> { editor(bin, root, &["sessions"], &(), QUICK).await }
+
+pub async fn chat(bin: &Path, root: &Path, id: &str) -> StudioResult<AdiChat> { editor(bin, root, &["session", identifier(id)?], &(), QUICK).await }
+
+pub async fn delete_chat(bin: &Path, root: &Path, id: &str) -> StudioResult<()> {
+    simple(bin, root, &["sessions", "delete", identifier(id)?]).await
+}
+
+async fn simple(bin: &Path, root: &Path, args: &[&str]) -> StudioResult<()> {
+    let args: Vec<String> = ["ai"].iter().chain(args).map(ToString::to_string).collect();
+    let done = run(bin, root, &args, &[], QUICK, &Stop::default()).await?;
+    if done.ok { Ok(()) } else { Err(failure(&done.stderr)) }
+}
+
+fn identifier(id: &str) -> StudioResult<&str> {
+    let safe = !id.is_empty() && !id.starts_with('-') && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if safe { Ok(id) } else { Err(StudioError::new("invalid_request", "That is not a valid ADI identifier.")) }
+}
+
+/// Starts one answer. Events arrive in order and end with exactly one of
+/// `Done`, `Error` or `Stopped`.
+pub async fn ask(bin: &Path, root: &Path, request: AdiAskRequest, settings: &Settings, sink: TurnSink) -> StudioResult<Stop> {
+    if request.prompt.trim().is_empty() { return Err(StudioError::new("invalid_request", "Type a question first.")); }
+    if request.prompt.len() > MAX_PROMPT { return Err(StudioError::new("resource_limit", "A question can be at most 32 KiB. Attach long text as a file.")); }
+    if request.attachments.len() > 8 || request.attachments.iter().map(|a| a.text.len()).sum::<usize>() > MAX_ATTACHMENTS {
+        return Err(StudioError::new("resource_limit", "Attach at most 8 items and 2 MiB."));
+    }
+    let input = serde_json::to_vec(&serde_json::json!({
+        "prompt": request.prompt,
+        "session": request.chat,
+        "agent": request.agent,
+        "instructions": settings.ai_custom_instructions,
+        "temperature": settings.ai_temperature,
+        "max_tokens": settings.ai_max_tokens,
+        "attachments": request.attachments,
+        "keep_messages": request.keep_messages,
+    })).expect("plain data");
+    let args = ["ai", "editor", "turn"].map(OsString::from);
+    let mut child = ManagedChild::spawn_inheriting(bin, root, &args).await?;
+    let stop = Stop::default();
+    let requested = stop.clone();
+    tokio::spawn(async move {
+        let mut stdin = child.child.stdin.take().expect("piped stdin");
+        let mut lines = BufReader::new(child.child.stdout.take().expect("piped stdout")).lines();
+        let mut stderr = child.child.stderr.take().expect("piped stderr");
+        let stream = async {
+            let _ = stdin.write_all(&input).await;
+            drop(stdin);
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(event) = serde_json::from_str::<AdiTurnEvent>(&line) else { continue };
+                if matches!(event, AdiTurnEvent::Done { .. } | AdiTurnEvent::Error { .. }) { return Some(event); }
+                sink(event);
+            }
+            None
+        };
+        let last = tokio::select! {
+            (last, (err, _)) = async { tokio::join!(stream, read_capped(&mut stderr, 64 * 1024)) } => last.unwrap_or_else(|| {
+                let error = failure(&strip_ansi(&String::from_utf8_lossy(&err)));
+                AdiTurnEvent::Error { code: error.code, message: error.message }
+            }),
+            () = requested.requested() => AdiTurnEvent::Stopped,
+        };
+        child.kill_tree();
+        let _ = child.child.wait().await;
+        sink(last);
+    });
+    Ok(stop)
 }
 
 fn build_adi_args(req: &AdiActionRequest) -> StudioResult<Vec<String>> {
     let mut args = vec!["ai".to_string()];
-    let prompt = req.prompt.trim();
     let file = req.file_path.as_deref().map(str::trim).filter(|s| !s.is_empty());
 
     match req.kind.as_str() {
-        "status" => args.push("status".into()),
-        "current" => args.push("current".into()),
-        "mode" => {
-            args.push("mode".into());
-            if let Some(m) = req.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                args.push(m.into());
-            }
-        }
-        "setup" => {
-            args.push("setup".into());
-            if let Some(p) = req.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                args.push("--provider".into());
-                args.push(p.into());
-            }
-            if let Some(m) = req.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                args.push("--model".into());
-                args.push(m.into());
-            }
-            if let Some(url) = req.base_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                args.push("--base-url".into());
-                args.push(url.into());
-            }
-            if let Some(env_name) = req.api_key_env.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if !env_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                    return Err(StudioError::new("invalid_request", "API key environment variable name must contain only letters, digits, and underscores."));
-                }
-                args.push("--api-key-env".into());
-                args.push(env_name.into());
-            }
-        }
-        "chat" | "generate" => {
-            if prompt.is_empty() {
-                return Err(StudioError::new("invalid_request", "Enter a prompt for ADI."));
-            }
-            args.push("generate".into());
-            args.push(prompt.into());
-        }
-        "explain" | "diagnose" | "fix" | "review" | "optimize" | "refactor" | "document" => {
+        "diagnose" => {
             let f = file.ok_or_else(|| StudioError::new("invalid_request", format!("Open a file in the editor before running `adesh ai {}`.", req.kind)))?;
             args.push(req.kind.clone());
             args.push(f.into());
-        }
-        "agent" => {
-            let agent = req.agent.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("syntax");
-            if !builtin_agents().iter().any(|a| a.id == agent) {
-                return Err(StudioError::new("invalid_request", format!("Unknown ADI agent: {agent}")));
-            }
-            if prompt.is_empty() {
-                return Err(StudioError::new("invalid_request", "Enter a task or question for the ADI agent."));
-            }
-            args.push("agent".into());
-            args.push("exec".into());
-            args.push(agent.into());
-            args.push(prompt.into());
         }
         "intel" => {
             let sub = req.subcommand.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("explain");
@@ -130,76 +200,21 @@ fn build_adi_args(req: &AdiActionRequest) -> StudioResult<Vec<String>> {
                 args.push(f.into());
             }
         }
-        "project_analyze" => {
-            args.push("project".into());
-            args.push("analyze".into());
-        }
         "knowledge_status" => {
             args.push("knowledge".into());
             args.push("status".into());
-        }
-        "memory_show" => {
-            args.push("memory".into());
-            args.push("show".into());
         }
         "index_status" => {
             args.push("index".into());
             args.push("status".into());
         }
-        "sessions_list" => {
-            args.push("sessions".into());
-            args.push("list".into());
-        }
-        "dashboard" => args.push("dashboard".into()),
-        "agent_list" => { args.push("agent".into()); args.push("list".into()); }
-        "agent_checkpoints" => { args.push("agent".into()); args.push("checkpoints".into()); }
-        "workflow_list" => { args.push("workflow".into()); args.push("list".into()); }
-        "workflow_run" => {
-            if prompt.is_empty() { return Err(StudioError::new("invalid_request", "Enter a workflow task.")); }
-            let wf = req.subcommand.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("engineer");
-            args.push("workflow".into()); args.push("run".into()); args.push(wf.into()); args.push(prompt.into());
-        }
-        "orchestrate" => {
-            if prompt.is_empty() { return Err(StudioError::new("invalid_request", "Enter a task to orchestrate.")); }
-            args.push("orchestrate".into()); args.push(prompt.into());
-        }
         "project_map" => { args.push("project".into()); args.push("map".into()); }
-        "project_understand" => { args.push("project".into()); args.push("understand".into()); }
-        "project_plan" => { args.push("project".into()); args.push("plan".into()); }
         "knowledge_index" => { args.push("knowledge".into()); args.push("index".into()); }
-        "knowledge_search" => {
-            if prompt.is_empty() { return Err(StudioError::new("invalid_request", "Enter a knowledge search query.")); }
-            args.push("knowledge".into()); args.push("search".into()); args.push(prompt.into());
-        }
         "rag_status" => { args.push("rag".into()); args.push("status".into()); }
         "rag_index" => { args.push("rag".into()); args.push("index".into()); }
-        "rag_search" => {
-            if prompt.is_empty() { return Err(StudioError::new("invalid_request", "Enter a RAG search query.")); }
-            args.push("rag".into()); args.push("search".into()); args.push(prompt.into());
-        }
-        "memory_stats" => { args.push("memory".into()); args.push("stats".into()); }
-        "memory_search" => {
-            if prompt.is_empty() { return Err(StudioError::new("invalid_request", "Enter a memory search query.")); }
-            args.push("memory".into()); args.push("search".into()); args.push(prompt.into());
-        }
         "index_update" => { args.push("index".into()); args.push("update".into()); }
         "index_deps" => { args.push("index".into()); args.push("deps".into()); }
-        "index_calls" => { args.push("index".into()); args.push("calls".into()); }
-        "index_search" => {
-            if prompt.is_empty() { return Err(StudioError::new("invalid_request", "Enter a symbol or code index query.")); }
-            args.push("index".into()); args.push("search".into()); args.push(prompt.into());
-        }
-        "permissions_show" => { args.push("permissions".into()); args.push("show".into()); }
-        "change_list" => { args.push("change".into()); args.push("list".into()); }
-        "audit" => args.push("audit".into()),
-        "stats" => args.push("stats".into()),
         "usage" => args.push("usage".into()),
-        "cost" => args.push("cost".into()),
-        "bench" => args.push("bench".into()),
-        "providers_list" => { args.push("providers".into()); args.push("list".into()); }
-        "models_list" => { args.push("models".into()); args.push("list".into()); }
-        "mcp_list" => { args.push("mcp".into()); args.push("list".into()); }
-        "a2a_card" => { args.push("a2a".into()); args.push("card".into()); }
         other => {
             return Err(StudioError::new("invalid_request", format!("Unsupported ADI action: {other}")));
         }
@@ -207,29 +222,13 @@ fn build_adi_args(req: &AdiActionRequest) -> StudioResult<Vec<String>> {
     Ok(args)
 }
 
-pub fn run_adi(adesh_bin: &Path, workspace_root: &Path, req: &AdiActionRequest) -> StudioResult<AdiActionResult> {
-    let args = build_adi_args(req)?;
-    let command_display = format!("adesh {}", args.join(" "));
-    let output = Command::new(adesh_bin)
-        .args(&args)
-        .current_dir(workspace_root)
-        .output()
-        .map_err(|e| StudioError::new("process_error", format!("Failed to invoke adesh ai: {e}")))?;
-
-    let mut combined = String::new();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stdout.is_empty() { combined.push_str(&stdout); }
-    if !stderr.is_empty() {
-        if !combined.is_empty() && !combined.ends_with('\n') { combined.push('\n'); }
-        combined.push_str(&stderr);
-    }
-    Ok(AdiActionResult {
-        command: command_display,
-        exit_code: output.status.code(),
-        ok: output.status.success(),
-        output: combined,
-    })
+/// Runs one text tool. `adesh ai diagnose` fails when it finds problems, so a
+/// failure is an answer and not an error here.
+pub async fn run_tool(bin: &Path, root: &Path, request: &AdiActionRequest, stop: &Stop) -> StudioResult<AdiActionResult> {
+    let args = build_adi_args(request)?;
+    let done = run(bin, root, &args, &[], TOOL, stop).await?;
+    let output = [done.stdout.trim(), done.stderr.trim()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+    Ok(AdiActionResult { command: format!("adesh {}", args.join(" ")), exit_code: done.code, ok: done.ok, output })
 }
 
 #[cfg(test)]
@@ -237,53 +236,56 @@ mod tests {
     use super::*;
 
     fn req(kind: &str) -> AdiActionRequest {
-        AdiActionRequest {
-            kind: kind.into(),
-            prompt: String::new(),
-            file_path: None,
-            agent: None,
-            subcommand: None,
-            stage: None,
-            mode: None,
-            provider: None,
-            model: None,
-            base_url: None,
-            api_key_env: None,
-        }
+        AdiActionRequest { kind: kind.into(), file_path: None, subcommand: None, stage: None }
     }
 
     #[test]
-    fn builds_safe_adi_arguments_for_agents_intel_and_setup() {
-        let mut agent_req = req("agent");
-        agent_req.agent = Some("compiler".into());
-        agent_req.prompt = "check main.adesh".into();
-        let args = build_adi_args(&agent_req).unwrap();
-        assert_eq!(args, vec!["ai", "agent", "exec", "compiler", "check main.adesh"]);
-
-        let mut intel_req = req("intel");
-        intel_req.subcommand = Some("ir".into());
-        intel_req.stage = Some("ssa".into());
-        intel_req.file_path = Some("main.adesh".into());
-        let args2 = build_adi_args(&intel_req).unwrap();
-        assert_eq!(args2, vec!["ai", "intel", "ir", "ssa", "main.adesh"]);
-
-        let mut setup_req = req("setup");
-        setup_req.provider = Some("openai".into());
-        setup_req.model = Some("gpt-4.1".into());
-        setup_req.api_key_env = Some("BAD;ENV".into());
-        assert!(build_adi_args(&setup_req).is_err());
-
-        setup_req.api_key_env = Some("OPENAI_API_KEY".into());
-        let args3 = build_adi_args(&setup_req).unwrap();
-        assert!(args3.contains(&"OPENAI_API_KEY".to_string()));
-    }
-
-    #[test]
-    fn rejects_unknown_agents_and_missing_file_for_diagnose() {
-        let mut bad_agent = req("agent");
-        bad_agent.agent = Some("evil-agent".into());
-        bad_agent.prompt = "hi".into();
-        assert!(build_adi_args(&bad_agent).is_err());
+    fn builds_tool_arguments_and_refuses_unknown_ones() {
+        let mut ir = req("intel");
+        ir.subcommand = Some("ir".into());
+        ir.stage = Some("ssa".into());
+        ir.file_path = Some("main.adesh".into());
+        assert_eq!(build_adi_args(&ir).unwrap(), ["ai", "intel", "ir", "ssa", "main.adesh"]);
         assert!(build_adi_args(&req("diagnose")).is_err());
+        assert!(build_adi_args(&req("setup")).is_err());
+        assert!(identifier("--yes").is_err() && identifier("../x").is_err() && identifier("openai").is_ok());
+    }
+
+    #[test]
+    fn a_key_is_hidden_from_debug_output() {
+        let key = studio_core::contracts::ApiKey("sk-secret".into());
+        assert!(!format!("{key:?}").contains("sk-secret"));
+    }
+
+    /// Stands in for `adesh`, so stopping and crashing are tested without a provider.
+    #[cfg(unix)]
+    async fn answer(script: &str, stop_after_first: bool) -> Vec<AdiTurnEvent> {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let bin = folder.path().join("adesh");
+        std::fs::write(&bin, format!("#!/bin/sh\ncat > /dev/null\n{script}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+        let request = AdiAskRequest { prompt: "hi".into(), chat: None, agent: None, attachments: vec![], keep_messages: None };
+        let stop = ask(&bin, folder.path(), request, &Settings::default(), Arc::new(move |e| { let _ = send.send(e); })).await.unwrap();
+        let mut events = Vec::new();
+        while let Some(event) = tokio::time::timeout(Duration::from_secs(10), receive.recv()).await.expect("an end event") {
+            events.push(event);
+            if stop_after_first { stop.stop(); }
+        }
+        events
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_turn_always_ends_once() {
+        let delta = r#"echo '{"type":"delta","text":"Hi"}'"#;
+        let hi = AdiTurnEvent::Delta { text: "Hi".into() };
+        let stopped = answer(&format!("{delta}\nsleep 30"), true).await;
+        assert_eq!(stopped, [hi.clone(), AdiTurnEvent::Stopped]);
+        let crashed = answer(&format!("{delta}\necho 'error: out of memory' >&2\nexit 1"), false).await;
+        assert_eq!(crashed, [hi.clone(), AdiTurnEvent::Error { code: "adi_error".into(), message: "out of memory".into() }]);
+        let failed = answer(&format!("{delta}\n{}", r#"echo '{"type":"error","code":"auth","message":"no"}'"#), false).await;
+        assert_eq!(failed, [hi, AdiTurnEvent::Error { code: "auth".into(), message: "no".into() }]);
     }
 }

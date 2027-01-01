@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import logo from '../../../assets/logo/Logo.svg?url';
   import Editor, { type EditorCommandName } from './editor/Editor.svelte';
@@ -16,13 +16,19 @@
   import TestExplorerPanel from './panels/TestExplorerPanel.svelte';
   import RenamePreviewPanel from './panels/RenamePreviewPanel.svelte';
   import EmbeddedWorkbench from './panels/EmbeddedWorkbench.svelte';
-  import AdiChatPanel from './panels/AdiChatPanel.svelte';
-  import { summarizeWorkspaceEdit, type WorkspaceEditPreview } from './editor/workspaceEditPreview';
+  import AdiPanel from './adi/AdiPanel.svelte';
+  import AdiReview from './adi/AdiReview.svelte';
+  import AdiSetup from './adi/AdiSetup.svelte';
+  import EnginesPanel from './panels/EnginesPanel.svelte';
+  import CompilerLab from './lab/CompilerLab.svelte';
+  import { workspaceEdits, range, type CodeAction, type FileEdits } from './editor/lsp';
+  import { NavigationHistory, type Place } from './navigation';
+  import { loadSession, saveSession } from './session';
   import TerminalView from './terminal/TerminalView.svelte';
   import AnsiOutput from './terminal/AnsiOutput.svelte';
   import { StudioController, type LocalDocument } from './controller';
   import { desktopAvailable, nativeTransport } from './ipc/client';
-  import { languageId, languageLabel } from './editor/languages';
+  import { hasLanguageServer, languageLabel } from './editor/languages';
   import { displayPath, fileBadge, outline, parseProgramArgs } from './workbench';
   import { DEFAULT_SETTINGS, THEMES, FONTS, fontStack, nextTheme, themeLabel } from './appearance';
   import type { Entry } from './ipc/generated/Entry';
@@ -34,15 +40,19 @@
 
   type EditorCommand = EditorCommandName;
   type View = 'files' | 'search' | 'git' | 'github' | 'packages' | 'outline' | 'tools';
-  type PanelTab = 'terminal' | 'output' | 'problems' | 'references' | 'history' | 'tests' | 'boards';
+  type PanelTab = 'terminal' | 'output' | 'problems' | 'references' | 'history' | 'tests' | 'engines' | 'boards';
   interface Command { id: string; label: string; group: string; key?: string; enabled?: boolean; run: () => void }
 
   const controller = new StudioController(nativeTransport);
   const model = controller.state;
+  const adi = controller.adi.state;
 
   let view = $state<View>('files');
-  let renamePreview = $state<WorkspaceEditPreview | null>(null);
-  let renamePreviewSymbol = $state('');
+  let renameDialog = $state<HTMLDialogElement>(null!);
+  let renameInput = $state<HTMLInputElement>(null!);
+  let rename = $state<{ documentId: string; line: number; character: number; from: string; to: string } | null>(null);
+  let renameError = $state<string | null>(null);
+  let renamePreview = $state.raw<{ name: string; files: FileEdits[] } | null>(null);
   let gitStatusByPath = $derived.by(() => {
     const map = new Map<string, string>();
     for (const c of $model.git?.changes ?? []) {
@@ -81,7 +91,7 @@
 
   let sidebarVisible = $state(true);
   let showMinimap = $state(true);
-  let splitMode = $state<'none' | 'code' | 'preview'>('none');
+  let splitMode = $state<'none' | 'code' | 'preview' | 'lab'>('none');
   let splitDocId = $state<string | null>(null);
   let previewMode = $state<PreviewMode>('markdown');
   let splitDoc = $derived($model.documents.find(d => d.document_id === splitDocId) ?? $model.documents.find(d => d.document_id === $model.activeId) ?? null);
@@ -119,13 +129,37 @@
     adiVisible = true;
     adiQuickRequest = { kind, token: Date.now() + Math.random() };
   }
-  function insertAdiCode(code: string) {
-    if (!active) return;
-    const sep = active.text.length === 0 || active.text.endsWith('\n') ? '\n' : '\n\n';
-    controller.edit(active.document_id, `${active.text}${sep}${code}\n`);
+  let adiReview = $state<{ id: string; path: string; asked: string; code: string } | null>(null);
+  let adiReviewDoc = $derived(adiReview ? $model.documents.find(d => d.document_id === adiReview!.id) ?? null : null);
+  let selection = $state<{ text: string; from: number; to: number } | null>(null);
+  function insertAdiCode(text: string) { editorCommand = { name: 'insertText', text, token: Date.now() + Math.random() }; }
+  function reviewAdiCode({ path, text: asked }: { path: string; text: string }, code: string) {
+    work(async () => {
+      const document = await controller.openPath(path);
+      const open = $model.documents.find(d => d.document_id === document.document_id);
+      if (!open) return;
+      // Models leave out the last line break, which is not a change worth showing.
+      const text = open.text.endsWith('\n') && !code.endsWith('\n') ? `${code}\n` : code;
+      adiReview = { id: open.document_id, path, asked, code: text };
+    });
   }
+  function applyAdiReview() {
+    if (!adiReview || !adiReviewDoc) return;
+    controller.edit(adiReview.id, adiReview.code);
+    controller.setStatus(`Applied ADI's changes to ${adiReview.path}. Undo brings the old text back.`);
+    adiReview = null;
+  }
+  // ADI's chats and project settings belong to the open folder.
+  let adiFolder: string | null = null;
+  $effect(() => {
+    const folder = $model.workspace ? `${$model.workspace.workspace_id}:${$model.workspace.trusted}` : '';
+    if (folder === adiFolder) return;
+    adiFolder = folder;
+    controller.adi.reset($model.settings.ai_default_agent || null);
+    if (adiVisible) { void controller.adi.loadSetup(); if (trusted) void controller.adi.loadChats(); }
+  });
   let target = $state<{ documentId: string; line: number; character: number; token: number } | null>(null);
-  let editorCommand = $state<{ name: EditorCommand; token: number } | null>(null);
+  let editorCommand = $state<{ name: EditorCommand; token: number; text?: string } | null>(null);
   let chord = $state(false);
 
   type SettingsTab = 'appearance' | 'editor' | 'files' | 'terminal' | 'ai';
@@ -177,6 +211,7 @@
   let searchInput = $state<HTMLInputElement>(null!);
   let searchResults = $state<{ matches: SearchMatch[]; truncated: boolean; query: string } | null>(null);
   let searching = $state(false);
+  let searchError = $state<string | null>(null);
 
   let active = $derived($model.documents.find(d => d.document_id === $model.activeId));
   let isDirty = (d: LocalDocument) => d.pending || d.version !== d.saved_version;
@@ -208,6 +243,68 @@
   });
 
   const work = (action: () => Promise<void>) => { void controller.perform(action); };
+  /** For commands that do not change open files, such as a push: editing goes on while they run. */
+  const tool = (action: () => Promise<void>) => { void controller.perform(action, { background: true }); };
+  let alsSession = $derived($model.language?.session_id ?? null);
+  let client = $derived.by(() => { void alsSession; return controller.languageClient(); });
+  let alsReady = $derived(!!active && trusted && !!$model.language && hasLanguageServer(active.relative_path));
+
+  const navigation = new NavigationHistory();
+  const here = (): Place | null => active ? { documentId: active.document_id, line: cursor.line - 1, character: cursor.column - 1 } : null;
+  /** Call before a jump, so that Back returns here. */
+  const leave = () => { const from = here(); if (from) navigation.leave(from); };
+  function navigate(step: 'goBack' | 'goForward') {
+    const from = here();
+    navigation.keep($model.documents.map(d => d.document_id));
+    const place = from && navigation[step](from);
+    if (!place) { controller.setStatus(step === 'goBack' ? 'No earlier position' : 'No later position'); return; }
+    controller.select(place.documentId);
+    goTo(place.documentId, place.line, place.character);
+  }
+  async function saved<T>(action: () => Promise<T>) {
+    if (active && isDirty(active)) await controller.save(active.document_id);
+    return action();
+  }
+  const applyAction = (action: CodeAction) => work(() => controller.applyEdits(action.edits));
+
+  function openRename() {
+    const document = active, at = here();
+    if (!document || !at || !alsReady) return;
+    tool(async () => {
+      const answer = await controller.prepareRename(document.document_id, at.line, at.character) as { range?: unknown; placeholder?: unknown } | null;
+      const span = range(answer?.range ?? answer);
+      if (!answer || !span) { controller.setStatus('The symbol at the cursor cannot be renamed'); return; }
+      const line = document.text.split('\n')[span.start.line] ?? '';
+      const from = typeof answer.placeholder === 'string' ? answer.placeholder : line.slice(span.start.character, span.end.character);
+      rename = { documentId: document.document_id, line: at.line, character: at.character, from, to: from };
+      renameError = null;
+      await tick(); renameDialog.showModal(); renameInput.select();
+    });
+  }
+  async function submitRename(preview: boolean) {
+    const request = rename;
+    if (!request) return;
+    const name = request.to.trim();
+    renameError = null;
+    try {
+      const files = workspaceEdits(await controller.renameSymbol(request.documentId, request.line, request.character, name));
+      if (!files.length) throw new Error('The language server found nothing to rename.');
+      if (preview) { renamePreview = { name: `${request.from} → ${name}`, files }; panelVisible = true; }
+      else await controller.applyEdits(files);
+      renameDialog.close();
+    } catch (error) { renameError = error instanceof Error ? error.message : 'The symbol could not be renamed.'; }
+  }
+
+  let testedPath = '';
+  const runTests = () => { showPanel('tests'); testedPath = active?.relative_path ?? ''; tool(() => saved(() => controller.runTests())); };
+  const openTest = (name: string) => work(async () => {
+    const document = await controller.openPath(testedPath);
+    const plain = name.split('::').at(-1)!.replace(/[^\w]/g, '');
+    const line = document.text.split('\n').findIndex(text => new RegExp(`\\btest\\s+(?:async\\s+)?fn\\s+${plain}\\b`).test(text));
+    if (line >= 0) goTo(document.document_id, line);
+  });
+  const compareEngines = () => { showPanel('engines'); tool(() => saved(() => controller.compareEngines())); };
+  const toggleLab = () => { splitMode = splitMode === 'lab' ? 'none' : 'lab'; };
   const editorDo = (name: EditorCommand) => { editorCommand = { name, token: Date.now() }; };
   const goTo = (documentId: string, line: number, character = 0) => { target = { documentId, line, character, token: Date.now() }; };
   const showPanel = (tab: PanelTab) => { panelTab = tab; panelVisible = true; };
@@ -215,21 +312,23 @@
     if (sidebarVisible && view === next) { sidebarVisible = false; return; }
     view = next; sidebarVisible = true;
     if (next === 'search') tick().then(() => searchInput?.focus());
-    if (next === 'git' && trusted) work(() => controller.gitStatus());
-    if (next === 'github' && trusted) work(() => controller.githubInfo());
-    if (next === 'packages' && trusted) work(() => controller.adlStatus());
+    if (next === 'git' && trusted) tool(() => controller.gitStatus());
+    if (next === 'github' && trusted) tool(() => controller.githubInfo());
+    if (next === 'packages' && trusted) tool(() => controller.adlStatus());
   };
   const copyText = async (text: string, label: string) => {
     try { await navigator.clipboard.writeText(text); controller.setStatus(`Copied ${label}`); }
     catch { /* clipboard unavailable */ }
   };
   const openLocation = (loc: SymbolLocation) => work(async () => {
+    leave();
     const doc = await controller.openPath(loc.path);
     goTo(doc.document_id, loc.line, loc.character);
   });
-  const goToDefinition = () => work(async () => {
-    const locs = await controller.definition(Math.max(0, cursor.line - 1), Math.max(0, cursor.column - 1));
+  const goToDefinition = (line = cursor.line - 1, character = cursor.column - 1) => tool(async () => {
+    const locs = await controller.definition(Math.max(0, line), Math.max(0, character));
     if (locs.length === 1) {
+      leave();
       const doc = await controller.openPath(locs[0].path);
       goTo(doc.document_id, locs[0].line, locs[0].character);
     } else if (locs.length > 1) {
@@ -238,11 +337,10 @@
       controller.setStatus('No definition found at cursor');
     }
   });
-  const findReferences = () => work(async () => {
+  const findReferences = () => tool(async () => {
     await controller.references(Math.max(0, cursor.line - 1), Math.max(0, cursor.column - 1));
     showPanel('references');
   });
-  const triggerSignatureHelp = () => work(async () => { await controller.signatureHelp(Math.max(0, cursor.line - 1), Math.max(0, cursor.column - 1)); });
   const openEntrySmart = (entry: Entry) => {
     if (entry.is_directory) { work(() => controller.toggleDirectory(entry.relative_path)); return; }
     if (entry.name.toLowerCase().endsWith('.adob')) { work(() => controller.inspectAdob(entry.entry_id, 'inspect')); return; }
@@ -260,7 +358,7 @@
   });
   const save = () => work(() => controller.save());
   const canRunMode = (mode: RunMode, path?: string) => !!path && (path.endsWith('.adesh') || (mode === 'check' && path.endsWith('.adl')));
-  const run = (mode: RunMode = $model.runMode, args: string[] = []) => { showPanel('output'); work(() => controller.run(mode, args)); };
+  const run = (mode: RunMode = $model.runMode, args: string[] = []) => { if (mode === 'test' && !args.length) { runTests(); return; } showPanel('output'); work(() => saved(() => controller.run(mode, args))); };
   const formatDoc = () => work(() => controller.format());
   const openRunArgs = () => { runArgsDialog?.showModal(); };
   const zoom = (delta: number | null) => {
@@ -355,6 +453,7 @@
   let quickLine = $derived(quickQuery.startsWith(':') ? quickQuery.slice(1).trim() : null);
   function acceptQuick(index = quickIndex) {
     if (quickLine !== null) {
+      leave();
       const [line, column] = quickLine.split(/[:,]/).map(n => Number.parseInt(n, 10));
       if (active && Number.isFinite(line)) goTo(active.document_id, Math.max(0, line - 1), Number.isFinite(column) ? Math.max(0, column - 1) : 0);
       quickDialog.close(); return;
@@ -370,7 +469,7 @@
       return;
     }
     const file = quickFiles[index];
-    if (file) { quickDialog.close(); work(() => controller.openEntry(file.entry_id)); }
+    if (file) { quickDialog.close(); leave(); work(() => controller.openEntry(file.entry_id)); }
   }
   function quickKey(event: KeyboardEvent) {
     const count = quickQuery.startsWith('>') ? quickCommands.length : quickQuery.startsWith('#') ? quickSymbols.length : quickFiles.length;
@@ -381,13 +480,14 @@
   async function runSearch() {
     const query = searchQuery.trim();
     if (!query || !$model.workspace) { searchResults = null; return; }
-    searching = true;
+    searching = true; searchError = null;
     try { const result = await controller.searchText(query, searchCase); searchResults = { ...result, query }; }
-    catch (error) { controller.clearError(); searchResults = { matches: [], truncated: false, query }; void error; }
+    catch (error) { searchResults = null; searchError = error instanceof Error ? error.message : 'The search failed.'; }
     finally { searching = false; }
   }
   async function openMatch(match: SearchMatch) {
     await controller.perform(async () => {
+      leave();
       await controller.openEntry(match.entry_id);
       const doc = $model.documents.find(d => d.relative_path === match.relative_path);
       if (doc) goTo(doc.document_id, match.line, match.character);
@@ -481,26 +581,21 @@
       { id: 'view.theme', group: 'View', label: `Switch Theme (${themeLabel(nextTheme($model.settings.theme))})`, enabled: desktopAvailable, run: () => work(() => controller.settings({ ...$model.settings, theme: nextTheme($model.settings.theme) })) },
       { id: 'go.line', group: 'Go', label: 'Go to Line…', key: 'Ctrl+G', enabled: doc, run: () => openQuick(':') },
       { id: 'go.file', group: 'Go', label: 'Go to File…', key: 'Ctrl+P', enabled: ws, run: () => openQuick() },
-      { id: 'go.def', group: 'Go', label: 'Go to Definition (ALS)', key: 'F12', enabled: doc && trusted && !!$model.language && languageId(active?.relative_path ?? '') === 'adesh', run: goToDefinition },
-      { id: 'go.refs', group: 'Go', label: 'Find All References (ALS)', key: 'Shift+F12', enabled: doc && trusted && !!$model.language && languageId(active?.relative_path ?? '') === 'adesh', run: findReferences },
-      { id: 'go.sig', group: 'Go', label: 'Trigger Signature Help (ALS)', key: 'Ctrl+Shift+Space', enabled: doc && trusted && !!$model.language && languageId(active?.relative_path ?? '') === 'adesh', run: triggerSignatureHelp },
+      { id: 'go.def', group: 'Go', label: 'Go to Definition (ALS)', key: 'F12', enabled: alsReady, run: () => goToDefinition() },
+      { id: 'go.refs', group: 'Go', label: 'Find All References (ALS)', key: 'Shift+F12', enabled: alsReady, run: findReferences },
+      { id: 'go.sig', group: 'Go', label: 'Trigger Signature Help (ALS)', key: 'Ctrl+Shift+Space', enabled: alsReady, run: () => editorDo('signature') },
       { id: 'go.wsSym', group: 'Go', label: 'Go to Workspace Symbol… (ALS)', key: 'Ctrl+T', enabled: ws && trusted && !!$model.language, run: () => openQuick('#') },
       { id: 'go.next', group: 'Go', label: 'Next Editor', key: 'Ctrl+Tab', enabled: $model.documents.length > 1, run: () => cycleTab(1) },
       { id: 'go.prev', group: 'Go', label: 'Previous Editor', key: 'Ctrl+Shift+Tab', enabled: $model.documents.length > 1, run: () => cycleTab(-1) },
       { id: 'go.problems', group: 'Go', label: 'Problems', key: 'Ctrl+Shift+M', run: () => showPanel('problems') },
       { id: 'go.tests', group: 'Go', label: 'Test Explorer', run: () => showPanel('tests') },
       { id: 'go.boards', group: 'Go', label: 'Embedded Board Registry', run: () => { showPanel('boards'); if (!$model.boards.length) void controller.loadBoards().catch(() => {}); } },
-      { id: 'go.renamePreview', group: 'Go', label: 'Rename Symbol Preview (ALS)', enabled: doc && trusted && !!$model.language && languageId(active?.relative_path ?? '') === 'adesh', run: () => {
-        const name = window.prompt('Preview rename to symbol name:');
-        if (!name?.trim() || !$model.activeId) return;
-        const id = $model.activeId;
-        work(async () => {
-          const edit = await controller.renameSymbol(id, Math.max(0, cursor.line - 1), Math.max(0, cursor.column - 1), name.trim());
-          renamePreviewSymbol = name.trim();
-          renamePreview = summarizeWorkspaceEdit(edit);
-          panelVisible = true;
-        });
-      } },
+      { id: 'go.rename', group: 'Go', label: 'Rename Symbol… (ALS)', key: 'F2', enabled: alsReady, run: openRename },
+      { id: 'go.actions', group: 'Go', label: 'Quick Fix and Code Actions… (ALS)', key: 'Ctrl+.', enabled: alsReady, run: () => editorDo('codeActions') },
+      { id: 'go.nextProblem', group: 'Go', label: 'Next Problem in File', key: 'F8', enabled: doc, run: () => editorDo('nextProblem') },
+      { id: 'go.prevProblem', group: 'Go', label: 'Previous Problem in File', key: 'Shift+F8', enabled: doc, run: () => editorDo('previousProblem') },
+      { id: 'go.back', group: 'Go', label: 'Back', key: 'Alt+←', enabled: doc, run: () => navigate('goBack') },
+      { id: 'go.forward', group: 'Go', label: 'Forward', key: 'Alt+→', enabled: doc, run: () => navigate('goForward') },
       { id: 'go.fold', group: 'Go', label: 'Fold Region', key: 'Ctrl+Shift+[', enabled: doc, run: () => editorDo('fold') },
       { id: 'go.unfold', group: 'Go', label: 'Unfold Region', key: 'Ctrl+Shift+]', enabled: doc, run: () => editorDo('unfold') },
       { id: 'go.foldAll', group: 'Go', label: 'Fold All Regions', enabled: doc, run: () => editorDo('foldAll') },
@@ -511,17 +606,19 @@
       { id: 'edit.dedupeLines', group: 'Edit', label: 'Remove Duplicate Lines', enabled: doc && active?.recovery_text === null, run: () => editorDo('deduplicateLines') },
       { id: 'edit.joinLines', group: 'Edit', label: 'Join Lines', enabled: doc && active?.recovery_text === null, run: () => editorDo('joinLines') },
       { id: 'file.copyRelPath', group: 'File', label: 'Copy Relative File Path', enabled: doc && !!active, run: () => { if (active) { void navigator.clipboard?.writeText(active.relative_path); controller.setStatus(`Copied ${active.relative_path}`); } } },
-      { id: 'run.run', group: 'Run', label: `Run Saved File (${$model.runMode})`, key: 'F5', enabled: doc && trusted && !$model.running && canRunMode($model.runMode, active?.relative_path), run: () => run($model.runMode) },
+      { id: 'run.run', group: 'Run', label: `Run File (${$model.runMode})`, key: 'F5', enabled: doc && trusted && !$model.running && canRunMode($model.runMode, active?.relative_path), run: () => run($model.runMode) },
       { id: 'run.check', group: 'Run', label: 'Check File (adesh check)', key: 'Ctrl+Shift+B', enabled: doc && trusted && !$model.running && canRunMode('check', active?.relative_path), run: () => run('check') },
       { id: 'run.buildDev', group: 'Run', label: 'Build Dev Executable (O0)', enabled: doc && trusted && !$model.running && !!active?.relative_path.endsWith('.adesh'), run: () => run('build_dev') },
       { id: 'run.doctor', group: 'Run', label: 'Toolchain Health Check (adesh doctor)', enabled: !busy, run: () => { view = 'tools'; sidebarVisible = true; work(async () => { await controller.doctor(); }); } },
-      { id: 'run.test', group: 'Run', label: 'Test File (adesh test)', key: 'Ctrl+Shift+T', enabled: doc && trusted && !$model.running && canRunMode('test', active?.relative_path), run: () => run('test') },
+      { id: 'run.test', group: 'Run', label: 'Test File (adesh test)', key: 'Ctrl+Shift+T', enabled: doc && trusted && !$model.running && canRunMode('test', active?.relative_path), run: runTests },
+      { id: 'run.engines', group: 'Run', label: 'Compare Engines (interpreter, Cranelift, Adesh JIT)', key: 'Ctrl+F5', enabled: doc && trusted && !$model.running && !!active?.relative_path.endsWith('.adesh'), run: compareEngines },
+      { id: 'view.lab', group: 'View', label: splitMode === 'lab' ? 'Close Compiler Lab' : 'Open Compiler Lab (CFG and IR stages)', key: 'Ctrl+Alt+L', enabled: doc, run: toggleLab },
       { id: 'run.args', group: 'Run', label: 'Run with Arguments…', enabled: doc && trusted && !$model.running && !!active?.relative_path.endsWith('.adesh'), run: openRunArgs },
       { id: 'run.stop', group: 'Run', label: 'Stop Run', key: 'Shift+F5', enabled: $model.running, run: () => work(() => controller.cancelRun()) },
-      { id: 'git.refresh', group: 'Go', label: 'Git: Refresh Status', enabled: trusted && !busy, run: () => { view = 'git'; sidebarVisible = true; work(() => controller.gitStatus()); } },
+      { id: 'git.refresh', group: 'Go', label: 'Git: Refresh Status', enabled: trusted && !busy, run: () => { view = 'git'; sidebarVisible = true; tool(() => controller.gitStatus()); } },
       { id: 'git.stageAll', group: 'Go', label: 'Git: Stage All Changes', enabled: trusted && ($model.git?.changes.length ?? 0) > 0 && !busy, run: () => work(() => controller.gitStageAll()) },
       { id: 'git.pull', group: 'Go', label: 'Git: Pull', enabled: trusted && !!$model.git?.is_repo && !busy, run: () => work(() => controller.gitPull()) },
-      { id: 'git.push', group: 'Go', label: 'Git: Push', enabled: trusted && !!$model.git?.is_repo && !busy, run: () => work(() => controller.gitPush()) },
+      { id: 'git.push', group: 'Go', label: 'Git: Push', enabled: trusted && !!$model.git?.is_repo && !busy, run: () => tool(() => controller.gitPush()) },
       { id: 'run.als', group: 'Run', label: $model.language ? 'Stop Language Server' : 'Start Language Server', enabled: trusted && !busy, run: () => work(() => $model.language ? controller.stopAls() : controller.connectAls()) },
       { id: 'run.trust', group: 'Run', label: 'Review Workspace Trust…', enabled: ws && !trusted && !busy, run: () => work(() => controller.trust()) },
       { id: 'run.restrict', group: 'Run', label: 'Restrict Workspace and Stop Tools', enabled: trusted && !busy, run: () => work(() => controller.restrict()) },
@@ -553,6 +650,28 @@
     document.documentElement.style.setProperty('--editor-font', fontStack($model.settings.font_family));
     document.documentElement.style.setProperty('--editor-ligatures', $model.settings.font_ligatures ? 'normal' : 'none');
   });
+  // Reopen the editors of the last session, then keep the session up to date.
+  let restoredFor = $state<string | undefined>();
+  $effect(() => {
+    const id = workspaceId;
+    untrack(() => {
+      navigation.clear(); renamePreview = null;
+      if (!id || id === restoredFor) return;
+      const root = $model.workspace!.root, session = $model.documents.length ? null : loadSession(root);
+      tool(async () => {
+        for (const path of session?.paths ?? []) {
+          if (workspaceId !== id) return;
+          try { await controller.openPath(path); } catch { /* moved or deleted since */ }
+        }
+        const last = $model.documents.find(d => d.relative_path === session?.active);
+        if (last) controller.select(last.document_id);
+        restoredFor = id;
+      });
+    });
+  });
+  $effect(() => {
+    if (workspaceId && restoredFor === workspaceId) saveSession($model.workspace!.root, { paths: $model.documents.map(d => d.relative_path), active: active?.relative_path ?? null });
+  });
   $effect(() => { void workspaceId; selectedEntry = null; entryEdit = null; contextMenu = null; searchResults = null; });
   $effect(() => { void quickQuery; if (quickOpen) { const t = setTimeout(() => void refreshQuick(), 90); return () => clearTimeout(t); } });
   $effect(() => {
@@ -577,7 +696,10 @@
       return;
     }
     if (key === 'f1') id = 'help.palette';
-    else if (key === 'f5') id = shift ? 'run.stop' : 'run.run';
+    else if (key === 'f5') id = shift ? 'run.stop' : ctrl ? 'run.engines' : 'run.run';
+    else if (key === 'f8') id = shift ? 'go.prevProblem' : 'go.nextProblem';
+    else if (alt && !ctrl && !shift && key === 'arrowleft') id = 'go.back';
+    else if (alt && !ctrl && !shift && key === 'arrowright') id = 'go.forward';
     else if (key === 'f12') id = shift ? 'go.refs' : 'go.def';
     else if (alt && !ctrl && key === 'z') id = 'view.wrap';
     else if (alt && shift && !ctrl && key === 'f') id = 'edit.format';
@@ -590,6 +712,7 @@
       id = table[key] ?? null;
     } else if (ctrl && alt && key === 's') id = 'file.saveAll';
     else if (ctrl && alt && key === 'n') id = 'file.newWindow';
+    else if (ctrl && alt && key === 'l') id = 'view.lab';
     if (id) { event.preventDefault(); openMenu = null; exec(id); }
     else if (key === 'escape' && openMenu) openMenu = null;
     else if (key === 'escape') { contextMenu = null; entryEdit = null; }
@@ -714,6 +837,7 @@
       {controller}
       settings={$model.settings}
       language={$model.language}
+      {client}
       boards={$model.boards}
       {trusted}
       activeDocument={active ?? null}
@@ -809,7 +933,8 @@
             <button class="subtle-button" type="submit" disabled={!$model.workspace || searching || !searchQuery.trim()}>{searching ? 'Searching…' : 'Search'}</button>
           </form>
           <div class="search-results">
-            {#if searchResults}
+            {#if searchError}<p class="field-error" role="alert">{searchError}</p>
+            {:else if searchResults}
               <p class="search-summary">{searchResults.matches.length}{searchResults.truncated ? '+' : ''} results in {grouped.length} files{searchResults.truncated ? ' (limit reached)' : ''}</p>
               {#each grouped as [path, matches]}
                 <div class="result-file"><span class="file-badge" style:--badge={fileBadge(path).color}>{fileBadge(path).text}</span><span>{path}</span><span class="count">{matches.length}</span></div>
@@ -823,8 +948,8 @@
             {:else}<p class="sidebar-hint">{$model.workspace ? 'Press Enter to search UTF-8 files. Build folders are skipped.' : 'Open a folder to search.'}</p>{/if}
           </div>
         {:else if view === 'git'}
-          <GitPanel hasWorkspace={!!$model.workspace} {trusted} busy={$model.busy} git={$model.git} commits={$model.gitLog}
-            onrefresh={() => work(() => controller.gitStatus())}
+          <GitPanel hasWorkspace={!!$model.workspace} {trusted} busy={$model.toolBusy} git={$model.git} commits={$model.gitLog}
+            onrefresh={() => tool(() => controller.gitStatus())}
             oninit={() => work(() => controller.gitInit())}
             ontrust={() => work(() => controller.trust())}
             ondiff={(path, staged) => work(() => controller.gitDiff(path, staged))}
@@ -836,16 +961,16 @@
             oncheckout={branch => work(() => controller.gitCheckout(branch))}
             oncreateBranch={async name => { let ok = false; await controller.perform(async () => { await controller.gitCreateBranch(name); ok = true; }); return ok; }}
             onpull={() => work(() => controller.gitPull())}
-            onpush={() => work(() => controller.gitPush())}
-            onloadLog={() => work(() => controller.gitLog())} />
+            onpush={() => tool(() => controller.gitPush())}
+            onloadLog={() => tool(() => controller.gitLog())} />
         {:else if view === 'github'}
-          <GitHubPanel hasWorkspace={!!$model.workspace} {trusted} busy={$model.busy} github={$model.github}
-            onrefresh={() => work(() => controller.githubInfo())}
+          <GitHubPanel hasWorkspace={!!$model.workspace} {trusted} busy={$model.toolBusy} github={$model.github}
+            onrefresh={() => tool(() => controller.githubInfo())}
             ontrust={() => work(() => controller.trust())}
-            oncreatePr={async (title, body, base, draft) => { let ok = false; await controller.perform(async () => { await controller.githubCreatePr(title, body, base, draft); ok = true; }); return ok; }} />
+            oncreatePr={async (title, body, base, draft) => { let ok = false; await controller.perform(async () => { await controller.githubCreatePr(title, body, base, draft); ok = true; }, { background: true }); return ok; }} />
         {:else if view === 'packages'}
-          <AdlPanel hasWorkspace={!!$model.workspace} {trusted} busy={$model.busy} adl={$model.adl} output={$model.adlOutput}
-            onrefresh={() => work(() => controller.adlStatus())}
+          <AdlPanel hasWorkspace={!!$model.workspace} {trusted} busy={$model.toolBusy} adl={$model.adl} output={$model.adlOutput}
+            onrefresh={() => tool(() => controller.adlStatus())}
             ontrust={() => work(() => controller.trust())}
             onaction={async (cmd, pkg, ver) => { let ok = false; await controller.perform(async () => { await controller.adlAction(cmd, pkg ?? null, ver ?? null); ok = true; }); return ok; }}
             onopenGraph={() => { controller.setAdlGraphOpen(true); if (!$model.adl) work(() => controller.adlStatus()); }} />
@@ -853,7 +978,7 @@
           <div class="side-heading"><span>Outline</span><small>lexical</small></div>
           <div class="tree">
             {#each symbols as symbol}
-              <button class="tree-row" style:padding-left="{12 + symbol.depth * 12}px" onclick={() => active && goTo(active.document_id, symbol.line)}>
+              <button class="tree-row" style:padding-left="{12 + symbol.depth * 12}px" onclick={() => { if (active) { leave(); goTo(active.document_id, symbol.line); } }}>
                 <span class={["symbol-kind", symbol.kind]}>{symbol.kind.slice(0, 2)}</span><span class="file-name">{symbol.name}</span><small class="symbol-line">{symbol.line + 1}</small>
               </button>
             {/each}
@@ -906,7 +1031,7 @@
         <div class="editor-area">
           <DepGraphView adl={$model.adl} busy={$model.busy} output={$model.adlOutput}
             onclose={() => controller.setAdlGraphOpen(false)}
-            onrefresh={() => work(() => controller.adlStatus())}
+            onrefresh={() => tool(() => controller.adlStatus())}
             onwhy={pkg => work(async () => { await controller.adlAction('why', pkg); })} />
         </div>
       {:else if $model.adob}
@@ -962,6 +1087,7 @@
             </div>
           {/each}
           <div class="tabstrip-actions">
+            <button type="button" class={["tab-action-btn", { active: splitMode === 'lab' }]} title="Compiler Lab: control flow and IR stages, live (Ctrl+Alt+L)" onclick={toggleLab}>⌬ Lab</button>
             <button type="button" class={["tab-action-btn", { active: splitMode === 'preview' }]} title="Open Live Preview (Markdown + Mermaid, HTML, SVG, Localhost)" onclick={() => openPreview()}>◉ Preview</button>
             <button type="button" class={["tab-action-btn", { active: splitMode === 'code' }]} title="Split Editor Right (Ctrl+\)" onclick={toggleSplitCode}>⊞ Split</button>
           </div>
@@ -976,7 +1102,13 @@
               diagnostics={active.pending ? [] : $model.diagnostics[active.document_id] ?? []} {target} command={editorCommand}
               onchange={(id, text) => controller.edit(id, text)} onsave={save} onrun={() => run($model.runMode)}
               oncursor={(line, column, count) => { cursor = { line, column, count }; }}
+              onselection={value => { selection = value; }}
+              {client} onapply={applyAction} ondefinition={goToDefinition} onrename={openRename} onstatus={message => controller.setStatus(message)}
               language={(...args) => controller.languageResult(...args)} />
+            {#if adiReview && adiReviewDoc && active.document_id === adiReview.id}
+              <div class="adi-review"><AdiReview path={adiReview.path} before={adiReviewDoc.text} after={adiReview.code} fontSize={$model.settings.font_size} stale={adiReviewDoc.text !== adiReview.asked}
+                onapply={applyAdiReview} onclose={() => { adiReview = null; }} /></div>
+            {/if}
           </div>
           {#if splitMode === 'preview'}
             <PreviewPane
@@ -986,6 +1118,8 @@
               onmode={m => { previewMode = m; }}
               onclose={() => { splitMode = 'none'; }}
             />
+          {:else if splitMode === 'lab'}
+            <CompilerLab document={active} {trusted} fontSize={$model.settings.font_size} inspect={(id, stage) => controller.inspectIr(id, stage)} onclose={() => { splitMode = 'none'; }} />
           {:else if splitMode === 'code' && splitDoc}
             <div class="editor-pane-split">
               <div class="split-pane-head">
@@ -1001,6 +1135,7 @@
                   diagnostics={splitDoc.pending ? [] : $model.diagnostics[splitDoc.document_id] ?? []} target={null}
                   onchange={(id, text) => controller.edit(id, text)} onsave={() => work(() => controller.save(splitDoc!.document_id))} onrun={() => run($model.runMode)}
                   oncursor={() => {}}
+                  {client} onapply={applyAction} onstatus={message => controller.setStatus(message)}
                   language={(...args) => controller.languageResult(...args)} />
               </div>
             </div>
@@ -1042,6 +1177,7 @@
               <button role="tab" aria-selected={panelTab === 'references'} class={{ selected: panelTab === 'references' }} onclick={() => { panelTab = 'references'; }}>References{#if $model.references}<span class="count">{$model.references.items.length}</span>{/if}</button>
               <button role="tab" aria-selected={panelTab === 'history'} class={{ selected: panelTab === 'history' }} onclick={() => { panelTab = 'history'; void controller.loadBuildHistory().catch(() => {}); }}>History{#if $model.buildHistory.length}<span class="count">{$model.buildHistory.length}</span>{/if}</button>
               <button role="tab" aria-selected={panelTab === 'tests'} class={{ selected: panelTab === 'tests' }} onclick={() => { panelTab = 'tests'; }}>Tests{#if $model.testReport}<span class={["count", { danger: $model.testReport.failed > 0 }]}>{$model.testReport.total}</span>{/if}</button>
+              <button role="tab" aria-selected={panelTab === 'engines'} class={{ selected: panelTab === 'engines' }} onclick={() => { panelTab = 'engines'; }}>Engines</button>
               <button role="tab" aria-selected={panelTab === 'boards'} class={{ selected: panelTab === 'boards' }} onclick={() => { panelTab = 'boards'; if (!$model.boards.length) void controller.loadBoards().catch(() => {}); }}>Boards{#if $model.boards.length}<span class="count">{$model.boards.length}</span>{/if}</button>
             </div>
             {#if panelTab === 'terminal'}
@@ -1061,7 +1197,9 @@
               <span class="panel-caption">Recorded runs (up to 200 per workspace)</span>
               <button class="panel-clear" onclick={() => work(async () => { await controller.loadBuildHistory(); })} disabled={$model.busy || !$model.workspace}>Refresh</button>
             {:else if panelTab === 'tests'}
-              <span class="panel-caption">Structured adesh test reports</span>
+              <span class="panel-caption">From adesh test</span>
+            {:else if panelTab === 'engines'}
+              <span class="panel-caption">Interpreter, Cranelift JIT and Adesh JIT</span>
             {:else if panelTab === 'boards'}
               <span class="panel-caption">Audited embedded target capability registry</span>
               <button class="panel-clear" onclick={() => work(async () => { await controller.loadBoards(); })} disabled={$model.busy}>Refresh</button>
@@ -1104,10 +1242,11 @@
               </div>
             {:else if panelTab === 'tests'}
               <div class="problems-panel">
-                <TestExplorerPanel report={$model.testReport} running={$model.running} {trusted} hasActiveDoc={!!$model.activeId}
-                  onrun={() => run('test')}
-                  onparseoutput={() => work(async () => { await controller.parseTestReport($model.output); })} />
+                <TestExplorerPanel report={$model.testReport} running={$model.running} {trusted} canRun={byId.get('run.test')?.enabled !== false}
+                  onrun={runTests} onopen={name => { leave(); openTest(name); }} />
               </div>
+            {:else if panelTab === 'engines'}
+              <div class="problems-panel"><EnginesPanel comparison={$model.engines} running={$model.running} canRun={byId.get('run.engines')?.enabled !== false} oncompare={compareEngines} /></div>
             {:else if panelTab === 'boards'}
               <div class="problems-panel">
                 <BoardsPanel boards={$model.boards} busy={$model.busy}
@@ -1116,13 +1255,14 @@
             {:else if panelTab === 'problems'}
               <div class="problems-panel">
                 {#each $model.documents as document}{#each $model.diagnostics[document.document_id] ?? [] as diagnostic}
-                  <button class="problem-row" onclick={() => { controller.select(document.document_id); goTo(document.document_id, diagnostic.range.start.line, diagnostic.range.start.character); }}><span class={["diagnostic-mark", { "error-mark": diagnostic.severity === 1 }]}>{diagnostic.severity === 1 ? '●' : '▲'}</span><span class="problem-message">{diagnostic.message}</span><span>{document.relative_path}:{diagnostic.range.start.line + 1}:{diagnostic.range.start.character + 1}</span></button>
+                  <button class="problem-row" onclick={() => { leave(); controller.select(document.document_id); goTo(document.document_id, diagnostic.range.start.line, diagnostic.range.start.character); }}><span class={["diagnostic-mark", { "error-mark": diagnostic.severity === 1 }]}>{diagnostic.severity === 1 ? '●' : '▲'}</span><span class="problem-message">{diagnostic.message}</span><span>{document.relative_path}:{diagnostic.range.start.line + 1}:{diagnostic.range.start.character + 1}</span></button>
                 {/each}{/each}
                 {#if !problemCount}<p class="no-problems">{$model.language ? 'No diagnostics reported for open documents.' : 'Start ALS in a trusted workspace to receive diagnostics.'}</p>{/if}
               </div>
             {/if}
             {#if renamePreview}
-              <RenamePreviewPanel preview={renamePreview} symbolName={renamePreviewSymbol} onclose={() => { renamePreview = null; }} />
+              <RenamePreviewPanel name={renamePreview.name} files={renamePreview.files} root={$model.workspace?.root ?? ''} busy={$model.busy} onclose={() => { renamePreview = null; }}
+                onapply={() => { const { files } = renamePreview!; work(async () => { await controller.applyEdits(files); renamePreview = null; }); }} />
             {/if}
           </div>
         </section>
@@ -1130,17 +1270,22 @@
     </main>
     {#if adiVisible}
       <div class="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Resize ADI panel" onpointerdown={event => drag('adi', event)}></div>
-      <AdiChatPanel
-        {controller}
+      <AdiPanel
+        chat={controller.adi}
         settings={$model.settings}
         {trusted}
-        activePath={active?.relative_path ?? null}
-        diagnosticCount={active && !active.pending ? ($model.diagnostics[active.document_id]?.length ?? 0) : 0}
+        file={active ? { path: active.relative_path, text: active.text } : null}
+        {selection}
+        problems={active && !active.pending ? ($model.diagnostics[active.document_id] ?? []).filter(d => (d.severity ?? 1) <= 2).map(d => `${d.range.start.line + 1}:${d.range.start.character + 1} ${d.severity === 2 ? 'warning' : 'error'}: ${d.message}`) : []}
         focusToken={adiFocusToken}
-        quickRequest={adiQuickRequest}
+        request={adiQuickRequest}
+        onrequested={() => { adiQuickRequest = null; }}
         onclose={() => { adiVisible = false; }}
-        onopenSettings={() => { settingsTab = 'ai'; openSettings(); }}
-        oninsertCode={insertAdiCode}
+        onsettings={() => { settingsTab = 'ai'; openSettings(); }}
+        ontrust={() => work(() => controller.trust())}
+        oninsert={insertAdiCode}
+        onreview={reviewAdiCode}
+        onstatus={message => controller.setStatus(message)}
       />
     {/if}
   </div>
@@ -1154,7 +1299,7 @@
         <button class="status-seg" onclick={() => showView('git')} title="Source Control (Ctrl+Shift+G)">⎇ {$model.git.branch}{#if $model.git.ahead || $model.git.behind} ↑{$model.git.ahead}↓{$model.git.behind}{/if}</button>
       {/if}
       <button class="status-seg" onclick={() => showPanel('problems')} title="Problems (Ctrl+Shift+M)"><span class="error-mark">●</span> {errorCount} <span>▲</span> {problemCount - errorCount}</button>
-      <span class="status-seg" aria-live="polite">{$model.busy ? 'Working…' : $model.status}</span>
+      <span class="status-seg" aria-live="polite">{$model.toolBusy ? 'Working…' : $model.status}</span>
       {#if dirtyCount}<span class="status-seg">{dirtyCount} unsaved</span>{/if}
     </div>
     <div>
@@ -1162,7 +1307,7 @@
         <button class="status-seg" onclick={() => openQuick(':')} title="Go to line (Ctrl+G)">Ln {cursor.line}, Col {cursor.column}{cursor.count > 1 ? ` (${cursor.count} cursors)` : ''}</button>
         <span class="status-seg">{active.has_bom ? 'UTF-8 BOM' : 'UTF-8'}</span>
         <span class="status-seg">{active.newline.toUpperCase()}</span>
-        <span class="status-seg">{languageLabel(active.relative_path)}{languageId(active.relative_path) === 'adesh' && $model.language ? ' · ALS' : ''}</span>
+        <span class="status-seg">{languageLabel(active.relative_path)}{hasLanguageServer(active.relative_path) && $model.language ? ' · ALS' : ''}</span>
       {/if}
       <button class="status-seg" onclick={() => exec('view.wrap')} title="Toggle word wrap (Alt+Z)">{$model.settings.word_wrap ? 'Wrap' : 'No wrap'}</button>
       <button class="status-seg" onclick={() => exec('view.theme')} disabled={!desktopAvailable}>{themeLabel($model.settings.theme)}</button>
@@ -1188,6 +1333,19 @@
     <button role="menuitem" onclick={() => askDelete(contextMenu!.entry)}>Move to Recycle Bin… <kbd>Delete</kbd></button>
   </div>
 {/if}
+
+<dialog class="studio-dialog" bind:this={renameDialog} onclose={() => { rename = null; }}>
+  {#if rename}
+    <h2>Rename symbol</h2>
+    <form onsubmit={event => { event.preventDefault(); void submitRename(false); }}>
+      <label>New name for {rename.from}<input bind:this={renameInput} bind:value={rename.to} required maxlength="240" autocomplete="off" spellcheck="false" /></label>
+      {#if renameError}<p class="field-error" role="alert">{renameError}</p>{/if}
+      <div class="dialog-actions"><button type="button" class="subtle-button" onclick={() => renameDialog.close()}>Cancel</button>
+        <button type="button" class="subtle-button" disabled={!rename.to.trim() || rename.to.trim() === rename.from} onclick={() => void submitRename(true)}>Preview</button>
+        <button class="primary-button" type="submit" disabled={!rename.to.trim() || rename.to.trim() === rename.from}>Rename</button></div>
+    </form>
+  {/if}
+</dialog>
 
 <dialog class="studio-dialog" bind:this={runArgsDialog}>
   <h2>Run with arguments</h2>
@@ -1359,6 +1517,21 @@
               <span><strong>Render whitespace characters</strong><small>Show spaces and tabs subtly inside source lines.</small></span>
             </label>
           </section>
+          <section class="settings-group">
+            <h3>Adesh Language</h3>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.auto_start_als} />
+              <span><strong>Start the language server automatically</strong><small>Starts ALS when a trusted workspace opens.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.inlay_hints} />
+              <span><strong>Show inlay hints</strong><small>Inferred types and parameter names inside the code.</small></span>
+            </label>
+            <label class="settings-toggle">
+              <input type="checkbox" bind:checked={draft.inline_diagnostics} />
+              <span><strong>Show problems at the end of the line</strong><small>The first error or warning of each line, next to the code.</small></span>
+            </label>
+          </section>
         {:else if settingsTab === 'files'}
           <section class="settings-group">
             <h3>Auto Save</h3>
@@ -1412,74 +1585,27 @@
           </section>
         {:else if settingsTab === 'ai'}
           <section class="settings-group">
-            <h3>Provider &amp; Model</h3>
-            <div class="settings-grid">
-              <label>Provider
-                <select bind:value={draft.ai_provider}>
-                  <option value="ollama">Ollama (Local)</option>
-                  <option value="native">Native GGUF (adesh-coder-0.5b)</option>
-                  <option value="openai">OpenAI</option>
-                  <option value="anthropic">Anthropic</option>
-                  <option value="gemini">Google Gemini</option>
-                </select>
-                <span class="field-help">Passed to <code>adesh ai setup --provider</code>.</span>
-              </label>
-              <label>Model
-                <input type="text" bind:value={draft.ai_model} placeholder="adesh-coder-0.5b-q4_0" />
-                <span class="field-help">e.g. <code>adesh-coder-0.5b-q4_0</code>, <code>llama3</code>, <code>gpt-4.1</code>.</span>
-              </label>
-              <label>Base URL
-                <input type="text" bind:value={draft.ai_base_url} placeholder="http://localhost:11434" />
-                <span class="field-help">Used for Ollama or OpenAI-compatible endpoints.</span>
-              </label>
-              <label>API Key Environment Variable
-                <input type="text" bind:value={draft.ai_api_key_env} placeholder="OPENAI_API_KEY" />
-                <span class="field-help">Env var <em>name</em> only — secrets are never saved to disk.</span>
-              </label>
-            </div>
+            <h3>Provider &amp; model</h3>
+            <p class="settings-note">Changes here take effect at once, for Studio and for <code>adesh ai</code> in the terminal.</p>
+            <AdiSetup chat={controller.adi} />
           </section>
           <section class="settings-group">
-            <h3>Routing &amp; Default Agent</h3>
+            <h3>Answers &amp; panel</h3>
             <div class="settings-grid">
-              <label>ADI Mode
-                <select bind:value={draft.ai_mode}>
-                  <option value="local">Local (no cloud fallback)</option>
-                  <option value="offline">Offline (no network)</option>
-                  <option value="auto">Auto</option>
-                  <option value="fast">Fast</option>
-                  <option value="balanced">Balanced</option>
-                  <option value="reasoning">Reasoning</option>
-                  <option value="coding">Coding</option>
-                </select>
-                <span class="field-help">Local mode never falls back to cloud providers.</span>
-              </label>
-              <label>Default Agent Persona
+              <label>Specialist
                 <select bind:value={draft.ai_default_agent}>
-                  <option value="syntax">Syntax</option>
-                  <option value="architect">Architect</option>
-                  <option value="compiler">Compiler</option>
-                  <option value="debugger">Debugger</option>
-                  <option value="memory-safety">Memory Safety</option>
-                  <option value="async">Async</option>
+                  <option value="">General</option>
+                  {#each $adi.setup?.agents ?? [{ id: draft.ai_default_agent, name: draft.ai_default_agent }].filter(a => a.id) as agent (agent.id)}<option value={agent.id}>{agent.name.replace(/^Adesh | Agent$/g, '')}</option>{/each}
                 </select>
-                <span class="field-help">Initial agent selected in the right-side ADI panel.</span>
+                <span class="field-help">Who answers in a new chat.</span>
               </label>
-            </div>
-            <label class="settings-toggle">
-              <input type="checkbox" bind:checked={draft.ai_allow_cloud_fallback} />
-              <span><strong>Allow cloud fallback</strong><small>Only applies in Auto/Balanced/Coding modes. Ignored in Local and Offline modes.</small></span>
-            </label>
-          </section>
-          <section class="settings-group">
-            <h3>Generation &amp; Panel</h3>
-            <div class="settings-grid">
               <label>Temperature
                 <input type="number" min="0" max="2" step="0.05" required bind:value={draft.ai_temperature} />
-                <span class="field-help">0.0 (deterministic) – 2.0 (creative).</span>
+                <span class="field-help">0 is predictable, 2 is varied. Models that set their own ignore this.</span>
               </label>
               <label>Max tokens
                 <input type="number" min="128" max="32768" step="128" required bind:value={draft.ai_max_tokens} />
-                <span class="field-help">128 – 32768 tokens per response.</span>
+                <span class="field-help">The longest answer, 128 – 32768 tokens.</span>
               </label>
               <label>Right panel width (px)
                 <input type="number" min="280" max="640" step="10" required bind:value={draft.ai_panel_width} />
@@ -1491,19 +1617,15 @@
             <h3>Context &amp; Custom Instructions</h3>
             <label class="settings-toggle">
               <input type="checkbox" bind:checked={draft.ai_include_active_file} />
-              <span><strong>Attach active file by default</strong><small>Includes the active file path as context when sending ADI prompts.</small></span>
+              <span><strong>Attach the open file by default</strong><small>Sends its text, unsaved changes included, with each question.</small></span>
             </label>
             <label class="settings-toggle">
               <input type="checkbox" bind:checked={draft.ai_include_diagnostics} />
-              <span><strong>Attach ALS diagnostics by default</strong><small>Mentions current compiler error/warning counts in the prompt context.</small></span>
-            </label>
-            <label class="settings-toggle">
-              <input type="checkbox" bind:checked={draft.ai_stream_output} />
-              <span><strong>Prefer streaming output</strong><small>Used when the underlying ADI provider supports streaming responses.</small></span>
+              <span><strong>Attach its problems by default</strong><small>Sends the errors and warnings of the open file with each question.</small></span>
             </label>
             <label>Custom instructions
               <textarea rows="3" bind:value={draft.ai_custom_instructions} placeholder="Optional preferences for Adesh code style, conventions, or constraints…"></textarea>
-              <span class="field-help">Stored locally in your Studio config.</span>
+              <span class="field-help">Sent with every question. Stored in your Studio settings.</span>
             </label>
           </section>
         {/if}

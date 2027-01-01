@@ -7,7 +7,7 @@ export type InlineNode =
 export type HoverBlock =
   | { kind: 'heading'; level: number; children: InlineNode[] }
   | { kind: 'paragraph'; children: InlineNode[] }
-  | { kind: 'list'; items: InlineNode[][] }
+  | { kind: 'list'; items: InlineNode[][]; start?: number }
   | { kind: 'table'; headers: InlineNode[][]; rows: InlineNode[][][]; aligns: Array<'left' | 'center' | 'right'> }
   | { kind: 'code'; lang: string; code: string }
   | { kind: 'hr' };
@@ -277,6 +277,17 @@ export function parseHoverMarkdown(markdown: string): HoverBlock[] {
       continue;
     }
 
+    // Numbered list. Answers put blank lines or code between the steps, so the
+    // first number is kept.
+    const numbered = /^\s*(\d+)[.)]\s+/;
+    const first = numbered.exec(line);
+    if (first) {
+      const items: InlineNode[][] = [];
+      while (i < lines.length && numbered.test(lines[i])) items.push(parseInline(lines[i++].replace(numbered, '')));
+      blocks.push({ kind: 'list', items, start: Number(first[1]) });
+      continue;
+    }
+
     // Paragraph (stop before blank lines, fences, headings, lists, or tables)
     const paraLines: string[] = [];
     while (i < lines.length) {
@@ -284,7 +295,7 @@ export function parseHoverMarkdown(markdown: string): HoverBlock[] {
       const curTrim = cur.trim();
       if (!curTrim) break;
       if (paraLines.length > 0) {
-        if (curTrim.startsWith('```') || /^#{1,4}\s+/.test(curTrim) || /^[-*+]\s+/.test(curTrim) || /^\*\*[^*]+\*\*$/.test(curTrim)) break;
+        if (curTrim.startsWith('```') || /^#{1,4}\s+/.test(curTrim) || /^[-*+]\s+/.test(curTrim) || /^\d+[.)]\s+/.test(curTrim) || /^\*\*[^*]+\*\*$/.test(curTrim)) break;
         if (cur.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) break;
       }
       paraLines.push(curTrim);
@@ -335,7 +346,8 @@ export function renderHoverDom(markdown: string): HTMLElement {
       appendInline(p, block.children);
       root.appendChild(p);
     } else if (block.kind === 'list') {
-      const ul = document.createElement('ul');
+      const ul = document.createElement(block.start === undefined ? 'ul' : 'ol');
+      if (block.start !== undefined) ul.setAttribute('start', String(block.start));
       ul.className = 'hover-list';
       for (const item of block.items) {
         const li = document.createElement('li');

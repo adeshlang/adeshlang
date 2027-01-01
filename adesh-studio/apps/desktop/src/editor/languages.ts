@@ -46,9 +46,28 @@ const adesh = StreamLanguage.define({
   languageData: { commentTokens: { line: '//', block: { open: '/*', close: '*/' } } },
 });
 
-export type LanguageId = 'adesh' | 'javascript' | 'typescript' | 'jsx' | 'tsx' | 'python' | 'rust' | 'json' | 'markdown' | 'html' | 'css' | 'cpp' | 'xml' | 'yaml' | 'shell' | 'powershell' | 'toml' | 'sql' | 'text';
+const adlSections = new Set('project package compiler workspace dependencies scripts import true false null'.split(' '));
+/** ADL manifests: `section { key = value }`. */
+const adl = StreamLanguage.define({
+  token(stream) {
+    if (stream.eatSpace()) return null;
+    if (stream.match('//') || stream.match('#')) { stream.skipToEnd(); return 'comment'; }
+    if (stream.match(/"(?:[^"\\]|\\.)*"?/)) return 'string';
+    if (stream.match(/[\^~]?\d[\w.+-]*/)) return 'number';
+    if (stream.match(/[A-Za-z_][\w-]*(?=\s*=)/)) return 'propertyName';
+    if (stream.match(/[A-Za-z_][\w-]*/)) {
+      const word = stream.current();
+      return adlSections.has(word) || stream.match(/^[^={}]*\{/, false) ? 'keyword' : 'variableName';
+    }
+    stream.next();
+    return 'punctuation';
+  },
+  languageData: { commentTokens: { line: '//' } },
+});
+
+export type LanguageId = 'adesh' | 'adl' | 'javascript' | 'typescript' | 'jsx' | 'tsx' | 'python' | 'rust' | 'json' | 'markdown' | 'html' | 'css' | 'cpp' | 'xml' | 'yaml' | 'shell' | 'powershell' | 'toml' | 'sql' | 'text';
 const extensions: Record<string, LanguageId> = {
-  adesh: 'adesh', js: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript', jsx: 'jsx', tsx: 'tsx',
+  adesh: 'adesh', adl: 'adl', js: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'typescript', jsx: 'jsx', tsx: 'tsx',
   py: 'python', rs: 'rust', json: 'json', md: 'markdown', markdown: 'markdown', html: 'html', htm: 'html',
   css: 'css', c: 'cpp', h: 'cpp', cc: 'cpp', cpp: 'cpp', hpp: 'cpp', xml: 'xml', svg: 'xml',
   yaml: 'yaml', yml: 'yaml', sh: 'shell', bash: 'shell', zsh: 'shell', ps1: 'powershell', psm1: 'powershell',
@@ -59,13 +78,19 @@ export function languageId(path: string): LanguageId {
   if (name === '.bashrc' || name === '.zshrc') return 'shell';
   return extensions[name.split('.').at(-1)!] ?? 'text';
 }
+/** Files ALS analyses. Keep in step with `has_language_server` in the desktop host. */
+export function hasLanguageServer(path: string): boolean {
+  const id = languageId(path);
+  return id === 'adesh' || id === 'adl';
+}
 export function languageLabel(path: string): string {
-  const names: Record<LanguageId, string> = { adesh: 'Adesh', javascript: 'JavaScript', typescript: 'TypeScript', jsx: 'JavaScript JSX', tsx: 'TypeScript JSX', python: 'Python', rust: 'Rust', json: 'JSON', markdown: 'Markdown', html: 'HTML', css: 'CSS', cpp: 'C / C++', xml: 'XML', yaml: 'YAML', shell: 'Shell', powershell: 'PowerShell', toml: 'TOML', sql: 'SQL', text: 'Plain text' };
+  const names: Record<LanguageId, string> = { adesh: 'Adesh', adl: 'ADL manifest', javascript: 'JavaScript', typescript: 'TypeScript', jsx: 'JavaScript JSX', tsx: 'TypeScript JSX', python: 'Python', rust: 'Rust', json: 'JSON', markdown: 'Markdown', html: 'HTML', css: 'CSS', cpp: 'C / C++', xml: 'XML', yaml: 'YAML', shell: 'Shell', powershell: 'PowerShell', toml: 'TOML', sql: 'SQL', text: 'Plain text' };
   return names[languageId(path)];
 }
 export function languageSupport(path: string): Extension {
   switch (languageId(path)) {
     case 'adesh': return adesh;
+    case 'adl': return adl;
     case 'javascript': return javascript();
     case 'typescript': return javascript({ typescript: true });
     case 'jsx': return javascript({ jsx: true });

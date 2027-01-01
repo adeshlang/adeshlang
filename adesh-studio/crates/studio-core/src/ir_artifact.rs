@@ -46,6 +46,10 @@ pub struct CfgBlock {
     pub predecessors: Vec<u32>,
     pub successors: Vec<u32>,
     pub statement_count: u32,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub statements: Vec<String>,
     pub span: Option<SourceSpan>,
 }
 
@@ -182,8 +186,8 @@ mod tests {
                 entry: 0,
                 exits: vec![1],
                 blocks: vec![
-                    CfgBlock { id: 0, kind: "entry".into(), predecessors: vec![], successors: vec![1], statement_count: 2, span: None },
-                    CfgBlock { id: 1, kind: "exit".into(), predecessors: vec![0], successors: vec![], statement_count: 1, span: None },
+                    CfgBlock { id: 0, kind: "entry".into(), predecessors: vec![], successors: vec![1], statement_count: 2, label: "entry".into(), statements: vec![], span: None },
+                    CfgBlock { id: 1, kind: "exit".into(), predecessors: vec![0], successors: vec![], statement_count: 1, label: "exit".into(), statements: vec![], span: None },
                 ],
                 variables: vec![CfgVariable { name: "x".into(), initial_state: "owned".into() }],
             }],
