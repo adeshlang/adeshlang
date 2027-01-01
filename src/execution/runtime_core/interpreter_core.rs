@@ -11448,7 +11448,7 @@ impl Interpreter {
                 while let Value::Ref(inner, _) = cur {
                     cur = (*inner).clone();
                 }
-                let nv = apply_assign_op(cur, op.clone(), rv.clone())?;
+                let nv = apply_assign_op(cur, op.clone(), rv)?;
                 if let Value::Instance(ref inst) = ov {
                     if let Some(fns) = inst.class.methods.get("operator[]=") {
                         if let Some(sel) = fns.first() {
