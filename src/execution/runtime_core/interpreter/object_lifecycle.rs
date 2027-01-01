@@ -440,13 +440,19 @@ impl Interpreter {
 
     /// Destroy the instances in a container that ends with scope `idx`, the
     /// last one first.
-    fn destroy_contained_instances(&mut self, idx: usize, container: &Value) {
+    fn destroy_contained_instances(
+        &mut self,
+        idx: usize,
+        container: &Value,
+        escaping: &HashSet<u64>,
+    ) {
         let mut instances = Vec::new();
         contained_instances(container, &mut instances);
         if instances.is_empty() {
             return;
         }
         let mut held = self.instances_held_outside(idx);
+        held.extend(escaping.iter().copied());
         for instance in instances.into_iter().rev() {
             if held.contains(&instance.lifetime.id) || instance.lifetime.is_destroyed() {
                 continue;
@@ -454,6 +460,7 @@ impl Interpreter {
             let _ = self.destroy_instance(&instance);
             // A destructor can publish any sibling through a captured binding.
             held = self.instances_held_outside(idx);
+            held.extend(escaping.iter().copied());
         }
     }
 
@@ -496,6 +503,9 @@ impl Interpreter {
             .into_iter()
             .rev()
             .collect();
+        // A destructor can release its own nested scope and clear the transient
+        // return set. Preserve the escaping owners throughout this scope exit.
+        let escaping = retained_ids();
         for name in names {
             if self.envs[idx]
                 .captured_names
@@ -514,6 +524,9 @@ impl Interpreter {
             }
             let value = self.envs[idx].values.get(&name).cloned();
             if let Some(Value::Instance(inst)) = value {
+                if escaping.contains(&inst.lifetime.id) {
+                    continue;
+                }
                 // Parameters, stored fields, and returned containers alias the
                 // caller's instance. Destroy it only when this scope holds the
                 // last surviving reference.
@@ -528,7 +541,7 @@ impl Interpreter {
             } else if let Some(container) = value
                 && self.envs[idx].is_container(&name)
             {
-                self.destroy_contained_instances(idx, &container);
+                self.destroy_contained_instances(idx, &container, &escaping);
             }
         }
         clear_retained_instance();
