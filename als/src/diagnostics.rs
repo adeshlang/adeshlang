@@ -14,8 +14,10 @@
 //! - Optional `unsafe` block warnings and strict-mode missing type annotation hints
 
 use crate::analysis::{analyze, error_to_diagnostic, AnalysisResult};
+use crate::catalog::catalog;
 use crate::config::AlsConfig;
 use crate::document::Document;
+use crate::names::{check_names, NameFinding, NameProblem};
 use crate::type_utils::{
     extract_nominal_type_name, find_builtin_fn, find_closest_match, find_namespace_members,
     get_type_members_workspace, resolve_expression_chain_type, visit_exprs_in_stmts, ARRAY_METHODS,
@@ -63,7 +65,20 @@ pub fn compute_diagnostics_semantic_with_config(
         diagnostics.push(diag);
     }
 
-    // 3. Semantic static analysis passes
+    // 3. Names nothing declares, and constants assigned to. A file with syntax errors has lost some of its
+    // declarations, so it is not searched.
+    if index.errors.is_empty() {
+        for finding in check_names(&index.statements) {
+            let mut diag = name_finding_to_diagnostic(&finding, doc);
+            if matches!(finding.problem, NameProblem::Undefined) {
+                enrich_undefined_diagnostic(index, workspace, &mut diag);
+            }
+            diagnostics.push(diag);
+        }
+        diagnostics.extend(check_unresolved_imports(index, workspace, doc));
+    }
+
+    // 4. Semantic static analysis passes
     if config.diagnostics.unused_warnings {
         diagnostics.extend(check_unused_variables_semantic(index, doc));
         diagnostics.extend(check_unused_imports_semantic(index, doc));
@@ -79,7 +94,6 @@ pub fn compute_diagnostics_semantic_with_config(
     }
 
     diagnostics.extend(check_missing_interface_methods(index, workspace, doc));
-    diagnostics.extend(check_const_reassignments(index, doc));
     diagnostics.extend(check_await_outside_async(index, doc));
 
     if config.unsafe_cfg.warn_on_usage {
@@ -178,6 +192,73 @@ fn error_to_diagnostic_semantic(
     }
 }
 
+fn name_finding_to_diagnostic(finding: &NameFinding, doc: &Document) -> Diagnostic {
+    let (code, message) = match finding.problem {
+        NameProblem::Undefined => (
+            "undefined-name",
+            format!("Undefined name `{}`", finding.name),
+        ),
+        NameProblem::ConstantAssigned => (
+            "const-reassign",
+            format!("Cannot reassign constant `{}`", finding.name),
+        ),
+    };
+    let line = finding.line.saturating_sub(1) as u32;
+    let text = doc.get_line(line as usize).unwrap_or("");
+    let reported = Position::new(line, finding.col.saturating_sub(1) as u32);
+    // Inside a template the span is the template's, so look for the word.
+    let range = Some(Range::new(
+        reported,
+        Position::new(
+            line,
+            reported.character + finding.name.encode_utf16().count() as u32,
+        ),
+    ))
+    .filter(|range| doc.get_word_at(line, range.start.character).as_deref() == Some(&finding.name))
+    .unwrap_or_else(|| find_name_range_on_line(line, text, &finding.name));
+    Diagnostic {
+        range,
+        severity: Some(DiagnosticSeverity::ERROR),
+        code: Some(NumberOrString::String(code.to_string())),
+        source: Some("als".to_string()),
+        message,
+        ..Default::default()
+    }
+}
+
+/// Imports of files that do not exist and modules the runtime does not have.
+fn check_unresolved_imports(
+    index: &SemanticIndex,
+    workspace: &WorkspaceIndex,
+    doc: &Document,
+) -> Vec<Diagnostic> {
+    // A document that is not on disk has no folder to look in.
+    if doc.uri.to_file_path().is_none_or(|path| !path.exists()) {
+        return Vec::new();
+    }
+    index
+        .imports
+        .iter()
+        .filter(|import| {
+            catalog().module(&import.path).is_none()
+                && !import.path.ends_with(".wasm")
+                && workspace.resolve_module(&doc.uri, &import.path).is_none()
+        })
+        .map(|import| {
+            let line = import.line.saturating_sub(1) as u32;
+            let text = doc.get_line(line as usize).unwrap_or("");
+            Diagnostic {
+                range: find_name_range_on_line(line, text, &import.path),
+                severity: Some(DiagnosticSeverity::WARNING),
+                code: Some(NumberOrString::String("unresolved-import".to_string())),
+                source: Some("als".to_string()),
+                message: format!("Cannot find module `{}`", import.path),
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
 /// If a compiler diagnostic mentions an undefined symbol, attach a "Did you mean `...`?" suggestion.
 fn enrich_undefined_diagnostic(
     index: &SemanticIndex,
@@ -208,7 +289,7 @@ fn enrich_undefined_diagnostic(
             }
         }
     }
-    for b in crate::type_utils::BUILTIN_FUNCTIONS {
+    for b in crate::type_utils::builtin_functions() {
         candidates.push(b.name);
     }
 
@@ -504,16 +585,21 @@ fn check_call_arities(
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
-    // Collect local AST function arity bounds (min_required, max_total)
+    // Collect local AST function arity bounds (min_required, max_total).
+    // The runtime accepts any count and fills the rest with null, so a
+    // mismatch here is a warning.
     let mut fn_arities: HashMap<&str, (usize, usize)> = HashMap::new();
     for stmt in &index.statements {
         if let StmtKind::Function(func, _) | StmtKind::ExportDefaultFunction(func) = &stmt.kind {
             let min = func
                 .params
                 .iter()
-                .filter(|(_, default, _)| default.is_none())
+                .filter(|(name, default, _)| default.is_none() && !name.starts_with("..."))
                 .count();
-            let max = func.params.len();
+            let max = match func.params.last() {
+                Some((name, ..)) if name.starts_with("...") => usize::MAX,
+                _ => func.params.len(),
+            };
             fn_arities.insert(func.name.as_str(), (min, max));
         }
     }
@@ -545,6 +631,8 @@ fn check_call_arities(
                     if arg_count < min || arg_count > max {
                         let expected = if min == max {
                             format!("{}", max)
+                        } else if max == usize::MAX {
+                            format!("at least {min}")
                         } else {
                             format!("{}..={}", min, max)
                         };
@@ -553,7 +641,7 @@ fn check_call_arities(
                                 Position::new(line_0, col_0),
                                 Position::new(line_0, col_0 + name.encode_utf16().count() as u32),
                             ),
-                            severity: Some(DiagnosticSeverity::ERROR),
+                            severity: Some(DiagnosticSeverity::WARNING),
                             code: Some(NumberOrString::String("arity-mismatch".to_string())),
                             code_description: None,
                             source: Some("als".to_string()),
@@ -602,7 +690,12 @@ fn check_call_arities(
             ExprKind::Get(obj, method) => {
                 // Check builtin namespace calls (e.g. `Math.sqrt(1, 2)`)
                 if let ExprKind::Variable(ns) = &obj.kind {
-                    if let Some(members) = find_namespace_members(ns) {
+                    // Only where the runtime records the parameters.
+                    let described = catalog()
+                        .members(ns)
+                        .iter()
+                        .any(|(name, member)| *name == method.as_str() && member.params.is_some());
+                    if let Some(members) = find_namespace_members(ns).filter(|_| described) {
                         if let Some(spec) = members.iter().find(|m| m.name == method && !m.is_const)
                         {
                             let variadic = spec.params.iter().any(|(p, _)| p.starts_with("..."));
@@ -660,8 +753,35 @@ fn check_unknown_members(
     doc: &Document,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
+    let assigned = members_assigned_in_classes(index, workspace);
+    let imported: HashMap<&str, &str> = index
+        .imports
+        .iter()
+        .map(|import| (import.alias.as_str(), import.path.as_str()))
+        .collect();
 
+    let mut called = HashSet::new();
     visit_exprs_in_stmts(&index.statements, &mut |expr| {
+        // Calling a member that does not exist stops the program. Reading one
+        // gives null, which is legal and how optional members are tested, so a
+        // read is reported only when it looks like a slip.
+        let (expr, is_call) = match &expr.kind {
+            ExprKind::Call(callee, ..) | ExprKind::OptCall(callee, ..) => {
+                called.insert(std::ptr::from_ref::<Expr>(callee));
+                (callee.as_ref(), true)
+            }
+            _ if called.contains(&std::ptr::from_ref(expr)) => return,
+            _ => (expr, false),
+        };
+        let mut report = |mut diagnostic: Diagnostic| {
+            if !is_call {
+                if diagnostic.data.is_none() {
+                    return;
+                }
+                diagnostic.severity = Some(DiagnosticSeverity::WARNING);
+            }
+            diagnostics.push(diagnostic);
+        };
         let (obj, member) = match &expr.kind {
             ExprKind::Get(o, m) | ExprKind::OptGet(o, m) => (o.as_ref(), m.as_str()),
             _ => return,
@@ -676,12 +796,20 @@ fn check_unknown_members(
 
         // 1. Builtin namespace (`Math.foo`, `time.foo`, `JSON.foo`, ...)
         if let ExprKind::Variable(ns) = &obj.kind {
-            if let Some(members) = find_namespace_members(ns) {
-                if !members.iter().any(|m| m.name == member) {
+            let declared = index.get_type(ns).is_some() || index.find_declaration(ns).is_some();
+            let module = match imported.get(ns.as_str()) {
+                Some(path) => catalog().module(path).map(|(name, _)| name),
+                None if declared => None,
+                None => Some(ns.as_str()),
+            };
+            if let Some(members) = module.and_then(find_namespace_members) {
+                if is_call && !members.iter().any(|m| m.name == member) {
                     let suggestion = find_closest_match(member, members.iter().map(|m| m.name));
-                    diagnostics.push(build_unknown_member_diag(
-                        line_0, line_text, ns, member, suggestion,
-                    ));
+                    let mut diag =
+                        build_unknown_member_diag(line_0, line_text, ns, member, suggestion);
+                    // Some modules answer an unknown function with null.
+                    diag.severity = Some(DiagnosticSeverity::WARNING);
+                    report(diag);
                 }
                 return;
             }
@@ -704,7 +832,7 @@ fn check_unknown_members(
                 // Only flag if type actually declares static members or enum variants
                 if !valid.is_empty() && !valid.iter().any(|v| v == member) {
                     let suggestion = find_closest_match(member, valid.iter().map(|s| s.as_str()));
-                    diagnostics.push(build_unknown_member_diag(
+                    report(build_unknown_member_diag(
                         line_0, line_text, ns, member, suggestion,
                     ));
                 }
@@ -740,23 +868,33 @@ fn check_unknown_members(
             other => other,
         };
 
+        // Anywhere but on a literal the type is worked out from names alone and
+        // can be wrong, so the finding is a warning.
+        let builtin_severity = if matches!(obj.kind, ExprKind::Literal(_) | ExprKind::Array(_)) {
+            DiagnosticSeverity::ERROR
+        } else {
+            DiagnosticSeverity::WARNING
+        };
+
         match unwrapped {
             Ty::Str => {
-                if !STRING_METHODS.iter().any(|m| m.name == member) {
+                if is_call && !STRING_METHODS.iter().any(|m| m.name == member) {
                     let suggestion =
                         find_closest_match(member, STRING_METHODS.iter().map(|m| m.name));
-                    diagnostics.push(build_unknown_member_diag(
-                        line_0, line_text, "string", member, suggestion,
-                    ));
+                    let mut diag =
+                        build_unknown_member_diag(line_0, line_text, "string", member, suggestion);
+                    diag.severity = Some(builtin_severity);
+                    report(diag);
                 }
             }
             Ty::Array(_) => {
-                if !ARRAY_METHODS.iter().any(|m| m.name == member) {
+                if is_call && !ARRAY_METHODS.iter().any(|m| m.name == member) {
                     let suggestion =
                         find_closest_match(member, ARRAY_METHODS.iter().map(|m| m.name));
-                    diagnostics.push(build_unknown_member_diag(
-                        line_0, line_text, "Array", member, suggestion,
-                    ));
+                    let mut diag =
+                        build_unknown_member_diag(line_0, line_text, "Array", member, suggestion);
+                    diag.severity = Some(builtin_severity);
+                    report(diag);
                 }
             }
             other => {
@@ -766,10 +904,15 @@ fn check_unknown_members(
                         || workspace.find_type_definition(&tname).is_some()
                     {
                         let members = get_type_members_workspace(index, workspace, &tname);
-                        if !members.is_empty() && !members.iter().any(|m| m.name == member) {
+                        if !members.is_empty()
+                            && !members.iter().any(|m| m.name == member)
+                            && !assigned.contains(member)
+                            && member != "toString"
+                            && has_known_ancestry(index, workspace, &tname)
+                        {
                             let suggestion =
                                 find_closest_match(member, members.iter().map(|m| m.name.as_str()));
-                            diagnostics.push(build_unknown_member_diag(
+                            report(build_unknown_member_diag(
                                 line_0, line_text, &tname, member, suggestion,
                             ));
                         }
@@ -780,6 +923,64 @@ fn check_unknown_members(
     });
 
     diagnostics
+}
+
+/// Names set with `this.name = …`, which adds a member without declaring it.
+fn members_assigned_in_classes(
+    index: &SemanticIndex,
+    workspace: &WorkspaceIndex,
+) -> HashSet<String> {
+    let mut assigned = HashSet::new();
+    let mut collect = |expr: &Expr| {
+        let target = match &expr.kind {
+            ExprKind::Set(object, name, _) => Some((object, name)),
+            ExprKind::AssignOp(target, _, _) => match &target.kind {
+                ExprKind::Get(object, name) => Some((object, name)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((_, name)) = target {
+            assigned.insert(name.clone());
+        }
+    };
+    visit_exprs_in_stmts(&index.statements, &mut collect);
+    for (_, other) in workspace.iter_indices() {
+        visit_exprs_in_stmts(&other.statements, &mut collect);
+    }
+    assigned
+}
+
+/// Whether every parent class and interface is one the index has seen, and
+/// nothing adds methods to the type with `extend`.
+fn has_known_ancestry(index: &SemanticIndex, workspace: &WorkspaceIndex, name: &str) -> bool {
+    let mut next = Some(name.to_string());
+    let mut seen = HashSet::new();
+    while let Some(name) = next {
+        if !seen.insert(name.clone()) {
+            return true;
+        }
+        let Some(definition) = index
+            .get_type(&name)
+            .or_else(|| workspace.find_type_definition(&name))
+        else {
+            return false;
+        };
+        let extended = |statements: &[Stmt]| {
+            statements
+                .iter()
+                .any(|s| matches!(&s.kind, StmtKind::Extend(_, target, ..) if *target == name))
+        };
+        if extended(&index.statements)
+            || workspace
+                .iter_indices()
+                .any(|(_, i)| extended(&i.statements))
+        {
+            return false;
+        }
+        next = definition.extends.clone();
+    }
+    true
 }
 
 fn build_unknown_member_diag(
@@ -971,64 +1172,6 @@ fn collect_missing_interface_stubs(
         }
     }
     stubs
-}
-
-/// Detect reassignments to `const` or `readonly` bindings.
-fn check_const_reassignments(index: &SemanticIndex, _doc: &Document) -> Vec<Diagnostic> {
-    let mut immutables: HashSet<&str> = HashSet::new();
-    for sym in &index.symbols {
-        if sym.parent_type.is_none()
-            && !sym.mutable
-            && matches!(
-                sym.kind,
-                SemanticSymbolKind::Constant | SemanticSymbolKind::Variable
-            )
-        {
-            immutables.insert(sym.name.as_str());
-        }
-    }
-    if immutables.is_empty() {
-        return Vec::new();
-    }
-
-    let mut diagnostics = Vec::new();
-    visit_exprs_in_stmts(&index.statements, &mut |expr| {
-        let target_name = match &expr.kind {
-            ExprKind::Assign(name, _) => Some(name.as_str()),
-            ExprKind::AssignOp(lhs, _, _) => match &lhs.kind {
-                ExprKind::Variable(name) => Some(name.as_str()),
-                _ => None,
-            },
-            ExprKind::Update(_, _, target) => match &target.kind {
-                ExprKind::Variable(name) => Some(name.as_str()),
-                _ => None,
-            },
-            _ => None,
-        };
-
-        if let Some(name) = target_name {
-            if immutables.contains(name) && expr.span.line > 0 {
-                let line_0 = expr.span.line.saturating_sub(1) as u32;
-                let col_0 = expr.span.col.saturating_sub(1) as u32;
-                diagnostics.push(Diagnostic {
-                    range: Range::new(
-                        Position::new(line_0, col_0),
-                        Position::new(line_0, col_0 + name.encode_utf16().count() as u32),
-                    ),
-                    severity: Some(DiagnosticSeverity::ERROR),
-                    code: Some(NumberOrString::String("const-reassign".to_string())),
-                    code_description: None,
-                    source: Some("als".to_string()),
-                    message: format!("Cannot reassign constant `{}`", name),
-                    related_information: None,
-                    tags: None,
-                    data: None,
-                });
-            }
-        }
-    });
-
-    diagnostics
 }
 
 /// Detect `await` expressions used inside non-async functions.
@@ -1489,6 +1632,24 @@ mod tests {
             "diags: {:?}",
             diags
         );
+    }
+
+    #[test]
+    fn a_read_is_reported_only_when_it_looks_like_a_slip() {
+        let class = "class User {\n    name: string;\n}\nlet u = new User();\n";
+        let members = |line: &str| {
+            run_diags(&format!("{class}{line}\n"), AlsConfig::default())
+                .into_iter()
+                .filter(|d| d.message.contains("does not exist"))
+                .map(|d| d.severity)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            members("print(u.nam);"),
+            [Some(DiagnosticSeverity::WARNING)]
+        );
+        assert!(members("if (u.nickname) { print(1); }").is_empty());
+        assert_eq!(members("u.greet();"), [Some(DiagnosticSeverity::ERROR)]);
     }
 
     #[test]

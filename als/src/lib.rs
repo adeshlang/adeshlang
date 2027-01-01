@@ -22,6 +22,7 @@
 
 pub mod adl;
 mod analysis;
+pub mod catalog;
 pub mod code_actions;
 pub mod code_lens;
 mod completion;
@@ -32,6 +33,7 @@ mod formatting;
 pub mod hierarchy;
 mod hover;
 pub mod inlay_hints;
+mod names;
 pub mod semantic_tokens;
 mod server;
 pub mod signature_help;

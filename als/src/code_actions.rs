@@ -24,7 +24,7 @@
 
 use crate::document::Document;
 use crate::type_utils::{
-    find_block_end_line, format_ty, infer_function_return_type, is_concrete_ty, STDLIB_MODULES,
+    find_block_end_line, format_ty, infer_function_return_type, is_concrete_ty, stdlib_modules,
 };
 use crate::uri_compat::Url;
 use crate::workspace::WorkspaceIndex;
@@ -353,7 +353,7 @@ fn add_smart_import_actions(
     }
 
     // 2. Check Adesh stdlib modules (`IO`, `HTTP`, `Crypto`, ...)
-    for std_mod in STDLIB_MODULES {
+    for std_mod in stdlib_modules() {
         if std_mod.name == ident {
             let import_stmt = format!("import \"{}\";\n", std_mod.name);
             actions.push(CodeActionOrCommand::CodeAction(make_single_edit_action(

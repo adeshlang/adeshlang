@@ -45,7 +45,7 @@ pub fn get_completions_with_config(
                 && prefix.chars().filter(|c| *c == '"' || *c == '\'').count() % 2 == 1
             {
                 let typed = &prefix[quote + 1..];
-                for module in STDLIB_MODULES {
+                for module in stdlib_modules() {
                     if module.name.starts_with(typed) {
                         items.push(namespace_completion(module.name, module.description));
                     }
@@ -67,7 +67,7 @@ pub fn get_completions_with_config(
                     .trim_end_matches(';')
                     .trim()
                     .trim_matches(['"', '\'']);
-                if let Some(module) = STDLIB_MODULES.iter().find(|m| m.name == path) {
+                if let Some(module) = stdlib_modules().iter().find(|m| m.name == path) {
                     items.extend(module.exports.iter().map(spec_completion));
                 } else if let Some(uri) = workspace.resolve_module(&doc.uri, path) {
                     if let Some(module) = workspace.get_index(&uri) {
@@ -117,8 +117,8 @@ pub fn get_completions_with_config(
                 );
             }
             let specs = match &ty {
-                Ty::Str => STRING_METHODS,
-                Ty::Array(_) => ARRAY_METHODS,
+                Ty::Str => STRING_METHODS.as_slice(),
+                Ty::Array(_) => ARRAY_METHODS.as_slice(),
                 _ => &[],
             };
             items.extend(specs.iter().map(spec_completion));
@@ -157,7 +157,7 @@ pub fn get_completions_with_config(
                     || !BUILTINS.iter().any(|(n, _, _)| *n == i.label))
         });
         if config.completion.include_builtins {
-            for module in STDLIB_MODULES {
+            for module in stdlib_modules() {
                 items.push(namespace_completion(module.name, module.description));
             }
         }

@@ -8,11 +8,13 @@
 //! - Levenshtein similarity for "Did you mean ...?" diagnostics & quick fixes
 //! - Shared builtin & stdlib module catalog (used by hover, completion, signature help, diagnostics)
 
+use crate::catalog::{catalog, Member};
 use crate::document::Document;
 use crate::workspace::WorkspaceIndex;
 use adeshlang::parsing::ast::{Expr, ExprKind, Function, Stmt, StmtKind};
 use adeshlang::semantics::{SemanticIndex, SemanticSymbolKind, SymbolEntry, TypeMember};
 use adeshlang::typesystem::checker::Ty;
+use once_cell::sync::Lazy;
 
 /// Builtin function metadata shared across completion, hover, signature help, and diagnostics.
 #[derive(Debug, Clone, Copy)]
@@ -45,7 +47,7 @@ pub struct StdlibModuleSpec {
     pub exports: &'static [NamespaceMemberSpec],
 }
 
-pub const BUILTIN_FUNCTIONS: &[BuiltinFnSpec] = &[
+const DOCUMENTED_FUNCTIONS: &[BuiltinFnSpec] = &[
     BuiltinFnSpec {
         name: "print",
         signature: "fn print(...args, options?)",
@@ -119,14 +121,17 @@ pub const BUILTIN_FUNCTIONS: &[BuiltinFnSpec] = &[
     },
     BuiltinFnSpec {
         name: "input",
-        signature: "fn input(prompt?: string): string",
-        params: &[(
-            "prompt?: string",
-            "Optional prompt displayed before reading stdin",
-        )],
+        signature: "fn input(prompt?: string, options?: object): string",
+        params: &[
+            (
+                "prompt?: string",
+                "Optional prompt displayed before reading stdin",
+            ),
+            ("options?: object", "How to read and check the answer"),
+        ],
         return_type: "string",
         min_args: 0,
-        max_args: Some(1),
+        max_args: Some(2),
         doc: "Read a line from stdin.",
     },
     BuiltinFnSpec {
@@ -249,24 +254,6 @@ pub const BUILTIN_FUNCTIONS: &[BuiltinFnSpec] = &[
         doc: "Convert a value to a 64-bit floating-point number.",
     },
     BuiltinFnSpec {
-        name: "min",
-        signature: "fn min(...args: number): number",
-        params: &[("...args: number", "Numbers to compare")],
-        return_type: "number",
-        min_args: 1,
-        max_args: None,
-        doc: "Return the minimum value.",
-    },
-    BuiltinFnSpec {
-        name: "max",
-        signature: "fn max(...args: number): number",
-        params: &[("...args: number", "Numbers to compare")],
-        return_type: "number",
-        min_args: 1,
-        max_args: None,
-        doc: "Return the maximum value.",
-    },
-    BuiltinFnSpec {
         name: "sizeof",
         signature: "fn sizeof<T>(): int",
         params: &[],
@@ -274,24 +261,6 @@ pub const BUILTIN_FUNCTIONS: &[BuiltinFnSpec] = &[
         min_args: 0,
         max_args: Some(1),
         doc: "Return the size of a type in bytes.",
-    },
-    BuiltinFnSpec {
-        name: "alignof",
-        signature: "fn alignof<T>(): int",
-        params: &[],
-        return_type: "int",
-        min_args: 0,
-        max_args: Some(1),
-        doc: "Return the alignment of a type in bytes.",
-    },
-    BuiltinFnSpec {
-        name: "panic",
-        signature: "fn panic(message?: string): never",
-        params: &[("message?: string", "Panic message")],
-        return_type: "never",
-        min_args: 0,
-        max_args: Some(1),
-        doc: "Abort execution immediately with an error message.",
     },
 ];
 
@@ -578,7 +547,7 @@ pub const JSON_MEMBERS: &[NamespaceMemberSpec] = &[
     },
 ];
 
-pub const STRING_METHODS: &[NamespaceMemberSpec] = &[
+const DOCUMENTED_STRING_METHODS: &[NamespaceMemberSpec] = &[
     NamespaceMemberSpec {
         name: "length",
         signature: "length: int",
@@ -731,7 +700,7 @@ pub const STRING_METHODS: &[NamespaceMemberSpec] = &[
     },
 ];
 
-pub const ARRAY_METHODS: &[NamespaceMemberSpec] = &[
+const DOCUMENTED_ARRAY_METHODS: &[NamespaceMemberSpec] = &[
     NamespaceMemberSpec {
         name: "length",
         signature: "length: int",
@@ -892,47 +861,11 @@ pub const ARRAY_METHODS: &[NamespaceMemberSpec] = &[
     },
 ];
 
-pub const STDLIB_MODULES: &[StdlibModuleSpec] = &[
+const DOCUMENTED_MODULES: &[StdlibModuleSpec] = &[
     StdlibModuleSpec {
         name: "IO",
         description: "File system, streams, and standard I/O operations.",
-        exports: &[
-            NamespaceMemberSpec {
-                name: "readFile",
-                signature: "fn readFile(path: string): string",
-                is_const: false,
-                params: &[("path: string", "File path")],
-                return_type: "string",
-                doc: "Read entire file contents as UTF-8 string.",
-            },
-            NamespaceMemberSpec {
-                name: "writeFile",
-                signature: "fn writeFile(path: string, content: string): bool",
-                is_const: false,
-                params: &[
-                    ("path: string", "File path"),
-                    ("content: string", "Content to write"),
-                ],
-                return_type: "bool",
-                doc: "Write UTF-8 content to a file.",
-            },
-            NamespaceMemberSpec {
-                name: "exists",
-                signature: "fn exists(path: string): bool",
-                is_const: false,
-                params: &[("path: string", "File or directory path")],
-                return_type: "bool",
-                doc: "Check whether path exists.",
-            },
-            NamespaceMemberSpec {
-                name: "readDir",
-                signature: "fn readDir(path: string): Array<string>",
-                is_const: false,
-                params: &[("path: string", "Directory path")],
-                return_type: "Array<string>",
-                doc: "List entries in a directory.",
-            },
-        ],
+        exports: &[],
     },
     StdlibModuleSpec {
         name: "HTTP",
@@ -1181,14 +1114,6 @@ pub const STDLIB_MODULES: &[StdlibModuleSpec] = &[
                 doc: "Run a child process and capture output.",
             },
             NamespaceMemberSpec {
-                name: "exit",
-                signature: "fn exit(code?: int): never",
-                is_const: false,
-                params: &[("code?: int", "Exit status code")],
-                return_type: "never",
-                doc: "Terminate the current process.",
-            },
-            NamespaceMemberSpec {
                 name: "pid",
                 signature: "fn pid(): int",
                 is_const: false,
@@ -1200,107 +1125,134 @@ pub const STDLIB_MODULES: &[StdlibModuleSpec] = &[
     },
 ];
 
+/// The parameters of a native function the runtime does not describe. Arity
+/// checks skip variadic functions, so nothing is claimed about the call.
+const UNKNOWN_PARAMS: &[(&str, &str)] = &[("...", "Not recorded by the runtime")];
+
+fn leak(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+fn member_params(member: &Member) -> &'static [(&'static str, &'static str)] {
+    match &member.params {
+        Some(params) => Box::leak(params.iter().map(|p| (leak(p.clone()), "")).collect()),
+        None => UNKNOWN_PARAMS,
+    }
+}
+
+fn member_spec(name: &str, member: &Member) -> NamespaceMemberSpec {
+    NamespaceMemberSpec {
+        name: leak(name.to_string()),
+        signature: leak(member.signature(name)),
+        is_const: !member.is_callable(),
+        params: member_params(member),
+        return_type: leak(member.returns.clone().unwrap_or_else(|| "any".to_string())),
+        doc: leak(member.doc.clone().unwrap_or_default()),
+    }
+}
+
+/// Written documentation first, then whatever else the runtime provides.
+fn with_catalog<'a>(
+    documented: &[NamespaceMemberSpec],
+    provided: impl IntoIterator<Item = (&'a str, &'a Member)>,
+) -> &'static [NamespaceMemberSpec] {
+    let mut all = documented.to_vec();
+    for (name, member) in provided {
+        if !documented.iter().any(|spec| spec.name == name) {
+            all.push(member_spec(name, member));
+        }
+    }
+    Box::leak(all.into_boxed_slice())
+}
+
+static BUILTIN_FUNCTIONS: Lazy<Vec<BuiltinFnSpec>> = Lazy::new(|| {
+    let mut all = DOCUMENTED_FUNCTIONS.to_vec();
+    for (name, member) in &catalog().globals {
+        let is_known = DOCUMENTED_FUNCTIONS.iter().any(|spec| spec.name == name);
+        if member.is_callable() && !is_known {
+            let spec = member_spec(name, member);
+            all.push(BuiltinFnSpec {
+                name: spec.name,
+                signature: spec.signature,
+                params: spec.params,
+                return_type: spec.return_type,
+                min_args: 0,
+                max_args: None,
+                doc: spec.doc,
+            });
+        }
+    }
+    all
+});
+
+static STDLIB_MODULES: Lazy<Vec<StdlibModuleSpec>> = Lazy::new(|| {
+    catalog()
+        .modules
+        .keys()
+        .map(|name| {
+            let written = DOCUMENTED_MODULES.iter().find(|m| m.name == name);
+            let documented = match name.as_str() {
+                "Math" => MATH_MEMBERS,
+                "time" => TIME_MEMBERS,
+                "JSON" => JSON_MEMBERS,
+                _ => written.map_or(&[][..], |m| m.exports),
+            };
+            StdlibModuleSpec {
+                name: leak(name.clone()),
+                description: written.map_or("Standard library module", |m| m.description),
+                exports: with_catalog(documented, catalog().members(name)),
+            }
+        })
+        .collect()
+});
+
+/// Methods carry no description in the runtime, only a name.
+fn with_methods(
+    documented: &[NamespaceMemberSpec],
+    provided: &[String],
+) -> Vec<NamespaceMemberSpec> {
+    let mut all = documented.to_vec();
+    for name in provided {
+        if !documented.iter().any(|spec| spec.name == name) {
+            all.push(NamespaceMemberSpec {
+                name: leak(name.clone()),
+                signature: leak(format!("fn {name}(…)")),
+                is_const: false,
+                params: UNKNOWN_PARAMS,
+                return_type: "any",
+                doc: "",
+            });
+        }
+    }
+    all
+}
+
+pub static STRING_METHODS: Lazy<Vec<NamespaceMemberSpec>> =
+    Lazy::new(|| with_methods(DOCUMENTED_STRING_METHODS, &catalog().string_methods));
+pub static ARRAY_METHODS: Lazy<Vec<NamespaceMemberSpec>> =
+    Lazy::new(|| with_methods(DOCUMENTED_ARRAY_METHODS, &catalog().array_methods));
+
+pub fn builtin_functions() -> &'static [BuiltinFnSpec] {
+    &BUILTIN_FUNCTIONS
+}
+
+pub fn stdlib_modules() -> &'static [StdlibModuleSpec] {
+    &STDLIB_MODULES
+}
+
 pub fn find_builtin_fn(name: &str) -> Option<&'static BuiltinFnSpec> {
     BUILTIN_FUNCTIONS.iter().find(|f| f.name == name)
 }
 
 pub fn find_namespace_members(ns: &str) -> Option<&'static [NamespaceMemberSpec]> {
-    match ns {
-        "Math" => Some(MATH_MEMBERS),
-        "time" => Some(TIME_MEMBERS),
-        "JSON" => Some(JSON_MEMBERS),
-        _ => STDLIB_MODULES
-            .iter()
-            .find(|m| m.name == ns)
-            .map(|m| m.exports),
-    }
+    STDLIB_MODULES
+        .iter()
+        .find(|m| m.name == ns)
+        .map(|m| m.exports)
 }
 
 pub fn is_reserved_keyword(word: &str) -> bool {
-    matches!(
-        word,
-        "let"
-            | "const"
-            | "readonly"
-            | "test"
-            | "fn"
-            | "function"
-            | "class"
-            | "extend"
-            | "raw"
-            | "decorator"
-            | "if"
-            | "else"
-            | "elif"
-            | "while"
-            | "do"
-            | "for"
-            | "in"
-            | "of"
-            | "return"
-            | "break"
-            | "continue"
-            | "jump"
-            | "try"
-            | "catch"
-            | "throw"
-            | "import"
-            | "export"
-            | "from"
-            | "as"
-            | "new"
-            | "this"
-            | "self"
-            | "super"
-            | "true"
-            | "false"
-            | "null"
-            | "async"
-            | "await"
-            | "spawn"
-            | "enum"
-            | "interface"
-            | "extends"
-            | "implements"
-            | "static"
-            | "abstract"
-            | "sealed"
-            | "type"
-            | "match"
-            | "struct"
-            | "pub"
-            | "public"
-            | "private"
-            | "protected"
-            | "mut"
-            | "yield"
-            | "defer"
-            | "where"
-            | "is"
-            | "typeof"
-            | "instanceof"
-            | "sizeof"
-            | "alignof"
-            | "get"
-            | "set"
-            | "on"
-            | "region"
-            | "unsafe"
-            | "share"
-            | "strong"
-            | "weak"
-            | "extern"
-            | "default"
-            | "and"
-            | "or"
-            | "not"
-            | "operator"
-            | "constructor"
-            | "require"
-            | "proceed"
-            | "alloc"
-            | "free"
-    )
+    catalog().keywords.iter().any(|keyword| keyword == word)
 }
 
 pub fn is_valid_identifier(name: &str) -> bool {
@@ -2493,6 +2445,8 @@ pub fn visit_exprs_in_stmts<F: FnMut(&Expr)>(stmts: &[Stmt], f: &mut F) {
 pub fn visit_exprs_in_stmt<F: FnMut(&Expr)>(stmt: &Stmt, f: &mut F) {
     match &stmt.kind {
         StmtKind::Let(_, init, _, _, _, _)
+        | StmtKind::ThreadLocalLet(_, init, _, _)
+        | StmtKind::AtomicLet(_, init, _, _)
         | StmtKind::LetTuple(_, _, init, _, _, _)
         | StmtKind::LetObject(_, init, _, _, _) => {
             if let Some(e) = init {

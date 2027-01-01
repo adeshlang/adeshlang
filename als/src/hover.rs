@@ -45,8 +45,8 @@ pub fn get_hover_semantic(
             resolve_expression_chain_type(index, workspace, &receiver, line as usize + 1)
         {
             let specs = match &ty {
-                Ty::Str => STRING_METHODS,
-                Ty::Array(_) => ARRAY_METHODS,
+                Ty::Str => STRING_METHODS.as_slice(),
+                Ty::Array(_) => ARRAY_METHODS.as_slice(),
                 _ => &[],
             };
             if let Some(spec) = specs.iter().find(|m| m.name == member) {
