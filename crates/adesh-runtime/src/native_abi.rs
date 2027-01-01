@@ -804,7 +804,7 @@ fn runtime_value_to_format_value(v: &RuntimeValue) -> adesh_format::FormatValue 
         RuntimeValue::I32(n) => adesh_format::FormatValue::Int(*n as i128),
         RuntimeValue::I16(n) => adesh_format::FormatValue::Int(*n as i128),
         RuntimeValue::I8(n) => adesh_format::FormatValue::Int(*n as i128),
-        RuntimeValue::I128(n) => adesh_format::FormatValue::Int(*n),
+        RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => adesh_format::FormatValue::Int(*n),
         RuntimeValue::U64(n) => adesh_format::FormatValue::UInt(*n as u128),
         RuntimeValue::U32(n) => adesh_format::FormatValue::UInt(*n as u128),
         RuntimeValue::U16(n) => adesh_format::FormatValue::UInt(*n as u128),
@@ -1534,7 +1534,7 @@ fn whole_number(v: &RuntimeValue) -> Option<i128> {
     match v {
         RuntimeValue::Bool(b) => Some(i128::from(*b)),
         RuntimeValue::U64(n) => Some(i128::from(*n)),
-        RuntimeValue::I128(n) => Some(*n),
+        RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => Some(*n),
         RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => None,
         _ => v.as_i64().map(i128::from),
     }

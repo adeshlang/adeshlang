@@ -271,6 +271,8 @@ impl StandardHostSymbolResolver {
             aot_make_u16,
             aot_make_u32,
             aot_make_u64,
+            aot_make_u128,
+            aot_make_i128,
             aot_make_f32,
             aot_make_f64,
             aot_make_bool,
@@ -654,6 +656,10 @@ impl StandardHostSymbolResolver {
         symbols.insert(
             "aot_word_of_kind".to_string(),
             crate::backends::aot::runtime_bridge::aot_word_of_kind as *const u8,
+        );
+        symbols.insert(
+            "aot_keep_typed_word".to_string(),
+            crate::backends::aot::runtime_bridge::aot_keep_typed_word as *const u8,
         );
         symbols.insert(
             "aot_bigint_from_str".to_string(),

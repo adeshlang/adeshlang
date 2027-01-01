@@ -477,7 +477,13 @@ impl NativeJitCompiler {
                 LirType::Bool => {
                     Self::call_runtime_fn_1(&mut builder, module, "jit_is_truthy", word)?
                 }
-                LirType::Void | LirType::Ptr => word,
+                LirType::Void => Self::call_runtime_fn_1(
+                    &mut builder,
+                    module,
+                    "jit_box_untyped_word",
+                    word,
+                )?,
+                LirType::Ptr => word,
                 _ => Self::call_runtime_fn_1(&mut builder, module, "jit_unwrap_if_int", word)?,
             });
         }
@@ -553,6 +559,44 @@ impl NativeJitCompiler {
         }
 
         Ok(())
+    }
+
+    /// Fixed width recorded while lowering, if `typeof` must not infer it again
+    /// from the numeric value. Untyped integers keep their inferred width too.
+    fn declared_scalar_type_name(func: &LirFunction, id: ValueId) -> Option<&'static str> {
+        match func.static_types.get(&id)? {
+            crate::backends::common::lir::LirType::U8 => Some("u8"),
+            crate::backends::common::lir::LirType::U16 => Some("u16"),
+            crate::backends::common::lir::LirType::U32 => Some("u32"),
+            crate::backends::common::lir::LirType::U64 => Some("u64"),
+            crate::backends::common::lir::LirType::U128 => Some("u128"),
+            crate::backends::common::lir::LirType::I8 => Some("i8"),
+            crate::backends::common::lir::LirType::I16 => Some("i16"),
+            crate::backends::common::lir::LirType::I32 => Some("i32"),
+            crate::backends::common::lir::LirType::I64 => Some("i64"),
+            crate::backends::common::lir::LirType::I128 => Some("i128"),
+            crate::backends::common::lir::LirType::F32 => Some("f32"),
+            crate::backends::common::lir::LirType::Bool => Some("boolean"),
+            _ => None,
+        }
+    }
+
+    fn declared_scalar_size(func: &LirFunction, id: ValueId) -> Option<i64> {
+        match func.static_types.get(&id)? {
+            crate::backends::common::lir::LirType::U8
+            | crate::backends::common::lir::LirType::I8
+            | crate::backends::common::lir::LirType::Bool => Some(1),
+            crate::backends::common::lir::LirType::U16
+            | crate::backends::common::lir::LirType::I16 => Some(2),
+            crate::backends::common::lir::LirType::U32
+            | crate::backends::common::lir::LirType::I32
+            | crate::backends::common::lir::LirType::F32 => Some(4),
+            crate::backends::common::lir::LirType::U64
+            | crate::backends::common::lir::LirType::I64 => Some(8),
+            crate::backends::common::lir::LirType::U128
+            | crate::backends::common::lir::LirType::I128 => Some(16),
+            _ => None,
+        }
     }
 
     #[allow(unused)]
@@ -883,6 +927,9 @@ impl NativeJitCompiler {
                         crate::backends::common::lir::LirType::F64 => AotValueType::F64,
                         crate::backends::common::lir::LirType::Bool => AotValueType::Bool,
                         crate::backends::common::lir::LirType::Ptr => AotValueType::Handle, // Ptr params are objects/strings/pointers
+                        // Untyped parameters receive a handle so the declared
+                        // width of the argument survives `typeof` and `sizeof`.
+                        crate::backends::common::lir::LirType::Void => AotValueType::Handle,
                         _ => AotValueType::Int,
                     };
                     // A caller that does not know the function passes a boolean as
@@ -1526,6 +1573,22 @@ impl NativeJitCompiler {
                     } else {
                         final_val
                     };
+                    // An untyped result keeps the value's type. Returning the
+                    // raw word would make `typeof(id(1u32))` report `u8`.
+                    let final_val = if func.ret_type
+                        == crate::backends::common::lir::LirType::Void
+                    {
+                        Self::box_untyped_argument(
+                            builder,
+                            module,
+                            func,
+                            *value_id,
+                            final_val,
+                            value_types.get(value_id),
+                        )?
+                    } else {
+                        final_val
+                    };
                     builder.ins().return_(&[final_val]);
                 } else {
                     builder.ins().return_(&[]);
@@ -1691,15 +1754,17 @@ impl NativeJitCompiler {
                                 AotValueType::String if param_is_untyped => {
                                     Self::call_wrap_str(builder, module, v)?
                                 }
-                                // It also receives integers unboxed.
-                                AotValueType::Handle if param_is_untyped => {
-                                    Self::call_runtime_fn_1(
-                                        builder,
-                                        module,
-                                        "jit_untyped_argument",
-                                        v,
-                                    )?
-                                }
+                                // Keep the handle: unwrapping would drop a
+                                // declared integer width (`1u32` became `u8`).
+                                AotValueType::Handle | AotValueType::BigInt if param_is_untyped => v,
+                                _ if param_is_untyped => Self::box_untyped_argument(
+                                    builder,
+                                    module,
+                                    func,
+                                    *a,
+                                    v,
+                                    value_types.get(a),
+                                )?,
                                 _ if ty == types::F64 => Self::call_wrap_f64(builder, module, v)?,
                                 _ if ty == types::F32 => Self::call_wrap_f32(builder, module, v)?,
                                 _ if ty.is_int() && ty != types::I64 => {
@@ -1782,9 +1847,17 @@ impl NativeJitCompiler {
                             crate::backends::common::lir::LirType::F64 => AotValueType::F64,
                             crate::backends::common::lir::LirType::Bool => AotValueType::Bool,
                             crate::backends::common::lir::LirType::Ptr => AotValueType::Handle,
-                            crate::backends::common::lir::LirType::Void => AotValueType::Int,
+                            crate::backends::common::lir::LirType::Void => AotValueType::Handle,
+                            crate::backends::common::lir::LirType::U8 => AotValueType::U8,
+                            crate::backends::common::lir::LirType::U16 => AotValueType::U16,
+                            crate::backends::common::lir::LirType::U32 => AotValueType::U32,
                             crate::backends::common::lir::LirType::U64 => AotValueType::U64,
-                            _ => AotValueType::Int,
+                            crate::backends::common::lir::LirType::U128 => AotValueType::U128,
+                            crate::backends::common::lir::LirType::I8 => AotValueType::I8,
+                            crate::backends::common::lir::LirType::I16 => AotValueType::I16,
+                            crate::backends::common::lir::LirType::I32 => AotValueType::I32,
+                            crate::backends::common::lir::LirType::I64 => AotValueType::I64,
+                            crate::backends::common::lir::LirType::I128 => AotValueType::I128,
                         };
                         value_types.insert(*dst, value_type);
                     } else {
@@ -2839,6 +2912,16 @@ impl NativeJitCompiler {
                         // sizeof(value) -> size in bytes
                         if !args.is_empty() {
                             let arg_id = args[0];
+                            if !matches!(
+                                value_types.get(&arg_id),
+                                Some(AotValueType::BigInt | AotValueType::Handle)
+                            ) && let Some(size) = Self::declared_scalar_size(func, arg_id)
+                            {
+                                let v = builder.ins().iconst(types::I64, size);
+                                value_map.insert(*dst, v);
+                                value_types.insert(*dst, AotValueType::Int);
+                                return Ok(());
+                            }
                             if let Some(&AotValueType::Handle) = value_types.get(&arg_id) {
                                 if let Some(&handle_val) = value_map.get(&arg_id) {
                                     let res = Self::call_runtime_fn_1(
@@ -2906,7 +2989,8 @@ impl NativeJitCompiler {
                                         | Some(&AotValueType::Int)
                                         | Some(&AotValueType::Float)
                                         | Some(&AotValueType::Ptr) => 8,
-                                        Some(&AotValueType::Handle | &AotValueType::BigInt) => 8,
+                                        Some(&AotValueType::BigInt) => 16,
+                                        Some(&AotValueType::Handle) => 8,
                                         Some(&AotValueType::U128) | Some(&AotValueType::I128) => 16,
                                         Some(AotValueType::Array(elem_type, len)) => {
                                             let elem_size = match **elem_type {
@@ -3090,6 +3174,21 @@ impl NativeJitCompiler {
                         // Return a type name string pointer similar to interpreter/AOT behavior.
                         if !args.is_empty() {
                             let arg_id = args[0];
+                            if !matches!(
+                                value_types.get(&arg_id),
+                                Some(AotValueType::BigInt | AotValueType::Handle)
+                            ) && let Some(name) = Self::declared_scalar_type_name(func, arg_id)
+                            {
+                                let ptr = Self::get_or_create_string_ptr(
+                                    module,
+                                    format_strings,
+                                    builder,
+                                    name,
+                                )?;
+                                value_map.insert(*dst, ptr);
+                                value_types.insert(*dst, AotValueType::String);
+                                return Ok(());
+                            }
 
                             if matches!(
                                 value_types.get(&arg_id),
@@ -4473,6 +4572,23 @@ impl NativeJitCompiler {
                             AotValueType::Int
                         };
                         value_types.insert(*dst, ty);
+                    }
+                    "__bigint_low_word" => {
+                        // Explicit casts wrap. The low word of a BigInt is the
+                        // two's-complement bits a later mask narrows.
+                        let value = args
+                            .first()
+                            .and_then(|id| value_map.get(id))
+                            .copied()
+                            .unwrap_or_else(|| builder.ins().iconst(types::I64, 0));
+                        let word = Self::call_runtime_fn_1(
+                            builder,
+                            module,
+                            "jit_bigint_low_word",
+                            value,
+                        )?;
+                        value_map.insert(*dst, word);
+                        value_types.insert(*dst, AotValueType::Int);
                     }
                     "count_or_field" => {
                         let mut operand = |index: usize| {
@@ -7168,6 +7284,51 @@ impl NativeJitCompiler {
         let options_handle = Self::to_i64_unsigned(builder, options_handle);
         builder.ins().call(func_ref, &[handle, options_handle]);
         Ok(())
+    }
+
+    /// Box `value` for an untyped parameter or return, keeping a declared width.
+    fn box_untyped_argument(
+        builder: &mut FunctionBuilder,
+        module: &mut JITModule,
+        func: &LirFunction,
+        id: ValueId,
+        value: Value,
+        ty: Option<&AotValueType>,
+    ) -> Result<Value, String> {
+        if matches!(ty, Some(AotValueType::Handle | AotValueType::BigInt)) {
+            return Ok(value);
+        }
+        let declared = match func.static_types.get(&id) {
+            Some(crate::backends::common::lir::LirType::U8) => Some(AotValueType::U8),
+            Some(crate::backends::common::lir::LirType::U16) => Some(AotValueType::U16),
+            Some(crate::backends::common::lir::LirType::U32) => Some(AotValueType::U32),
+            Some(crate::backends::common::lir::LirType::U64) => Some(AotValueType::U64),
+            Some(crate::backends::common::lir::LirType::I8) => Some(AotValueType::I8),
+            Some(crate::backends::common::lir::LirType::I16) => Some(AotValueType::I16),
+            Some(crate::backends::common::lir::LirType::I32) => Some(AotValueType::I32),
+            Some(crate::backends::common::lir::LirType::I64) => Some(AotValueType::I64),
+            Some(crate::backends::common::lir::LirType::U128) => Some(AotValueType::U128),
+            Some(crate::backends::common::lir::LirType::I128) => Some(AotValueType::I128),
+            Some(crate::backends::common::lir::LirType::Bool) => Some(AotValueType::Bool),
+            Some(crate::backends::common::lir::LirType::F32) => Some(AotValueType::F32),
+            Some(crate::backends::common::lir::LirType::F64) => Some(AotValueType::F64),
+            _ => None,
+        };
+        // Untyped integer literals are compiled as `Int`, while lowering still
+        // records the width the value fits. Prefer that width over `Int`.
+        let chosen = match (ty, declared.as_ref()) {
+            (Some(AotValueType::Int) | None, Some(declared)) => declared,
+            (Some(ty), _) => ty,
+            (None, None) => &AotValueType::Int,
+        };
+        if matches!(chosen, AotValueType::Int) {
+            let word = Self::to_i64_signed(builder, value);
+            return Self::call_runtime_fn_1(builder, module, "jit_box_untyped_word", word);
+        }
+        if matches!(chosen, AotValueType::Handle | AotValueType::BigInt) {
+            return Ok(value);
+        }
+        Self::box_equality_operand(builder, module, value, chosen, false)
     }
 
     fn box_equality_operand(

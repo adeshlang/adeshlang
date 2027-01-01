@@ -932,6 +932,9 @@ pub extern "C" fn jit_int_typeof(val: i64) -> *const c_char {
 /// Return compact byte size (`1`/`2`/`4`/`8`) for `int` based on value range.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_int_sizeof(val: i64) -> i64 {
+    if let Some(value) = get_value(val as u64) {
+        return crate::backends::common::builtins::conversion::sizeof_value(&value) as i64;
+    }
     crate::backends::common::builtins::conversion::sizeof_value(&RuntimeValue::Int(val)) as i64
 }
 
@@ -1020,6 +1023,25 @@ pub extern "C" fn jit_wrap_str(ptr: i64) -> u64 {
             store_value(RuntimeValue::String(String::new()))
         }
     }
+}
+
+/// Low 64 bits of a BigInt, for an explicit cast that wraps.
+pub extern "C" fn jit_bigint_low_word(handle: u64) -> u64 {
+    let number = runtime_value_to_bigint(get_value(handle).unwrap_or(RuntimeValue::Null));
+    use num_traits::ToPrimitive;
+    number.to_i128().map(|n| n as u64).unwrap_or_else(|| {
+        number
+            .to_u128()
+            .map(|n| n as u64)
+            .unwrap_or_else(|| {
+                let bytes = number.to_signed_bytes_le();
+                let mut low = 0u64;
+                for (i, byte) in bytes.iter().take(8).enumerate() {
+                    low |= u64::from(*byte) << (8 * i);
+                }
+                low
+            })
+    })
 }
 
 /// The word of a BigInt for a place declared as a number of `kind`.
@@ -5342,6 +5364,41 @@ pub extern "C" fn jit_untyped_argument(word: u64) -> u64 {
     }
 }
 
+/// A word passed to, or returned from, a place without a static type.
+/// Handles keep the type they already carry. A raw integer is boxed with the
+/// narrowest type that holds its value, which is what `typeof` reports for an
+/// unannotated integer.
+#[unsafe(no_mangle)]
+pub extern "C" fn jit_box_untyped_word(word: u64) -> u64 {
+    if get_value(word).is_some() || adesh_runtime::is_handle_tagged(word) {
+        return word;
+    }
+    if let Some(text) = get_string_val(word) {
+        return store_value(RuntimeValue::String(text));
+    }
+    let n = word as i64;
+    let boxed = if n >= 0 {
+        if n <= u8::MAX as i64 {
+            RuntimeValue::U8(n as u8)
+        } else if n <= u16::MAX as i64 {
+            RuntimeValue::U16(n as u16)
+        } else if n <= u32::MAX as i64 {
+            RuntimeValue::U32(n as u32)
+        } else {
+            RuntimeValue::U64(word)
+        }
+    } else if n >= i8::MIN as i64 {
+        RuntimeValue::I8(n as i8)
+    } else if n >= i16::MIN as i64 {
+        RuntimeValue::I16(n as i16)
+    } else if n >= i32::MIN as i64 {
+        RuntimeValue::I32(n as i32)
+    } else {
+        RuntimeValue::I64(n)
+    };
+    store_value(boxed)
+}
+
 /// Unwrap a managed handle into a raw f64 for float lowering.
 #[unsafe(no_mangle)]
 pub extern "C" fn jit_unwrap_f64(handle: u64) -> f64 {
@@ -6885,6 +6942,8 @@ pub fn get_runtime_symbols() -> Vec<(&'static str, *const u8)> {
         ("jit_count_or_field", jit_count_or_field as *const u8),
         ("jit_unwrap_if_int", jit_unwrap_if_int as *const u8),
         ("jit_untyped_argument", jit_untyped_argument as *const u8),
+        ("jit_box_untyped_word", jit_box_untyped_word as *const u8),
+        ("jit_bigint_low_word", jit_bigint_low_word as *const u8),
         ("jit_bigint_word", jit_bigint_word as *const u8),
         ("jit_bigint_misfits", jit_bigint_misfits as *const u8),
         (

@@ -1032,7 +1032,7 @@ fn whole_number(value: &RuntimeValue) -> Option<i128> {
         RuntimeValue::U32(n) => i128::from(*n),
         RuntimeValue::U16(n) => i128::from(*n),
         RuntimeValue::U8(n) => i128::from(*n),
-        RuntimeValue::I128(n) => *n,
+        RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => *n,
         RuntimeValue::Float(_) | RuntimeValue::F64(_) | RuntimeValue::F32(_) => {
             let n = value.as_f64()?;
             // Beyond this, the cast below would saturate.

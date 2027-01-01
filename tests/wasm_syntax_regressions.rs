@@ -215,6 +215,167 @@ fn mutable_arc_callback() {
 }
 
 #[test]
+fn c_style_for_continue_tuple_and_typeof() {
+    assert_eq!(
+        run(r#"
+        let total = 0;
+        for (let i = 0; i < 5; i++) {
+            if (i == 2) { continue; }
+            total = total + i;
+        }
+        print(total);
+        let x, y = 3, 8;
+        x, y = y, x;
+        print(x, y);
+        let a: int = 20;
+        print(typeof(a), sizeof(a));
+        "#),
+        "8\n8 3\nu8 1\n"
+    );
+}
+
+#[test]
+fn comma_assign_cast_runtime_array_strings_try_and_assert() {
+    assert_eq!(
+        run(r#"
+        let i = 0;
+        let j = 10;
+        while (i < j) {
+            (i = i + 1, j = j - 1);
+        }
+        print(i, j);
+        fn add_cast(): i32 {
+            let p: i32 = 42;
+            let q: f64 = 3.14159;
+            return p + (q as i32);
+        }
+        print(add_cast());
+        fn row(): string {
+            let s = "";
+            s = s + " ";
+            s = s + "#";
+            return s;
+        }
+        print(row());
+        fn first_even(values: [int]): i32 {
+            let n = 0;
+            for (v in values) {
+                if (v % 2 == 0) { return n; }
+                n = n + 1;
+            }
+            return -1;
+        }
+        print(first_even([1, 3, 4, 6]));
+        try {
+            throw "caught";
+        } catch (e) {
+            print(e);
+        }
+        "#),
+        "5 5\n45\n #\n2\ncaught\n"
+    );
+}
+
+#[test]
+fn do_while_logical_or_foreach_and_unary_not() {
+    assert_eq!(
+        run(r#"
+        fn run_at_least_once(times: i32): i32 {
+            let count = 0;
+            do {
+                count = count + 1;
+            } while (count < times);
+            return count;
+        }
+        print(run_at_least_once(3), run_at_least_once(1));
+        fn do_while_with_continue(): i32 {
+            let n = 0;
+            do {
+                n = n + 1;
+                if (n % 2 == 0) {
+                    continue;
+                }
+            } while (n < 5);
+            return n;
+        }
+        print(do_while_with_continue());
+        let items = ["apple", "banana", "cherry"];
+        items.forEach(fn(fruit) {
+            print("Fruit via forEach:", fruit);
+        });
+        fn left_border(col: i32): bool { return col == 0; }
+        assert(!left_border(1), "not left");
+        print("bang-ok");
+        let a = 10;
+        a = 1000;
+        print(a);
+        "#),
+        "3 1\n5\nFruit via forEach: apple\nFruit via forEach: banana\nFruit via forEach: cherry\nbang-ok\n1000\n"
+    );
+}
+
+#[test]
+fn template_after_call_and_heap_keeps_string_data() {
+    let long = "DASHBOARD_SEPARATOR_LINE_MUST_SURVIVE_HEAP_ALLOCATION_0123456789";
+    let mut source = String::from("struct HeapProbe { a: i32, b: i32, c: i32, d: i32 };\n");
+    for i in 0..40 {
+        source.push_str(&format!("print(\"{long}_{i}\");\n"));
+    }
+    source.push_str(
+        r#"
+        fn add_six(x: i32): i32 { return x + 6; }
+        fn main() {
+            let probe = HeapProbe { a: 1, b: 2, c: 3, d: 4 };
+            print(probe.a, probe.d);
+            let v1 = 0;
+            v1 = v1 + add_six(0);
+            print(`  Suite Result: ${v1}/6 tests passed`);
+        }
+        "#,
+    );
+    let output = run(&source);
+    assert!(
+        output.contains(&format!("{long}_0")),
+        "first long string missing: {output}"
+    );
+    assert!(
+        output.contains(&format!("{long}_39")),
+        "later long string missing or overwritten: {output}"
+    );
+    assert!(
+        output.contains("1 4"),
+        "struct fields wrong after heap use: {output}"
+    );
+    assert!(
+        output.contains("Suite Result: 6/6 tests passed"),
+        "template used a stale compile-time value: {output}"
+    );
+}
+
+#[test]
+fn assert_eq_mismatch_traps() {
+    let dir = tempfile::tempdir().unwrap();
+    let wasm = dir.path().join("main.wasm");
+    let loader = dir.path().join("main.cjs");
+    compile_to_file("assert_eq(1, 2); print(\"should-not-print\");", &wasm)
+        .expect("compile source");
+    write_js_loader(&wasm, &loader).unwrap();
+    let result = Command::new("node")
+        .arg(loader)
+        .output()
+        .expect("Node.js is required");
+    assert!(
+        !result.status.success(),
+        "assert_eq(1, 2) must fail, stdout={}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    assert!(
+        !String::from_utf8_lossy(&result.stdout).contains("should-not-print"),
+        "execution continued after a failed assert"
+    );
+}
+
+#[test]
 fn mutable_arc_unresolved_index_is_diagnosed() {
     let dir = tempfile::tempdir().unwrap();
     let source = include_str!("fixtures/arc_table.adesh").replace("w.is_alive() ? 1 : 0", "99");

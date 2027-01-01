@@ -112,8 +112,9 @@ pub(super) fn call(
             let Value::Object(fields) = &value else {
                 return None;
             };
-            let Value::Str(class) = fields.get("__class")? else {
-                return None;
+            let class = match fields.get("__class").or_else(|| fields.get("__struct")) {
+                Some(Value::Str(name)) => name.clone(),
+                _ => return None,
             };
             (format!("{class}.{method}"), Some(value))
         }
@@ -212,7 +213,17 @@ fn run(
     for stmt in stmts {
         *budget = budget.checked_sub(1)?;
         match &stmt.kind {
+            StmtKind::Import { path, alias } => {
+                if super::compile_eval::is_collections_module_name(path)
+                    || super::compile_eval::is_collections_module_name(alias)
+                {
+                    env.insert(alias.clone(), super::compile_eval::collections_module());
+                }
+            }
             StmtKind::Let(name, init, ..) => {
+                if let Some(e) = init {
+                    super::compile_eval::apply_call_effects(e, env);
+                }
                 let value = match init {
                     Some(e) => expr_to_value_env(e, env)?,
                     None => Value::Null,
@@ -254,12 +265,25 @@ fn run(
                     }
                 }
             }
+            StmtKind::ForIn { name, iter, body } => {
+                let Value::Array(items) = expr_to_value_env(iter, env)? else {
+                    return None;
+                };
+                for item in items {
+                    env.insert(name.clone(), item);
+                    if let Some(value) = run(std::slice::from_ref(body), env, prints, budget)? {
+                        return Some(Some(value));
+                    }
+                }
+            }
             StmtKind::ExprStmt(e) => match &e.kind {
                 ExprKind::Assign(name, rhs) if env.contains_key(name) => {
+                    super::compile_eval::apply_call_effects(rhs, env);
                     let value = expr_to_value_env(rhs, env)?;
                     env.insert(name.clone(), value);
                 }
                 ExprKind::AssignOp(lhs, TokenKind::Equal, rhs) => {
+                    super::compile_eval::apply_call_effects(rhs, env);
                     let value = expr_to_value_env(rhs, env)?;
                     match &lhs.kind {
                         ExprKind::Variable(name) if env.contains_key(name) => {
@@ -274,6 +298,31 @@ fn run(
                             };
                             std::sync::Arc::make_mut(fields).insert(field.clone(), value);
                         }
+                        ExprKind::Index(target, idx) => {
+                            let ExprKind::Variable(name) = &target.kind else {
+                                return None;
+                            };
+                            let idx_val = expr_to_value_env(idx, env)?;
+                            match env.get_mut(name)? {
+                                Value::Array(items) => {
+                                    let i = idx_val.as_f64()? as usize;
+                                    if i >= items.len() {
+                                        return None;
+                                    }
+                                    items[i] = value;
+                                }
+                                Value::Object(fields) => {
+                                    let key = match idx_val {
+                                        Value::Str(s) => s,
+                                        other => {
+                                            crate::execution::runtime_core::format::fmt(&other)
+                                        }
+                                    };
+                                    std::sync::Arc::make_mut(fields).insert(key, value);
+                                }
+                                _ => return None,
+                            }
+                        }
                         _ => return None,
                     }
                 }
@@ -287,13 +336,36 @@ fn run(
                     };
                     std::sync::Arc::make_mut(fields).insert(field.clone(), value);
                 }
+                ExprKind::Call(callee, args, _)
+                    if super::compile_eval::eval_call(callee, args, env).is_some() =>
+                {
+                    super::compile_eval::apply_call_effects(e, env);
+                }
                 ExprKind::Call(callee, args, _) => {
                     let ExprKind::Variable(name) = &callee.kind else {
                         return None;
                     };
-                    if name != "print" && name != "println" {
-                        return None;
-                    }
+                    if name == "assert" || name == "assert_eq" || name == "assert_ne" {
+                        let ok = if name == "assert" {
+                            args.first()
+                                .and_then(|a| expr_to_value_env(a, env))
+                                .map(|v| truthy(&v))
+                                .unwrap_or(false)
+                        } else {
+                            let left = args.first().and_then(|a| expr_to_value_env(a, env))?;
+                            let right = args.get(1).and_then(|a| expr_to_value_env(a, env))?;
+                            let eq = crate::execution::runtime_core::format::fmt(&left)
+                                == crate::execution::runtime_core::format::fmt(&right)
+                                || left.as_f64() == right.as_f64() && left.as_f64().is_some();
+                            if name == "assert_ne" { !eq } else { eq }
+                        };
+                        if !ok {
+                            return None;
+                        }
+                    } else if name != "print" && name != "println" {
+                        // Nested user calls are allowed when they fold cleanly.
+                        expr_to_value_env(e, env)?;
+                    } else {
                     let mut literals = Vec::new();
                     for arg in args {
                         // Keep option maps as AST maps so the normal print
@@ -325,6 +397,7 @@ fn run(
                         }),
                         span: stmt.span.clone(),
                     });
+                    }
                 }
                 _ => return None,
             },

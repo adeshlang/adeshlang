@@ -16,6 +16,10 @@ use std::sync::Mutex;
 
 thread_local! {
     static WASM_VAR_TYPES: RefCell<FastMap<String, String>> = RefCell::new(FastMap::default());
+    /// Parameter and local types of the function being compiled.
+    static WASM_FN_TYPES: RefCell<FastMap<String, String>> = RefCell::new(FastMap::default());
+    /// Return types used by `typeof` of a call. `"number"` means untyped.
+    static WASM_FN_RET: RefCell<FastMap<String, String>> = RefCell::new(FastMap::default());
 }
 
 /// Last optimization report produced by a WASM compile (for `adesh wasm report`).
@@ -41,18 +45,31 @@ pub enum WasmAbi {
     WasiPreview2,
 }
 
-struct CompilerContext<'a> {
-    locals_f64: &'a FastMap<String, u32>,
-    locals_i32: &'a FastMap<String, u32>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WasmCtrl {
+    Loop,
+    If,
+    LoopExit,
+    Catch,
+    TryEnd,
+}
+
+/// Linear-memory slots below the string data segment.
+const THROW_FLAG_SLOT: i32 = 32;
+const THROW_VAL_SLOT: i32 = 40;
+
+pub(super) struct CompilerContext<'a> {
+    pub(super) locals_f64: &'a FastMap<String, u32>,
+    pub(super) locals_i32: &'a FastMap<String, u32>,
     funcs: &'a FastMap<String, (u32, Vec<u8>, Option<u8>)>,
     strings: &'a Vec<(String, u32)>,
     str_vars: &'a mut FastMap<String, (u32, u32)>,
     complex_vars: &'a FastMap<String, (u32, u32)>,
-    global_vars: &'a FastMap<String, u32>,
+    pub(super) global_vars: &'a FastMap<String, u32>,
     is_main: bool,
-    var_values: &'a FastMap<String, Value>,
+    pub(super) var_values: &'a FastMap<String, Value>,
     struct_layouts: &'a FastMap<String, FieldLayout>,
-    locals_types: &'a mut FastMap<String, String>,
+    pub(super) locals_types: &'a mut FastMap<String, String>,
     /// Stack of defer scopes for compile-time inlining (zero runtime overhead).
     defer_scopes: Vec<Vec<Stmt>>,
     /// Records `defer_scopes.len()` at each loop body entry for break/continue.
@@ -62,7 +79,7 @@ struct CompilerContext<'a> {
     /// Function index that writes `(ptr, len)` bytes to stdout.
     print_str_idx: u32,
     /// Function index of the `(size) -> ptr` allocator.
-    alloc_idx: u32,
+    pub(super) alloc_idx: u32,
     /// Function index of `concat2(p1, l1, p2, l2) -> ptr`.
     concat2_idx: u32,
     /// Return type annotations for user-defined functions.
@@ -86,6 +103,12 @@ struct CompilerContext<'a> {
     async_fns: &'a FastMap<String, bool>,
     /// Current function name (for tail-call eligibility).
     current_fn: Option<&'a str>,
+    /// Structured WASM labels currently open, innermost last.
+    ctrl_stack: Vec<WasmCtrl>,
+    /// Compile-time `for name in array` binding for the current unroll step.
+    for_in_binding: Option<(String, Value)>,
+    /// Return type of the function currently being emitted, if any.
+    current_ret: Option<u8>,
 }
 
 /// Emission state for one `async fn` state machine.
@@ -144,7 +167,7 @@ fn is_wasm_integer_val(v: &Value) -> bool {
     })
 }
 
-fn gen_expr_f64(
+pub(super) fn gen_expr_f64(
     e: &Expr,
     out: &mut Vec<u8>,
     ctx: &mut CompilerContext,
@@ -244,6 +267,29 @@ fn gen_expr_f64(
             }
         },
         ExprKind::Variable(name) => {
+            if let Some((bound, val)) = &ctx.for_in_binding {
+                if bound == name {
+                    match val {
+                        Value::Str(_) => {
+                            out.push(0x44);
+                            out.extend(&0f64.to_bits().to_le_bytes());
+                            return Ok(Some("string".into()));
+                        }
+                        Value::Bool(b) => {
+                            out.push(0x44);
+                            let n = if *b { 1.0f64 } else { 0.0f64 };
+                            out.extend(&n.to_bits().to_le_bytes());
+                            return Ok(Some("bool".into()));
+                        }
+                        other => {
+                            let n = other.as_f64().unwrap_or(0.0);
+                            out.push(0x44);
+                            out.extend(&n.to_bits().to_le_bytes());
+                            return Ok(None);
+                        }
+                    }
+                }
+            }
             if !ctx.is_main {
                 if let Some(idx) = ctx.locals_f64.get(name) {
                     out.push(0x20);
@@ -801,9 +847,9 @@ fn gen_expr_f64(
             out.push(0x20);
             write_u32_leb(s_i32, out);
             match op {
-                TokenKind::And => out.push(0x71), // i32.and
-                TokenKind::Or => out.push(0x72),  // i32.or
-                _ => out.push(0x71),
+                TokenKind::And | TokenKind::AndAnd => out.push(0x71), // i32.and
+                TokenKind::Or | TokenKind::OrOr => out.push(0x72),    // i32.or
+                _ => return Err("unsupported logical op in wasm MVP".into()),
             }
             out.push(0xB7); // f64.convert_i32_s
             Ok(Some("bool".into()))
@@ -828,6 +874,13 @@ fn gen_expr_f64(
                     out.push(0x9A); // f64.neg
                     Ok(None)
                 }
+                TokenKind::Bang | TokenKind::Not => {
+                    out.push(0x44);
+                    out.extend(&0.0f64.to_bits().to_le_bytes());
+                    out.push(0x61); // f64.eq  (x == 0)
+                    out.push(0xB7);
+                    Ok(Some("bool".into()))
+                }
                 _ => Err("unsupported unary op in wasm MVP".into()),
             }
         }
@@ -847,6 +900,28 @@ fn gen_expr_f64(
             }
         }
         ExprKind::Call(callee, args, _) => {
+            if let Some(ty) = super::collections_rt::emit_collection_f64(callee, args, out, ctx)? {
+                return Ok(ty);
+            }
+            if let Some((_, result)) =
+                super::compile_eval::eval_call(callee, args, ctx.var_values)
+            {
+                return emit_wasm_folded_f64(&result, out, ctx);
+            }
+            if let Some((result, prints)) = super::static_calls::call(callee, args, ctx.var_values)
+            {
+                if prints.is_empty() {
+                    return emit_wasm_folded_f64(&result, out, ctx);
+                }
+            }
+            if let Some(result) = expr_to_value_env(e, ctx.var_values) {
+                if matches!(
+                    result,
+                    Value::Str(_) | Value::Bool(_) | Value::Number(_) | Value::Null
+                ) {
+                    return emit_wasm_folded_f64(&result, out, ctx);
+                }
+            }
             if let ExprKind::Variable(name) = &callee.kind {
                 if let Some(_ty) = emit_wasm_advanced_builtin(name, args, out, ctx)? {
                     // Advanced builtins leave an i32 on the stack; convert for f64 context.
@@ -854,35 +929,38 @@ fn gen_expr_f64(
                     return Ok(Some("number".into()));
                 }
                 if (name == "len" || name == "length") && !args.is_empty() {
-                    let l = if let Some(val) = expr_to_value_env(&args[0], ctx.var_values) {
-                        match val {
+                    if let Some(val) = expr_to_value_env(&args[0], ctx.var_values) {
+                        let l = match val {
                             Value::Array(a) => a.len() as f64,
                             Value::Str(s) => s.len() as f64,
                             Value::Object(m) => m.len() as f64,
                             _ => 0.0,
-                        }
-                    } else if let Some(s) = format_static_val_for_wasm_env(&args[0], ctx.var_values)
-                    {
-                        s.len() as f64
-                    } else {
-                        0.0
-                    };
-                    out.push(0x44);
-                    out.extend(&l.to_bits().to_le_bytes());
+                        };
+                        out.push(0x44);
+                        out.extend(&l.to_bits().to_le_bytes());
+                        return Ok(Some("number".into()));
+                    }
+                    emit_wasm_array_len(&args[0], out, ctx)?;
+                    out.push(0xB7);
                     return Ok(Some("number".into()));
                 }
                 if name == "concat" || name == "str_concat" {
-                    if let Some(s) = format_static_val_for_wasm_env(e, ctx.var_values) {
-                        let off = ctx
-                            .strings
-                            .iter()
-                            .find(|(x, _)| x == &s)
-                            .map(|(_, o)| *o)
-                            .unwrap_or(1024) as f64;
-                        out.push(0x44);
-                        out.extend(&off.to_bits().to_le_bytes());
-                        return Ok(Some("string".into()));
+                    if !expr_uses_runtime_binding(e, ctx) {
+                        if let Some(s) = format_static_val_for_wasm_env(e, ctx.var_values) {
+                            let off = ctx
+                                .strings
+                                .iter()
+                                .find(|(x, _)| x == &s)
+                                .map(|(_, o)| *o)
+                                .unwrap_or(1024) as f64;
+                            out.push(0x44);
+                            out.extend(&off.to_bits().to_le_bytes());
+                            return Ok(Some("string".into()));
+                        }
                     }
+                    emit_wasm_runtime_concat(args, out, ctx)?;
+                    out.push(0xB7); // f64.convert_i32_s
+                    return Ok(Some("string".into()));
                 }
                 if name == "makeSet" {
                     out.push(0x44);
@@ -953,6 +1031,7 @@ fn gen_expr_f64(
                     return Ok(Some("bool".into()));
                 }
                 if name == "assert" || name == "assert_eq" || name == "assert_ne" {
+                    emit_wasm_assert_call(name, args, out, ctx)?;
                     out.push(0x44);
                     out.extend(&1.0f64.to_bits().to_le_bytes());
                     return Ok(None);
@@ -1002,6 +1081,11 @@ fn gen_expr_f64(
                             out.extend(&n.to_bits().to_le_bytes());
                             return Ok(None);
                         }
+                    }
+                    if let Some(arg) = args.first() {
+                        emit_wasm_array_len(arg, out, ctx)?;
+                        out.push(0xB7);
+                        return Ok(None);
                     }
                     out.push(0x44);
                     out.extend(&0.0f64.to_bits().to_le_bytes());
@@ -1122,16 +1206,26 @@ fn gen_expr_f64(
                         Ok(None)
                     }
                     "len" | "length" => {
-                        let len = if let Some(Value::Array(arr)) =
-                            expr_to_value_env(target, ctx.var_values)
+                        if let Some(Value::Array(arr)) = expr_to_value_env(target, ctx.var_values) {
+                            out.push(0x44);
+                            out.extend(&(arr.len() as f64).to_bits().to_le_bytes());
+                            return Ok(None);
+                        }
+                        if let Some(s_target) =
+                            format_static_val_for_wasm_env(target, ctx.var_values)
                         {
-                            arr.len() as f64
-                        } else {
-                            let s_target = format_static_val_for_wasm_env(target, ctx.var_values);
-                            s_target.map(|s| s.len() as f64).unwrap_or(0.0)
-                        };
-                        out.push(0x44);
-                        out.extend(&len.to_bits().to_le_bytes());
+                            if matches!(
+                                expr_to_value_env(target, ctx.var_values),
+                                Some(Value::Str(_))
+                            ) || matches!(&target.kind, ExprKind::Literal(Value::Str(_)))
+                            {
+                                out.push(0x44);
+                                out.extend(&(s_target.len() as f64).to_bits().to_le_bytes());
+                                return Ok(None);
+                            }
+                        }
+                        emit_wasm_array_len(target, out, ctx)?;
+                        out.push(0xB7);
                         Ok(None)
                     }
                     _ => {
@@ -1154,10 +1248,26 @@ fn gen_expr_f64(
             }
             if let Some(Value::Object(map)) = expr_to_value_env(target, ctx.var_values) {
                 if let Some(val) = map.get(field) {
-                    if let Some(num) = val.as_f64() {
-                        out.push(0x44);
-                        out.extend(&num.to_bits().to_le_bytes());
-                        return Ok(None);
+                    match val {
+                        Value::Str(s) => {
+                            let off = wasm_string_offset(s, ctx);
+                            out.push(0x44);
+                            out.extend(&(off as f64).to_bits().to_le_bytes());
+                            return Ok(Some("string".into()));
+                        }
+                        Value::Bool(b) => {
+                            out.push(0x44);
+                            let n: f64 = if *b { 1.0 } else { 0.0 };
+                            out.extend(&n.to_bits().to_le_bytes());
+                            return Ok(Some("bool".into()));
+                        }
+                        other => {
+                            if let Some(num) = other.as_f64() {
+                                out.push(0x44);
+                                out.extend(&num.to_bits().to_le_bytes());
+                                return Ok(None);
+                            }
+                        }
                     }
                 }
             }
@@ -1304,7 +1414,7 @@ fn gen_expr_f64(
             Ok(None)
         }
         ExprKind::Index(target, idx) => {
-            if let (Some(Value::Array(arr)), Some(idx_val)) = (
+            if let (Some(Value::Array(arr) | Value::Tuple(arr)), Some(idx_val)) = (
                 expr_to_value_env(target, ctx.var_values),
                 expr_to_value_env(idx, ctx.var_values),
             ) {
@@ -1317,15 +1427,13 @@ fn gen_expr_f64(
                     _ => 0,
                 };
                 if let Some(elem) = arr.get(i) {
+                    if let Value::Str(s) = elem {
+                        let off = wasm_string_offset(s, ctx);
+                        out.push(0x44);
+                        out.extend(&(off as f64).to_bits().to_le_bytes());
+                        return Ok(Some("string".into()));
+                    }
                     let num = match elem {
-                        Value::Number(n) => *n,
-                        Value::I32(n) => *n as f64,
-                        Value::I64(n) => *n as f64,
-                        Value::U8(n) => *n as f64,
-                        Value::U32(n) => *n as f64,
-                        Value::U64(n) => *n as f64,
-                        Value::F32(n) => *n as f64,
-                        Value::F64(n) => *n,
                         Value::Bool(b) => {
                             if *b {
                                 1.0
@@ -1333,15 +1441,14 @@ fn gen_expr_f64(
                                 0.0
                             }
                         }
-                        _ => 0.0,
+                        other => other.as_f64().unwrap_or(0.0),
                     };
                     out.push(0x44);
                     out.extend(&num.to_bits().to_le_bytes());
                     return Ok(None);
                 }
             }
-            gen_expr_i32(e, out, ctx)?;
-            out.push(0xB7); // f64.convert_i32_s
+            emit_wasm_array_get_f64(target, idx, out, ctx)?;
             Ok(None)
         }
         ExprKind::New(target, args) if matches!(&target.kind, ExprKind::Variable(name) if name == "Date") =>
@@ -1367,16 +1474,27 @@ fn gen_expr_f64(
             }
             Ok(Some("Date".into()))
         }
-        ExprKind::Array(_)
-        | ExprKind::Tuple(_)
-        | ExprKind::Object(_)
-        | ExprKind::New(..)
-        | ExprKind::StructLiteral(..)
-        | ExprKind::Range(..) => {
+        ExprKind::Array(elems) => {
+            emit_wasm_array_literal(elems, out, ctx)?;
+            out.push(0xB7);
+            Ok(Some("Array".into()))
+        }
+        ExprKind::Tuple(elems) => {
+            emit_wasm_array_literal(elems, out, ctx)?;
+            out.push(0xB7);
+            Ok(Some("tuple".into()))
+        }
+        ExprKind::Object(_) | ExprKind::New(..) | ExprKind::Range(..) => {
             out.push(0x44);
             out.extend(&0f64.to_bits().to_le_bytes());
             Ok(None)
         }
+        ExprKind::StructLiteral(..) => {
+            gen_expr_i32(e, out, ctx)?;
+            out.push(0xB7);
+            Ok(Some("object".into()))
+        }
+        ExprKind::Cast(inner, ty) => emit_wasm_cast_f64(inner, ty, out, ctx),
         ExprKind::Grouping(inner) => gen_expr_f64(inner, out, ctx),
         ExprKind::Spread(inner) => gen_expr_f64(inner, out, ctx),
         ExprKind::NonNull(inner) => gen_expr_f64(inner, out, ctx),
@@ -1385,56 +1503,18 @@ fn gen_expr_f64(
             out.extend(&0.0f64.to_bits().to_le_bytes());
             Ok(Some("fn".into()))
         }
-        ExprKind::Throw(..) => {
-            // Unhandled throw aborts execution via WASM unreachable trap (`try/catch`
-            // remains explicitly refused as unsupported in WASM MVP codegen).
-            out.push(0x00);
+        ExprKind::Throw(inner) => {
+            emit_wasm_throw(inner, out, ctx)?;
+            out.push(0x44);
+            out.extend(&0.0f64.to_bits().to_le_bytes());
             Ok(None)
         }
         ExprKind::Update(is_inc, is_post, target) => {
             if let ExprKind::Variable(name) = &target.kind {
-                if let Some(off) = ctx.global_vars.get(name) {
-                    let scratch_idx = *ctx
-                        .locals_f64
-                        .get("__scratch_f64")
-                        .ok_or("no __scratch_f64")?;
-                    out.push(0x41);
-                    write_i32_leb(*off as i32, out);
-                    out.push(0x2B);
-                    out.push(0x03);
-                    out.push(0x00);
-                    out.push(0x22); // tee scratch
-                    write_u32_leb(scratch_idx, out);
-                    out.push(0x41);
-                    write_i32_leb(*off as i32, out);
-                    out.push(0x20); // get scratch
-                    write_u32_leb(scratch_idx, out);
-                    out.push(0x44);
-                    out.extend(&1.0f64.to_bits().to_le_bytes());
-                    if *is_inc {
-                        out.push(0xA0);
-                    } else {
-                        out.push(0xA1);
-                    }
-                    out.push(0x39);
-                    out.push(0x03);
-                    out.push(0x00);
-                    if *is_post {
-                        out.push(0x20);
-                        write_u32_leb(scratch_idx, out);
-                    } else {
-                        out.push(0x41);
-                        write_i32_leb(*off as i32, out);
-                        out.push(0x2B);
-                        out.push(0x03);
-                        out.push(0x00);
-                    }
-                    return Ok(None);
-                }
+                emit_wasm_update(name, *is_inc, *is_post, true, out, ctx, false)?;
+                return Ok(None);
             }
-            out.push(0x44);
-            out.extend(&0.0f64.to_bits().to_le_bytes());
-            Ok(None)
+            Err("WASM increment/decrement needs a variable".into())
         }
         ExprKind::Conditional(cond, then_branch, else_branch) => {
             gen_cond_i32(cond, out, ctx)?;
@@ -1458,7 +1538,7 @@ fn gen_expr_f64(
     }
 }
 
-fn gen_expr_i32(
+pub(super) fn gen_expr_i32(
     e: &Expr,
     out: &mut Vec<u8>,
     ctx: &mut CompilerContext,
@@ -1495,6 +1575,14 @@ fn gen_expr_i32(
             Ok(None)
         }
         ExprKind::Variable(name) => {
+            if let Some((bound, val)) = &ctx.for_in_binding {
+                if bound == name {
+                    let n = val.as_f64().unwrap_or(0.0) as i32;
+                    out.push(0x41);
+                    write_i32_leb(n, out);
+                    return Ok(None);
+                }
+            }
             if let Some(idx) = ctx.locals_i32.get(name) {
                 out.push(0x20);
                 write_u32_leb(*idx, out);
@@ -1538,22 +1626,50 @@ fn gen_expr_i32(
             }
         }
         ExprKind::Call(callee, args, _) => {
+            if let Some(ty) = super::collections_rt::emit_collection_f64(callee, args, out, ctx)? {
+                out.push(0xFC); // i32.trunc_sat_f64_s
+                out.push(0x02);
+                return Ok(ty);
+            }
+            if let Some((_, result)) =
+                super::compile_eval::eval_call(callee, args, ctx.var_values)
+            {
+                return emit_wasm_folded_i32(&result, out, ctx);
+            }
+            if let Some((result, prints)) = super::static_calls::call(callee, args, ctx.var_values)
+            {
+                if prints.is_empty() {
+                    return emit_wasm_folded_i32(&result, out, ctx);
+                }
+            }
+            if let Some(result) = expr_to_value_env(e, ctx.var_values) {
+                if matches!(
+                    result,
+                    Value::Str(_) | Value::Bool(_) | Value::Number(_) | Value::Null
+                ) {
+                    return emit_wasm_folded_i32(&result, out, ctx);
+                }
+            }
             if let ExprKind::Variable(name) = &callee.kind {
                 if let Some(ty) = emit_wasm_advanced_builtin(name, args, out, ctx)? {
                     return Ok(ty);
                 }
                 if name == "concat" || name == "str_concat" {
-                    if let Some(s) = format_static_val_for_wasm_env(e, ctx.var_values) {
-                        let off = ctx
-                            .strings
-                            .iter()
-                            .find(|(x, _)| x == &s)
-                            .map(|(_, o)| *o)
-                            .unwrap_or(1024) as i32;
-                        out.push(0x41);
-                        write_i32_leb(off, out);
-                        return Ok(Some("string".into()));
+                    if !expr_uses_runtime_binding(e, ctx) {
+                        if let Some(s) = format_static_val_for_wasm_env(e, ctx.var_values) {
+                            let off = ctx
+                                .strings
+                                .iter()
+                                .find(|(x, _)| x == &s)
+                                .map(|(_, o)| *o)
+                                .unwrap_or(1024) as i32;
+                            out.push(0x41);
+                            write_i32_leb(off, out);
+                            return Ok(Some("string".into()));
+                        }
                     }
+                    emit_wasm_runtime_concat(args, out, ctx)?;
+                    return Ok(Some("string".into()));
                 }
                 if name == "Error" || name == "error" {
                     out.push(0x41);
@@ -1608,6 +1724,7 @@ fn gen_expr_i32(
                     return Ok(Some("bool".into()));
                 }
                 if name == "assert" || name == "assert_eq" || name == "assert_ne" {
+                    emit_wasm_assert_call(name, args, out, ctx)?;
                     out.push(0x41);
                     write_i32_leb(1, out);
                     return Ok(None);
@@ -1760,10 +1877,17 @@ fn gen_expr_i32(
                         Ok(None)
                     }
                     "len" | "length" => {
-                        let s_target = format_static_val_for_wasm_env(target, ctx.var_values);
-                        let len = s_target.map(|s| s.len() as i32).unwrap_or(0);
-                        out.push(0x41);
-                        write_i32_leb(len, out);
+                        if let Some(Value::Array(arr)) = expr_to_value_env(target, ctx.var_values) {
+                            out.push(0x41);
+                            write_i32_leb(arr.len() as i32, out);
+                            return Ok(None);
+                        }
+                        if let Some(Value::Str(s)) = expr_to_value_env(target, ctx.var_values) {
+                            out.push(0x41);
+                            write_i32_leb(s.len() as i32, out);
+                            return Ok(None);
+                        }
+                        emit_wasm_array_len(target, out, ctx)?;
                         Ok(None)
                     }
                     _ => {
@@ -1782,6 +1906,11 @@ fn gen_expr_i32(
             gen_expr_i32(r, out, ctx)?;
             out.push(0x6B);
             Ok(None)
+        }
+        ExprKind::Unary(TokenKind::Bang, r) | ExprKind::Unary(TokenKind::Not, r) => {
+            gen_cond_i32(r, out, ctx)?;
+            out.push(0x45); // i32.eqz
+            Ok(Some("bool".into()))
         }
         ExprKind::Binary(l, op, r) => {
             if matches!(
@@ -1983,6 +2112,30 @@ fn gen_expr_i32(
                     return Ok(Some("i32".into()));
                 }
             }
+            if let Some(Value::Object(map)) = expr_to_value_env(target, ctx.var_values) {
+                if let Some(val) = map.get(field) {
+                    match val {
+                        Value::Str(s) => {
+                            let off = wasm_string_offset(s, ctx);
+                            out.push(0x41);
+                            write_i32_leb(off as i32, out);
+                            return Ok(Some("string".into()));
+                        }
+                        Value::Bool(b) => {
+                            out.push(0x41);
+                            write_i32_leb(if *b { 1 } else { 0 }, out);
+                            return Ok(Some("bool".into()));
+                        }
+                        other => {
+                            if let Some(num) = other.as_f64() {
+                                out.push(0x41);
+                                write_i32_leb(num as i32, out);
+                                return Ok(None);
+                            }
+                        }
+                    }
+                }
+            }
             let type_name = gen_expr_i32(target, out, ctx)?;
             if let Some(tn) = type_name {
                 let base_name = if let Some(idx) = tn.find('<') {
@@ -2084,23 +2237,48 @@ fn gen_expr_i32(
             write_i32_leb(0, out);
             Ok(Some("Object".into()))
         }
-        ExprKind::Array(_elems) => {
-            out.push(0x41);
-            write_i32_leb(1024, out);
-            Ok(Some("Array".into()))
+        ExprKind::Array(elems) => {
+            emit_wasm_array_literal(elems, out, ctx)?;
+            Ok(Some("[number]".into()))
+        }
+        ExprKind::Tuple(elems) => {
+            emit_wasm_array_literal(elems, out, ctx)?;
+            Ok(Some("tuple".into()))
         }
         ExprKind::Index(target, idx) => {
-            let target_ty = gen_expr_i32(target, out, ctx)?;
-            gen_expr_i32(idx, out, ctx)?;
-            out.push(0x1A); // drop index
-            let elem_ty = target_ty.map(|s| {
-                if s.starts_with('[') && s.ends_with(']') {
-                    s[1..s.len() - 1].to_string()
-                } else {
-                    s
+            if let (Some(Value::Array(arr) | Value::Tuple(arr)), Some(idx_val)) = (
+                expr_to_value_env(target, ctx.var_values),
+                expr_to_value_env(idx, ctx.var_values),
+            ) {
+                let i = idx_val.as_f64().unwrap_or(0.0) as usize;
+                if let Some(elem) = arr.get(i) {
+                    if let Value::Str(s) = elem {
+                        let off = wasm_string_offset(s, ctx);
+                        out.push(0x41);
+                        write_i32_leb(off as i32, out);
+                        return Ok(Some("string".into()));
+                    }
+                    let n = elem.as_f64().unwrap_or(0.0) as i32;
+                    out.push(0x41);
+                    write_i32_leb(n, out);
+                    return Ok(None);
                 }
-            });
-            Ok(elem_ty)
+            }
+            emit_wasm_array_get_f64(target, idx, out, ctx)?;
+            out.push(0xFC);
+            out.push(0x02);
+            Ok(None)
+        }
+        ExprKind::Cast(inner, ty) => emit_wasm_cast_i32(inner, ty, out, ctx),
+        ExprKind::Logical(l, op, r) => {
+            gen_cond_i32(l, out, ctx)?;
+            gen_cond_i32(r, out, ctx)?;
+            match op {
+                TokenKind::And | TokenKind::AndAnd => out.push(0x71),
+                TokenKind::Or | TokenKind::OrOr => out.push(0x72),
+                _ => return Err("unsupported logical op in wasm MVP".into()),
+            }
+            Ok(Some("bool".into()))
         }
         ExprKind::Grouping(inner) => gen_expr_i32(inner, out, ctx),
         ExprKind::Spread(inner) => gen_expr_i32(inner, out, ctx),
@@ -2110,16 +2288,18 @@ fn gen_expr_i32(
             write_u32_leb(0, out);
             Ok(None)
         }
-        ExprKind::Throw(..) => {
-            // Unhandled throw aborts execution via WASM unreachable trap (`try/catch`
-            // remains explicitly refused as unsupported in WASM MVP codegen).
-            out.push(0x00);
-            Ok(None)
-        }
-        ExprKind::Update(..) => {
+        ExprKind::Throw(inner) => {
+            emit_wasm_throw(inner, out, ctx)?;
             out.push(0x41);
             write_u32_leb(0, out);
             Ok(None)
+        }
+        ExprKind::Update(is_inc, is_post, target) => {
+            if let ExprKind::Variable(name) = &target.kind {
+                emit_wasm_update(name, *is_inc, *is_post, true, out, ctx, true)?;
+                return Ok(None);
+            }
+            Err("WASM increment/decrement needs a variable".into())
         }
         ExprKind::Conditional(cond, then_branch, else_branch) => {
             gen_cond_i32(cond, out, ctx)?;
@@ -2195,9 +2375,9 @@ fn gen_cond_i32(e: &Expr, out: &mut Vec<u8>, ctx: &mut CompilerContext) -> Resul
         gen_cond_i32(l, out, ctx)?;
         gen_cond_i32(r, out, ctx)?;
         match op {
-            TokenKind::And => out.push(0x71), // i32.and
-            TokenKind::Or => out.push(0x72),  // i32.or
-            _ => out.push(0x71),
+            TokenKind::And | TokenKind::AndAnd => out.push(0x71), // i32.and
+            TokenKind::Or | TokenKind::OrOr => out.push(0x72),    // i32.or
+            _ => return Err("unsupported logical op in wasm MVP".into()),
         }
         return Ok(());
     }
@@ -2230,6 +2410,20 @@ fn gen_cond_i32(e: &Expr, out: &mut Vec<u8>, ctx: &mut CompilerContext) -> Resul
                 | TokenKind::BangEqual
                 | TokenKind::StrictNotEqual
         ) {
+            if matches!(
+                op,
+                TokenKind::EqualEqual
+                    | TokenKind::StrictEqual
+                    | TokenKind::BangEqual
+                    | TokenKind::StrictNotEqual
+            ) && (is_string_expr(l, ctx) || is_string_expr(r, ctx))
+            {
+                emit_wasm_str_eq(l, r, out, ctx)?;
+                if matches!(op, TokenKind::BangEqual | TokenKind::StrictNotEqual) {
+                    out.push(0x45); // i32.eqz
+                }
+                return Ok(());
+            }
             if matches!(op, TokenKind::EqualEqual | TokenKind::StrictEqual)
                 && matches!(r.kind, ExprKind::Literal(Value::Null))
             {
@@ -2415,11 +2609,58 @@ fn emit_wasm_file_write_str_call(
     );
 }
 
+fn intern_wasm_value_strings(
+    val: &Value,
+    strings: &mut Vec<(String, u32)>,
+    cur_off: &mut u32,
+) {
+    match val {
+        Value::Str(s) => add_wasm_string(s, strings, cur_off),
+        Value::Array(items) | Value::Tuple(items) | Value::Set(items) => {
+            for item in items {
+                intern_wasm_value_strings(item, strings, cur_off);
+            }
+            add_wasm_string(
+                &crate::execution::runtime_core::format::fmt(val),
+                strings,
+                cur_off,
+            );
+        }
+        Value::Object(map) => {
+            for (k, v) in map.iter() {
+                add_wasm_string(k, strings, cur_off);
+                intern_wasm_value_strings(v, strings, cur_off);
+            }
+            add_wasm_string(
+                &crate::execution::runtime_core::format::fmt(val),
+                strings,
+                cur_off,
+            );
+        }
+        _ => {}
+    }
+}
+
+fn intern_wasm_env_strings(
+    env: &FastMap<String, Value>,
+    strings: &mut Vec<(String, u32)>,
+    cur_off: &mut u32,
+) {
+    for val in env.values() {
+        intern_wasm_value_strings(val, strings, cur_off);
+    }
+}
+
 fn add_wasm_string(st: &str, strings: &mut Vec<(String, u32)>, cur_off: &mut u32) {
-    if !st.is_empty() && !strings.iter().any(|(x, _)| x == st) {
+    if !strings.iter().any(|(x, _)| x == st) {
         strings.push((st.to_string(), *cur_off));
         *cur_off += st.len() as u32 + 1; // +1 guarantees trailing NUL for runtime strlen
     }
+}
+
+fn wasm_type_is_array(ty: &str) -> bool {
+    let t = ty.trim();
+    t.starts_with('[') || t.eq_ignore_ascii_case("array")
 }
 
 fn format_static_val_for_wasm(e: &Expr) -> Option<String> {
@@ -2430,7 +2671,10 @@ fn format_static_val_for_wasm_env(e: &Expr, var_values: &FastMap<String, Value>)
     match &e.kind {
         ExprKind::Grouping(inner) => format_static_val_for_wasm_env(inner, var_values),
         ExprKind::NonNull(inner) => format_static_val_for_wasm_env(inner, var_values),
-        ExprKind::Cast(inner, _) => format_static_val_for_wasm_env(inner, var_values),
+        ExprKind::Cast(inner, ty) => {
+            let value = wasm_cast_value(expr_to_value_env(inner, var_values)?, ty);
+            Some(crate::execution::runtime_core::format::fmt(&value))
+        }
         ExprKind::Binary(..) | ExprKind::Unary(..) => {
             let val = expr_to_value_env(e, var_values)?;
             Some(crate::execution::runtime_core::format::fmt(&val))
@@ -2606,6 +2850,7 @@ fn wasm_value_type_name(val: &Value) -> String {
         Value::F32(_) => "f32".to_string(),
         Value::F64(_) => "f64".to_string(),
         Value::Char(_) => "char".to_string(),
+        Value::BigInt(_) => "bigint".to_string(),
         Value::Str(_) => "string".to_string(),
         // Array literals are DynArrays in the interpreter, whose typeof reports
         // the inferred element type.
@@ -2632,7 +2877,7 @@ fn wasm_value_sizeof(val: &Value) -> usize {
         Value::U16(_) | Value::I16(_) => 2,
         Value::U32(_) | Value::I32(_) | Value::F32(_) | Value::Char(_) => 4,
         Value::U64(_) | Value::I64(_) | Value::F64(_) => 8,
-        Value::U128(_) | Value::I128(_) => 16,
+        Value::U128(_) | Value::I128(_) | Value::BigInt(_) => 16,
         Value::Number(n) => {
             if n.fract().abs() < 1e-12 {
                 let i = *n as i128;
@@ -2660,7 +2905,9 @@ fn wasm_value_sizeof(val: &Value) -> usize {
             }
         }
         Value::Str(s) => s.len(),
-        Value::Array(arr) => 24 + arr.iter().map(wasm_value_sizeof).sum::<usize>(),
+        Value::Array(arr) => {
+            crate::parsing::ast::DynamicArray::new(arr.clone()).total_bytes()
+        }
         Value::Tuple(tup) => 24 + tup.iter().map(wasm_value_sizeof).sum::<usize>(),
         Value::Set(set) => 24 + set.iter().map(wasm_value_sizeof).sum::<usize>(),
         Value::Object(obj) => {
@@ -2703,10 +2950,179 @@ fn calculate_wasm_sizeof(arg: &Expr, var_values: &FastMap<String, Value>) -> usi
     }
 }
 
+fn wasm_cast_value(val: Value, target_ty: &str) -> Value {
+    let target = target_ty.trim().to_ascii_lowercase();
+    let whole = |n: f64| n.is_finite() && n.fract() == 0.0;
+    enum Input {
+        Signed(i128),
+        Unsigned(u128),
+        Float(f64),
+    }
+    let input = match &val {
+        Value::Number(n) if whole(*n) && *n >= i128::MIN as f64 && *n <= u128::MAX as f64 => {
+            if *n < 0.0 {
+                Input::Signed(*n as i128)
+            } else {
+                Input::Unsigned(*n as u128)
+            }
+        }
+        Value::Number(n) | Value::F64(n) => Input::Float(*n),
+        Value::F32(n) => Input::Float(*n as f64),
+        Value::U8(n) => Input::Unsigned(*n as u128),
+        Value::U16(n) => Input::Unsigned(*n as u128),
+        Value::U32(n) => Input::Unsigned(*n as u128),
+        Value::U64(n) => Input::Unsigned(*n as u128),
+        Value::U128(n) => Input::Unsigned(*n),
+        Value::I8(n) => Input::Signed(*n as i128),
+        Value::I16(n) => Input::Signed(*n as i128),
+        Value::I32(n) => Input::Signed(*n as i128),
+        Value::I64(n) => Input::Signed(*n as i128),
+        Value::I128(n) => Input::Signed(*n),
+        Value::BigInt(n) => {
+            use num_traits::ToPrimitive;
+            if let Some(v) = n.to_i128() {
+                Input::Signed(v)
+            } else if let Some(v) = n.to_u128() {
+                Input::Unsigned(v)
+            } else {
+                let bytes = n.to_signed_bytes_le();
+                let mut low = 0u128;
+                for (i, byte) in bytes.iter().take(16).enumerate() {
+                    low |= u128::from(*byte) << (8 * i);
+                }
+                Input::Unsigned(low)
+            }
+        }
+        Value::Bool(b) => Input::Unsigned(u128::from(*b)),
+        _ => return val,
+    };
+    let signed = match input {
+        Input::Signed(v) => v,
+        Input::Unsigned(v) => v as i128,
+        Input::Float(n) => {
+            return match target.as_str() {
+                "u8" => Value::U8(n as u8),
+                "u16" => Value::U16(n as u16),
+                "u32" => Value::U32(n as u32),
+                "u64" => Value::U64(n as u64),
+                "u128" => Value::U128(n as u128),
+                "i8" => Value::I8(n as i8),
+                "i16" => Value::I16(n as i16),
+                "int" | "i32" => Value::I32(n as i32),
+                "i64" => Value::I64(n as i64),
+                "i128" => Value::I128(n as i128),
+                "f32" => Value::F32(n as f32),
+                "f64" | "float" => Value::F64(n),
+                _ => val,
+            };
+        }
+    };
+    match target.as_str() {
+        "u8" => Value::U8(signed as u8),
+        "u16" => Value::U16(signed as u16),
+        "u32" => Value::U32(signed as u32),
+        "u64" => Value::U64(signed as u64),
+        "u128" => Value::U128(signed as u128),
+        "i8" => Value::I8(signed as i8),
+        "i16" => Value::I16(signed as i16),
+        "int" | "i32" => Value::I32(signed as i32),
+        "i64" => Value::I64(signed as i64),
+        "i128" => Value::I128(signed),
+        "f32" => Value::F32(signed as f32),
+        "f64" | "float" => Value::F64(signed as f64),
+        "bool" | "boolean" => Value::Bool(signed != 0),
+        _ => val,
+    }
+}
+
+/// A function with no return annotation is compiled as `number`. When every
+/// returned expression has the same concrete type, `typeof` of the call uses it.
+fn infer_wasm_return_type(f: &crate::parsing::ast::Function) -> Option<String> {
+    let mut params = FastMap::default();
+    for (name, _, ty) in &f.params {
+        if let Some(ty) = ty {
+            params.insert(name.clone(), ty.clone());
+        }
+    }
+    let mut found: Option<String> = None;
+    for stmt in f.body.iter() {
+        let StmtKind::Return(Some(expr)) = &stmt.kind else {
+            continue;
+        };
+        let ty = match &expr.kind {
+            ExprKind::Variable(name) => params.get(name).cloned(),
+            ExprKind::Cast(_, ty) => Some(clean_type_name(ty).to_string()),
+            ExprKind::Literal(v) => Some(wasm_value_type_name(v)),
+            _ => None,
+        }?;
+        if ty.eq_ignore_ascii_case("number") {
+            return None;
+        }
+        match &found {
+            None => found = Some(ty),
+            Some(prev) if prev == &ty => {}
+            Some(_) => return None,
+        }
+    }
+    found
+}
+
 fn resolve_wasm_type_name_expr(arg: &Expr, var_values: &FastMap<String, Value>) -> Option<String> {
     match &arg.kind {
+        ExprKind::Cast(_, ty) => {
+            let cleaned = clean_type_name(ty);
+            if cleaned.eq_ignore_ascii_case("bool") {
+                return Some("boolean".to_string());
+            }
+            return Some(cleaned.to_string());
+        }
+        ExprKind::Call(callee, args, _) => {
+            if let Some(val) = expr_to_value_env(arg, var_values) {
+                return Some(wasm_value_type_name(&val));
+            }
+            if let ExprKind::Variable(name) = &callee.kind
+                && let Some(rt) = WASM_FN_RET.with(|cell| cell.borrow().get(name).cloned())
+                && !rt.eq_ignore_ascii_case("number")
+            {
+                let _ = args;
+                return Some(rt);
+            }
+            None
+        }
+        ExprKind::Binary(left, op, right)
+            if matches!(
+                op,
+                TokenKind::Plus | TokenKind::Minus | TokenKind::Star | TokenKind::Slash
+            ) =>
+        {
+            let lt = resolve_wasm_type_name_expr(left, var_values);
+            let rt = resolve_wasm_type_name_expr(right, var_values);
+            match (lt.as_deref(), rt.as_deref()) {
+                (Some(a), Some(b)) if a == b && a != "number" => Some(a.to_string()),
+                (Some("f32"), Some("f32")) => Some("f32".to_string()),
+                _ => expr_to_value_env(arg, var_values).map(|v| wasm_value_type_name(&v)),
+            }
+        }
         ExprKind::Variable(name) => {
             let clean = clean_type_name(name);
+            if let Some(vt) = WASM_FN_TYPES.with(|cell| {
+                let map = cell.borrow();
+                map.get(name)
+                    .cloned()
+                    .or_else(|| map.get(clean).cloned())
+            }) {
+                let cleaned = clean_type_name(&vt);
+                if cleaned.eq_ignore_ascii_case("number") {
+                    // An untyped parameter keeps the type of the value it holds
+                    // when that value is known; otherwise the caller decides.
+                } else if cleaned.eq_ignore_ascii_case("int") {
+                    return Some("i64".to_string());
+                } else if cleaned.eq_ignore_ascii_case("bool") {
+                    return Some("boolean".to_string());
+                } else {
+                    return Some(cleaned.to_string());
+                }
+            }
             if crate::parsing::hir_lower::KNOWN_TYPE_ALIASES.with(|cell| {
                 let map = cell.borrow();
                 map.contains_key(name) || map.contains_key(clean)
@@ -2717,8 +3133,16 @@ fn resolve_wasm_type_name_expr(arg: &Expr, var_values: &FastMap<String, Value>) 
                 let map = cell.borrow();
                 map.get(name).cloned().or_else(|| map.get(clean).cloned())
             }) {
-                return Some(clean_type_name(&vt).to_string());
+                let cleaned = clean_type_name(&vt);
+                if cleaned.eq_ignore_ascii_case("int") {
+                    return Some("i64".to_string());
+                }
+                if cleaned.eq_ignore_ascii_case("bool") {
+                    return Some("boolean".to_string());
+                }
+                return Some(cleaned.to_string());
             }
+            // Match the other engines: an integer's typeof is its narrowest type.
             if let Some(val) = var_values.get(name) {
                 return Some(wasm_value_type_name(val));
             }
@@ -2799,7 +3223,10 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
                 expr_to_value_env(else_branch, var_values)
             }
         }
-        ExprKind::Cast(inner, _) => expr_to_value_env(inner, var_values),
+        ExprKind::Cast(inner, ty) => {
+            let value = expr_to_value_env(inner, var_values)?;
+            Some(wasm_cast_value(value, ty))
+        }
         ExprKind::Range(start, end, inclusive) => {
             let s = expr_to_value_env(start, var_values)?.as_f64()?;
             let e = expr_to_value_env(end, var_values)?.as_f64()?;
@@ -2996,8 +3423,8 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
                 _ => true,
             };
             match op {
-                TokenKind::And => Some(Value::Bool(lb && rb)),
-                TokenKind::Or => Some(Value::Bool(lb || rb)),
+                TokenKind::And | TokenKind::AndAnd => Some(Value::Bool(lb && rb)),
+                TokenKind::Or | TokenKind::OrOr => Some(Value::Bool(lb || rb)),
                 _ => None,
             }
         }
@@ -3020,6 +3447,9 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
                 tup.push(expr_to_value_env(el, var_values)?);
             }
             Some(Value::Tuple(tup))
+        }
+        ExprKind::StructLiteral(name, fields) => {
+            super::compile_eval::struct_literal_value(name, fields, var_values)
         }
         ExprKind::Object(entries) => {
             let mut map = crate::utils::collections::ObjectMap::default();
@@ -3058,10 +3488,12 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
                 if !prints.is_empty() {
                     return None;
                 }
-                // Scalar results of ordinary calls stay runtime calls so the
-                // ABI's own number formatting (e.g. WASI rounding) applies.
-                let scalar = matches!(value, Value::Number(_) | Value::I64(_) | Value::Bool(_));
-                if !scalar || super::static_calls::requires_folding(callee, args) {
+                // A plain number can stay a runtime call: its printed form and
+                // narrowest `typeof` come back from the value. Every other
+                // scalar (`i64`, `u32`, `boolean`, `f32`, `bigint`) loses its
+                // type on that path, so fold it the same way rest calls fold.
+                let plain_number = matches!(value, Value::Number(_));
+                if !plain_number || super::static_calls::requires_folding(callee, args) {
                     return Some(value);
                 }
                 return None;
@@ -3173,6 +3605,9 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
                     }
                     return Some(Value::Bool(false));
                 }
+            } else if let Some((_, result)) = super::compile_eval::eval_call(callee, args, var_values)
+            {
+                return Some(result);
             } else if let ExprKind::Get(target, method) = &callee.kind {
                 if method == "union" && !args.is_empty() {
                     let s1 = expr_to_value_env(target, var_values);
@@ -3303,13 +3738,18 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
         }
         ExprKind::Index(target, index) => {
             let target = expr_to_value_env(target, var_values)?;
-            let index = expr_to_value_env(index, var_values)?.as_f64()?;
+            let index_val = expr_to_value_env(index, var_values)?;
+            if let (Value::Object(map), Value::Str(key)) = (&target, &index_val) {
+                return map.get(key).cloned();
+            }
+            let index = index_val.as_f64()?;
             if index < 0.0 || index.fract() != 0.0 {
                 return None;
             }
             match target {
                 Value::Array(items) | Value::Tuple(items) => items.get(index as usize).cloned(),
                 Value::Str(s) => s.chars().nth(index as usize).map(Value::Char),
+                Value::Object(map) => map.get(&index.to_string()).cloned(),
                 _ => None,
             }
         }
@@ -3434,6 +3874,9 @@ fn collect_all_wasm_strings_expr(
     cur_off: &mut u32,
     var_values: &FastMap<String, Value>,
 ) {
+    if let Some(val) = expr_to_value_env(e, var_values) {
+        intern_wasm_value_strings(&val, strings, cur_off);
+    }
     match &e.kind {
         ExprKind::Literal(Value::Str(s)) => add_wasm_string(s, strings, cur_off),
         ExprKind::Object(entries) => {
@@ -3455,6 +3898,16 @@ fn collect_all_wasm_strings_expr(
         }
         ExprKind::Call(callee, args, _) => {
             collect_all_wasm_strings_expr(callee, strings, cur_off, var_values);
+            if let Some(val) = expr_to_value_env(e, var_values) {
+                add_wasm_string(
+                    &crate::execution::runtime_core::format::fmt(&val),
+                    strings,
+                    cur_off,
+                );
+                if let Value::Str(s) = val {
+                    add_wasm_string(&s, strings, cur_off);
+                }
+            }
             if let Some((_, prints)) = super::static_calls::call(callee, args, var_values) {
                 for stmt in &prints {
                     collect_all_wasm_strings_stmt(stmt, strings, cur_off, var_values);
@@ -3529,6 +3982,23 @@ fn collect_all_wasm_strings_expr(
             collect_all_wasm_strings_expr(l, strings, cur_off, var_values);
             collect_all_wasm_strings_expr(r, strings, cur_off, var_values);
         }
+        ExprKind::Logical(l, _, r) => {
+            collect_all_wasm_strings_expr(l, strings, cur_off, var_values);
+            collect_all_wasm_strings_expr(r, strings, cur_off, var_values);
+        }
+        ExprKind::Fn(_, body, _) => {
+            for st in body.iter() {
+                collect_all_wasm_strings_stmt(st, strings, cur_off, var_values);
+            }
+        }
+        ExprKind::Throw(inner) => {
+            collect_all_wasm_strings_expr(inner, strings, cur_off, var_values);
+        }
+        ExprKind::Conditional(c, t, ebr) => {
+            collect_all_wasm_strings_expr(c, strings, cur_off, var_values);
+            collect_all_wasm_strings_expr(t, strings, cur_off, var_values);
+            collect_all_wasm_strings_expr(ebr, strings, cur_off, var_values);
+        }
         ExprKind::Unary(op, inner) => {
             if *op == TokenKind::Typeof {
                 if let Some(t) = resolve_wasm_type_name_expr(inner, var_values) {
@@ -3561,6 +4031,11 @@ fn collect_all_wasm_strings_stmt(
 ) {
     match &s.kind {
         StmtKind::ExprStmt(e) => collect_all_wasm_strings_expr(e, strings, cur_off, var_values),
+        StmtKind::LetTuple(_, _, init, _, _, _) => {
+            if let Some(e) = init {
+                collect_all_wasm_strings_expr(e, strings, cur_off, var_values);
+            }
+        }
         StmtKind::Let(_, init, _, _, _, _) => {
             if let Some(e) = init {
                 collect_all_wasm_strings_expr(e, strings, cur_off, var_values);
@@ -3704,13 +4179,19 @@ fn emit_wasm_print_arg(
         return Ok(());
     }
     let is_dynamic_var = if let ExprKind::Variable(vname) = &arg.kind {
-        (!ctx.is_main && (ctx.locals_f64.contains_key(vname) || ctx.locals_i32.contains_key(vname)))
-            || ctx.global_vars.contains_key(vname)
+        let is_local = ctx.locals_f64.contains_key(vname) || ctx.locals_i32.contains_key(vname);
+        let main_global = ctx.is_main && ctx.global_vars.contains_key(vname);
+        (is_local && !main_global) || ctx.global_vars.contains_key(vname)
     } else {
-        false
+        expr_uses_runtime_binding(arg, ctx)
     };
 
-    if !is_dynamic_var {
+    if !is_dynamic_var
+        || matches!(
+            &arg.kind,
+            ExprKind::Call(_, _, _) | ExprKind::Get(_, _) | ExprKind::Index(_, _)
+        )
+    {
         if let Some(formatted) = format_print_arg(arg, pretty_opt, ctx.var_values) {
             emit_wasm_print_str_call(&formatted, out, ctx);
             return Ok(());
@@ -3802,8 +4283,30 @@ fn emit_wasm_print_arg(
             write_u32_leb(ctx.print_f64_idx, out);
         }
         ExprKind::Variable(vname) => {
-            if !ctx.is_main
-                && (ctx.locals_f64.contains_key(vname) || ctx.locals_i32.contains_key(vname))
+            if let Some((bound, val)) = &ctx.for_in_binding {
+                if bound == vname {
+                    match val {
+                        Value::Str(s) => {
+                            emit_wasm_print_str_call(s, out, ctx);
+                            return Ok(());
+                        }
+                        Value::Bool(b) => {
+                            emit_wasm_print_str_call(if *b { "true" } else { "false" }, out, ctx);
+                            return Ok(());
+                        }
+                        other => {
+                            let n = other.as_f64().unwrap_or(0.0);
+                            out.push(0x44);
+                            out.extend(&n.to_bits().to_le_bytes());
+                            out.push(0x10);
+                            write_u32_leb(ctx.print_f64_idx, out);
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            if (ctx.locals_f64.contains_key(vname) || ctx.locals_i32.contains_key(vname))
+                && !(ctx.is_main && ctx.global_vars.contains_key(vname))
             {
                 if let Some(idx) = ctx.locals_f64.get(vname) {
                     let scratch_i32 = *ctx.locals_i32.get("__scratch").ok_or("no __scratch")?;
@@ -3992,7 +4495,795 @@ fn emit_loop_instance_drops(
     Ok(())
 }
 
+fn store_wasm_f64_binding(
+    name: &str,
+    out: &mut Vec<u8>,
+    ctx: &CompilerContext,
+) -> Result<(), String> {
+    if let Some(&idx) = ctx.locals_f64.get(name) {
+        out.push(0x21);
+        write_u32_leb(idx, out);
+    } else if let Some(&idx) = ctx.locals_i32.get(name) {
+        out.push(0xAA); // i32.trunc_f64_s
+        out.push(0x21);
+        write_u32_leb(idx, out);
+    } else if let Some(&off) = ctx.global_vars.get(name) {
+        let scratch = *ctx
+            .locals_f64
+            .get("__scratch_f64")
+            .ok_or("no __scratch_f64")?;
+        out.push(0x21);
+        write_u32_leb(scratch, out);
+        out.push(0x41);
+        write_i32_leb(off as i32, out);
+        out.push(0x20);
+        write_u32_leb(scratch, out);
+        out.push(0x39);
+        out.push(0x03);
+        out.push(0x00);
+    } else {
+        return Err(format!("WASM has no slot for `{name}`"));
+    }
+    Ok(())
+}
+
+fn assign_wasm_from_exprs(
+    names: &[String],
+    rhs: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    let items: Vec<&Expr> = match &rhs.kind {
+        ExprKind::Tuple(items) | ExprKind::Array(items) => items.iter().collect(),
+        _ => vec![rhs],
+    };
+    if items.len() != names.len() {
+        return Err(format!(
+            "WASM destructuring expected {} values, found {}",
+            names.len(),
+            items.len()
+        ));
+    }
+    for item in &items {
+        gen_expr_f64(item, out, ctx)?;
+    }
+    for name in names.iter().rev() {
+        store_wasm_f64_binding(name, out, ctx)?;
+    }
+    Ok(())
+}
+
+fn wasm_br_depth(ctx: &CompilerContext, want: WasmCtrl) -> Result<u32, String> {
+    for (depth, frame) in ctx.ctrl_stack.iter().rev().enumerate() {
+        if *frame == want {
+            return Ok(depth as u32);
+        }
+    }
+    Err(format!("WASM {want:?} is not available in this scope"))
+}
+
+fn emit_wasm_loop_jump(
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    is_continue: bool,
+    ret_type: Option<u8>,
+) -> Result<(), String> {
+    if let Some(&loop_depth) = ctx.loop_defer_depths.last() {
+        let defers: Vec<Vec<Stmt>> = ctx.defer_scopes[loop_depth..].to_vec();
+        for scope in defers.iter().rev() {
+            for defer_block in scope.iter().rev() {
+                gen_stmt(defer_block, out, ctx, ret_type)?;
+            }
+        }
+    }
+    let target = if is_continue {
+        WasmCtrl::Loop
+    } else {
+        WasmCtrl::LoopExit
+    };
+    let depth = wasm_br_depth(ctx, target).map_err(|_| {
+        if is_continue {
+            "continue used outside of a loop".to_string()
+        } else {
+            "break used outside of a loop".to_string()
+        }
+    })?;
+    out.push(0x0C); // br
+    write_u32_leb(depth, out);
+    Ok(())
+}
+
+fn emit_wasm_update(
+    name: &str,
+    is_inc: bool,
+    is_post: bool,
+    produce_value: bool,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    as_i32: bool,
+) -> Result<(), String> {
+    if let Some(&idx) = ctx.locals_i32.get(name) {
+        if produce_value && is_post {
+            out.push(0x20);
+            write_u32_leb(idx, out);
+            if !as_i32 {
+                out.push(0xB7); // f64.convert_i32_s
+            }
+        }
+        out.push(0x20);
+        write_u32_leb(idx, out);
+        out.push(0x41);
+        write_i32_leb(1, out);
+        out.push(if is_inc { 0x6A } else { 0x6B });
+        out.push(0x22); // local.tee
+        write_u32_leb(idx, out);
+        if produce_value && !is_post {
+            if !as_i32 {
+                out.push(0xB7);
+            }
+        } else if !produce_value || (produce_value && is_post) {
+            if produce_value && is_post && as_i32 {
+                // old i32 already on the stack; drop the tee result
+                // stack: old, new -> keep old
+                // tee left new on stack above old
+                // swap not available; drop new by storing already done, so:
+                // We pushed old first, then computed new and tee'd. Stack is [old, new].
+                // Need [old]. Drop new.
+                out.push(0x1A);
+            } else {
+                out.push(0x1A);
+            }
+        }
+        return Ok(());
+    }
+    if let Some(&idx) = ctx.locals_f64.get(name) {
+        if produce_value && is_post {
+            out.push(0x20);
+            write_u32_leb(idx, out);
+            if as_i32 {
+                out.push(0xAA);
+            }
+        }
+        out.push(0x20);
+        write_u32_leb(idx, out);
+        out.push(0x44);
+        out.extend(&1.0f64.to_bits().to_le_bytes());
+        out.push(if is_inc { 0xA0 } else { 0xA1 });
+        out.push(0x22);
+        write_u32_leb(idx, out);
+        if produce_value && !is_post {
+            if as_i32 {
+                out.push(0xAA);
+            }
+        } else {
+            out.push(0x1A);
+        }
+        return Ok(());
+    }
+    if let Some(&off) = ctx.global_vars.get(name) {
+        let scratch_idx = *ctx
+            .locals_f64
+            .get("__scratch_f64")
+            .ok_or("no __scratch_f64")?;
+        out.push(0x41);
+        write_i32_leb(off as i32, out);
+        out.push(0x2B);
+        out.push(0x03);
+        out.push(0x00);
+        out.push(0x22);
+        write_u32_leb(scratch_idx, out);
+        out.push(0x41);
+        write_i32_leb(off as i32, out);
+        out.push(0x20);
+        write_u32_leb(scratch_idx, out);
+        out.push(0x44);
+        out.extend(&1.0f64.to_bits().to_le_bytes());
+        out.push(if is_inc { 0xA0 } else { 0xA1 });
+        out.push(0x39);
+        out.push(0x03);
+        out.push(0x00);
+        if produce_value {
+            if is_post {
+                out.push(0x20);
+                write_u32_leb(scratch_idx, out);
+            } else {
+                out.push(0x41);
+                write_i32_leb(off as i32, out);
+                out.push(0x2B);
+                out.push(0x03);
+                out.push(0x00);
+            }
+            if as_i32 {
+                out.push(0xAA);
+            }
+        }
+        return Ok(());
+    }
+    Err(format!("cannot update unknown variable `{name}`"))
+}
+
+fn emit_wasm_folded_f64(
+    val: &Value,
+    out: &mut Vec<u8>,
+    ctx: &CompilerContext,
+) -> Result<Option<String>, String> {
+    match val {
+        Value::Str(s) => {
+            let off = wasm_string_offset(s, ctx);
+            out.push(0x44);
+            out.extend(&(off as f64).to_bits().to_le_bytes());
+            Ok(Some("string".into()))
+        }
+        Value::Bool(b) => {
+            out.push(0x44);
+            let n: f64 = if *b { 1.0 } else { 0.0 };
+            out.extend(&n.to_bits().to_le_bytes());
+            Ok(Some("bool".into()))
+        }
+        Value::Null => {
+            out.push(0x44);
+            out.extend(&f64::NAN.to_bits().to_le_bytes());
+            Ok(None)
+        }
+        other => {
+            let n = other.as_f64().unwrap_or(0.0);
+            out.push(0x44);
+            out.extend(&n.to_bits().to_le_bytes());
+            Ok(None)
+        }
+    }
+}
+
+fn emit_wasm_folded_i32(
+    val: &Value,
+    out: &mut Vec<u8>,
+    ctx: &CompilerContext,
+) -> Result<Option<String>, String> {
+    match val {
+        Value::Str(s) => {
+            let off = wasm_string_offset(s, ctx) as i32;
+            out.push(0x41);
+            write_i32_leb(off, out);
+            Ok(Some("string".into()))
+        }
+        Value::Bool(b) => {
+            out.push(0x41);
+            write_i32_leb(if *b { 1 } else { 0 }, out);
+            Ok(Some("bool".into()))
+        }
+        other => {
+            let n = other.as_f64().unwrap_or(0.0) as i32;
+            out.push(0x41);
+            write_i32_leb(n, out);
+            Ok(None)
+        }
+    }
+}
+
+fn wasm_scratch_i32(ctx: &CompilerContext) -> Result<u32, String> {
+    ctx.locals_i32
+        .get("__scratch")
+        .copied()
+        .ok_or_else(|| "Internal error: __scratch local not found".into())
+}
+
+fn wasm_scratch_val(ctx: &CompilerContext) -> Result<u32, String> {
+    ctx.locals_i32
+        .get("__scratch_val")
+        .copied()
+        .ok_or_else(|| "Internal error: __scratch_val local not found".into())
+}
+
+fn emit_wasm_array_literal(
+    elems: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    let scratch = wasm_scratch_i32(ctx)?;
+    let size = 8u32 + (elems.len() as u32) * 8;
+    out.push(0x41);
+    write_u32_leb(size, out);
+    out.push(0x10);
+    write_u32_leb(ctx.alloc_idx, out);
+    out.push(0x22); // local.tee scratch
+    write_u32_leb(scratch, out);
+    out.push(0x41);
+    write_i32_leb(elems.len() as i32, out);
+    out.push(0x36); // i32.store length
+    out.push(0x02);
+    out.push(0x00);
+    for (i, elem) in elems.iter().enumerate() {
+        out.push(0x20);
+        write_u32_leb(scratch, out);
+        if is_string_expr(elem, ctx) {
+            gen_expr_i32(elem, out, ctx)?;
+            out.push(0xB7); // f64.convert_i32_s: store the string pointer bits
+        } else {
+            gen_expr_f64(elem, out, ctx)?;
+        }
+        out.push(0x39); // f64.store
+        out.push(0x03);
+        write_u32_leb(8 + (i as u32) * 8, out);
+    }
+    out.push(0x20);
+    write_u32_leb(scratch, out);
+    Ok(())
+}
+
+fn emit_wasm_array_ptr(
+    e: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    match &e.kind {
+        ExprKind::Array(elems) | ExprKind::Tuple(elems) => emit_wasm_array_literal(elems, out, ctx),
+        ExprKind::Grouping(inner) | ExprKind::NonNull(inner) => {
+            emit_wasm_array_ptr(inner, out, ctx)
+        }
+        _ => {
+            gen_expr_i32(e, out, ctx)?;
+            Ok(())
+        }
+    }
+}
+
+fn emit_wasm_array_len(
+    e: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    emit_wasm_array_ptr(e, out, ctx)?;
+    out.push(0x28); // i32.load
+    out.push(0x02);
+    out.push(0x00);
+    Ok(())
+}
+
+fn emit_wasm_array_get_f64(
+    target: &Expr,
+    idx: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    let scratch = wasm_scratch_i32(ctx)?;
+    let scratch_val = wasm_scratch_val(ctx)?;
+    emit_wasm_array_ptr(target, out, ctx)?;
+    out.push(0x21);
+    write_u32_leb(scratch, out);
+    gen_expr_i32(idx, out, ctx)?;
+    out.push(0x21);
+    write_u32_leb(scratch_val, out);
+    // Negative indexes count from the end.
+    out.push(0x20);
+    write_u32_leb(scratch_val, out);
+    out.push(0x41);
+    write_i32_leb(0, out);
+    out.push(0x48); // i32.lt_s
+    out.push(0x04);
+    out.push(0x40);
+    out.push(0x20);
+    write_u32_leb(scratch_val, out);
+    out.push(0x20);
+    write_u32_leb(scratch, out);
+    out.push(0x28);
+    out.push(0x02);
+    out.push(0x00);
+    out.push(0x6A);
+    out.push(0x21);
+    write_u32_leb(scratch_val, out);
+    out.push(0x0B);
+    // Bounds check.
+    out.push(0x20);
+    write_u32_leb(scratch_val, out);
+    out.push(0x41);
+    write_i32_leb(0, out);
+    out.push(0x48);
+    out.push(0x20);
+    write_u32_leb(scratch_val, out);
+    out.push(0x20);
+    write_u32_leb(scratch, out);
+    out.push(0x28);
+    out.push(0x02);
+    out.push(0x00);
+    out.push(0x4E); // i32.ge_s
+    out.push(0x72); // i32.or
+    out.push(0x04);
+    out.push(0x40);
+    out.push(0x00); // unreachable
+    out.push(0x0B);
+    out.push(0x20);
+    write_u32_leb(scratch, out);
+    out.push(0x20);
+    write_u32_leb(scratch_val, out);
+    out.push(0x41);
+    write_i32_leb(8, out);
+    out.push(0x6C); // i32.mul
+    out.push(0x6A);
+    out.push(0x2B); // f64.load
+    out.push(0x03);
+    write_u32_leb(8, out);
+    Ok(())
+}
+
+fn wasm_cast_is_int(ty: &str) -> bool {
+    matches!(
+        ty.trim().to_ascii_lowercase().as_str(),
+        "int" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8" | "i64" | "u64" | "i128" | "u128" | "bool"
+    )
+}
+
+fn emit_wasm_int_cast_mask(ty: &str, out: &mut Vec<u8>) {
+    match ty.trim().to_ascii_lowercase().as_str() {
+        "u8" | "bool" => {
+            out.push(0x41);
+            write_i32_leb(0xff, out);
+            out.push(0x71);
+        }
+        "i8" => {
+            out.push(0x41);
+            write_i32_leb(24, out);
+            out.push(0x74);
+            out.push(0x41);
+            write_i32_leb(24, out);
+            out.push(0x75);
+        }
+        "u16" => {
+            out.push(0x41);
+            write_i32_leb(0xffff, out);
+            out.push(0x71);
+        }
+        "i16" => {
+            out.push(0x41);
+            write_i32_leb(16, out);
+            out.push(0x74);
+            out.push(0x41);
+            write_i32_leb(16, out);
+            out.push(0x75);
+        }
+        _ => {}
+    }
+}
+
+fn emit_wasm_cast_i32(
+    inner: &Expr,
+    ty: &str,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<Option<String>, String> {
+    if wasm_cast_is_int(ty) {
+        gen_expr_f64(inner, out, ctx)?;
+        out.push(0xFC);
+        out.push(0x02); // i32.trunc_sat_f64_s
+        emit_wasm_int_cast_mask(ty, out);
+        return Ok(None);
+    }
+    if ty.eq_ignore_ascii_case("string") {
+        return gen_expr_i32(inner, out, ctx);
+    }
+    gen_expr_i32(inner, out, ctx)
+}
+
+fn emit_wasm_cast_f64(
+    inner: &Expr,
+    ty: &str,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<Option<String>, String> {
+    if wasm_cast_is_int(ty) {
+        emit_wasm_cast_i32(inner, ty, out, ctx)?;
+        out.push(0xB7);
+        return Ok(None);
+    }
+    gen_expr_f64(inner, out, ctx)
+}
+
+fn emit_wasm_store_throw_value(
+    e: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    emit_i32_const(out, THROW_VAL_SLOT);
+    if is_string_expr(e, ctx) || matches!(&e.kind, ExprKind::Literal(Value::Str(_))) {
+        gen_expr_i32(e, out, ctx)?;
+        out.push(0xB7);
+    } else {
+        gen_expr_f64(e, out, ctx)?;
+    }
+    out.push(0x39);
+    out.push(0x03);
+    out.push(0x00);
+    emit_i32_const(out, THROW_FLAG_SLOT);
+    emit_i32_const(out, 1);
+    emit_i32_store_to_slot_from_stack_value(out);
+    Ok(())
+}
+
+fn emit_wasm_throw(e: &Expr, out: &mut Vec<u8>, ctx: &mut CompilerContext) -> Result<(), String> {
+    emit_wasm_store_throw_value(e, out, ctx)?;
+    if ctx.ctrl_stack.iter().any(|c| *c == WasmCtrl::Catch) {
+        return Ok(());
+    }
+    if ctx.is_main {
+        out.push(0x00);
+        return Ok(());
+    }
+    match ctx.current_ret {
+        Some(0x7F) => {
+            out.push(0x41);
+            write_i32_leb(0, out);
+        }
+        Some(_) => {
+            out.push(0x44);
+            out.extend(&0f64.to_bits().to_le_bytes());
+        }
+        None => {}
+    }
+    out.push(0x0F);
+    Ok(())
+}
+
+fn emit_wasm_catch_check(out: &mut Vec<u8>, ctx: &CompilerContext) -> Result<(), String> {
+    if !ctx.ctrl_stack.iter().any(|c| *c == WasmCtrl::Catch) {
+        return Ok(());
+    }
+    emit_i32_load_slot(out, THROW_FLAG_SLOT);
+    let depth = wasm_br_depth(ctx, WasmCtrl::Catch)?;
+    out.push(0x0D); // br_if
+    write_u32_leb(depth, out);
+    Ok(())
+}
+
+fn emit_wasm_assert_fail(out: &mut Vec<u8>) {
+    out.push(0x04);
+    out.push(0x40);
+    out.push(0x00);
+    out.push(0x0B);
+}
+
+fn emit_wasm_assert_call(
+    name: &str,
+    args: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    if name == "assert" {
+        let cond = args.first().ok_or("assert needs a condition")?;
+        gen_cond_i32(cond, out, ctx)?;
+        out.push(0x45); // i32.eqz
+        emit_wasm_assert_fail(out);
+        return Ok(());
+    }
+    if args.len() < 2 {
+        return Err(format!("{name} needs two arguments"));
+    }
+    let left = &args[0];
+    let right = &args[1];
+    if is_string_expr(left, ctx) || is_string_expr(right, ctx) {
+        return emit_wasm_assert_strings(name, left, right, out, ctx);
+    }
+    gen_expr_f64(left, out, ctx)?;
+    gen_expr_f64(right, out, ctx)?;
+    if name == "assert_ne" {
+        out.push(0x62); // f64.ne
+    } else {
+        out.push(0x61); // f64.eq
+    }
+    out.push(0x45);
+    emit_wasm_assert_fail(out);
+    Ok(())
+}
+
+fn emit_wasm_str_eq(
+    left: &Expr,
+    right: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    let p1 = wasm_scratch_i32(ctx)?;
+    let l1 = wasm_scratch_val(ctx)?;
+    let p2 = ctx
+        .locals_i32
+        .get("__scratch_ptr")
+        .copied()
+        .ok_or("no __scratch_ptr")?;
+    let idx = ctx
+        .locals_i32
+        .get("__adesh_for_idx")
+        .copied()
+        .ok_or("no __adesh_for_idx")?;
+    emit_expr_str_ptr_len(out, ctx, Some(left), "string eq lhs")?;
+    out.push(0x21);
+    write_u32_leb(l1, out);
+    out.push(0x21);
+    write_u32_leb(p1, out);
+    emit_expr_str_ptr_len(out, ctx, Some(right), "string eq rhs")?;
+    let l2 = idx;
+    out.push(0x21);
+    write_u32_leb(l2, out);
+    out.push(0x21);
+    write_u32_leb(p2, out);
+    emit_i32_const(out, HOST_HANDLE_SLOT);
+    out.push(0x20);
+    write_u32_leb(l1, out);
+    out.push(0x20);
+    write_u32_leb(l2, out);
+    out.push(0x46); // i32.eq
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_load_slot(out, HOST_HANDLE_SLOT);
+    out.push(0x04);
+    out.push(0x40);
+    out.push(0x41);
+    write_i32_leb(0, out);
+    out.push(0x21);
+    write_u32_leb(idx, out);
+    out.push(0x02);
+    out.push(0x40);
+    out.push(0x03);
+    out.push(0x40);
+    out.push(0x20);
+    write_u32_leb(idx, out);
+    out.push(0x20);
+    write_u32_leb(l1, out);
+    out.push(0x4F); // i32.ge_u
+    out.push(0x0D);
+    write_u32_leb(1, out);
+    out.push(0x20);
+    write_u32_leb(p1, out);
+    out.push(0x20);
+    write_u32_leb(idx, out);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x20);
+    write_u32_leb(p2, out);
+    out.push(0x20);
+    write_u32_leb(idx, out);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x47);
+    out.push(0x04);
+    out.push(0x40);
+    emit_i32_const(out, HOST_HANDLE_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0C);
+    write_u32_leb(2, out);
+    out.push(0x0B);
+    out.push(0x20);
+    write_u32_leb(idx, out);
+    out.push(0x41);
+    write_i32_leb(1, out);
+    out.push(0x6A);
+    out.push(0x21);
+    write_u32_leb(idx, out);
+    out.push(0x0C);
+    write_u32_leb(0, out);
+    out.push(0x0B);
+    out.push(0x0B);
+    out.push(0x0B);
+    emit_i32_load_slot(out, HOST_HANDLE_SLOT);
+    Ok(())
+}
+
+fn emit_wasm_assert_strings(
+    name: &str,
+    left: &Expr,
+    right: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    emit_wasm_str_eq(left, right, out, ctx)?;
+    if name == "assert_eq" {
+        out.push(0x45);
+    }
+    emit_wasm_assert_fail(out);
+    Ok(())
+}
+
+fn emit_wasm_inline_callback(
+    callback: &Expr,
+    binding: &str,
+    value: Option<&Value>,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    ret_type: Option<u8>,
+) -> Result<(), String> {
+    let ExprKind::Fn(params, body, _) = &callback.kind else {
+        return Err("WASM forEach needs an inline function".into());
+    };
+    let param = params
+        .first()
+        .map(|p| p.0.clone())
+        .unwrap_or_else(|| binding.to_string());
+    if let Some(val) = value {
+        let previous = ctx.for_in_binding.take();
+        ctx.for_in_binding = Some((param, val.clone()));
+        for stmt in body.iter() {
+            gen_stmt(stmt, out, ctx, ret_type)?;
+        }
+        ctx.for_in_binding = previous;
+        return Ok(());
+    }
+    Err("WASM forEach needs a compile-time callback value".into())
+}
+
+fn emit_wasm_foreach_call(
+    callee: &Expr,
+    args: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    ret_type: Option<u8>,
+) -> Result<bool, String> {
+    let ExprKind::Get(target, method) = &callee.kind else {
+        return Ok(false);
+    };
+    if method != "forEach" {
+        return Ok(false);
+    }
+    if let ExprKind::Variable(name) = &target.kind {
+        if name == "Parallel" {
+            if args.len() < 3 {
+                return Err("Parallel.forEach needs start, end, and a callback".into());
+            }
+            let start = expr_to_value_env(&args[0], ctx.var_values)
+                .and_then(|v| v.as_f64())
+                .ok_or("WASM Parallel.forEach needs a compile-time start")?
+                as i64;
+            let end = expr_to_value_env(&args[1], ctx.var_values)
+                .and_then(|v| v.as_f64())
+                .ok_or("WASM Parallel.forEach needs a compile-time end")?
+                as i64;
+            let param = match &args[2].kind {
+                ExprKind::Fn(params, _, _) => params
+                    .first()
+                    .map(|p| p.0.clone())
+                    .unwrap_or_else(|| "idx".into()),
+                _ => return Err("WASM Parallel.forEach needs an inline function".into()),
+            };
+            for i in start..end {
+                emit_wasm_inline_callback(
+                    &args[2],
+                    &param,
+                    Some(&Value::Number(i as f64)),
+                    out,
+                    ctx,
+                    ret_type,
+                )?;
+            }
+            return Ok(true);
+        }
+    }
+    let callback = args.first().ok_or("forEach needs a callback")?;
+    if let Some(Value::Array(items)) = expr_to_value_env(target, ctx.var_values) {
+        let param = match &callback.kind {
+            ExprKind::Fn(params, _, _) => params
+                .first()
+                .map(|p| p.0.clone())
+                .unwrap_or_else(|| "item".into()),
+            _ => return Err("WASM forEach needs an inline function".into()),
+        };
+        for item in items {
+            emit_wasm_inline_callback(callback, &param, Some(&item), out, ctx, ret_type)?;
+        }
+        return Ok(true);
+    }
+    Err("WASM forEach needs a compile-time array".into())
+}
+
 fn gen_stmt(
+    s: &Stmt,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    ret_type: Option<u8>,
+) -> Result<(), String> {
+    gen_stmt_emit(s, out, ctx, ret_type)?;
+    emit_wasm_catch_check(out, ctx)
+}
+
+fn gen_stmt_emit(
     s: &Stmt,
     out: &mut Vec<u8>,
     ctx: &mut CompilerContext,
@@ -4068,15 +5359,25 @@ fn gen_stmt(
                 if let Some(off) = ctx.global_vars.get(name) {
                     out.push(0x41);
                     write_i32_leb(*off as i32, out);
-                    gen_expr_f64(e, out, ctx)?;
+                    let inferred = gen_expr_f64(e, out, ctx)?;
                     out.push(0x39); // f64.store
                     out.push(0x03);
                     out.push(0x00);
+                    if let Some(tn) = inferred {
+                        if tn.starts_with("coll:") || tn == "string" {
+                            ctx.locals_types.insert(name.clone(), tn);
+                        }
+                    }
                 }
                 if let Some(idx) = ctx.locals_f64.get(name) {
-                    gen_expr_f64(e, out, ctx)?;
+                    let inferred = gen_expr_f64(e, out, ctx)?;
                     out.push(0x21);
                     write_u32_leb(*idx, out);
+                    if let Some(tn) = inferred {
+                        if tn.starts_with("coll:") || tn == "string" {
+                            ctx.locals_types.insert(name.clone(), tn);
+                        }
+                    }
                 } else if let Some(idx) = ctx.locals_i32.get(name) {
                     let t = gen_expr_i32(e, out, ctx)?;
                     out.push(0x21);
@@ -4108,6 +5409,26 @@ fn gen_stmt(
             Ok(())
         }
         StmtKind::ExprStmt(e) => {
+            if let ExprKind::Grouping(inner) = &e.kind {
+                let stmt = Stmt {
+                    kind: StmtKind::ExprStmt(inner.as_ref().clone()),
+                    span: e.span.clone(),
+                };
+                return gen_stmt_emit(&stmt, out, ctx, ret_type);
+            }
+            if let ExprKind::Tuple(items) = &e.kind {
+                for item in items {
+                    let stmt = Stmt {
+                        kind: StmtKind::ExprStmt(item.clone()),
+                        span: item.span.clone(),
+                    };
+                    gen_stmt_emit(&stmt, out, ctx, ret_type)?;
+                }
+                return Ok(());
+            }
+            if let ExprKind::Throw(inner) = &e.kind {
+                return emit_wasm_throw(inner, out, ctx);
+            }
             if let ExprKind::Await(inner) = &e.kind {
                 // Meaningful await: poll host HTTP futures when net ABI is present.
                 emit_await_host_http(inner, out, ctx, /*as_f64*/ true)?;
@@ -4127,9 +5448,12 @@ fn gen_stmt(
                     }
                     return Ok(());
                 }
+                if emit_wasm_foreach_call(callee, args, out, ctx, ret_type)? {
+                    return Ok(());
+                }
                 if let ExprKind::Variable(name) = &callee.kind {
                     if name == "assert" || name == "assert_eq" || name == "assert_ne" {
-                        return Ok(());
+                        return emit_wasm_assert_call(name, args, out, ctx);
                     }
                     if name == "print" || name == "println" {
                         let mut sep = " ".to_string();
@@ -4297,20 +5621,20 @@ fn gen_stmt(
                                 emit_wasm_file_write_str_call(file_path, &end, out, ctx);
                             }
                         } else {
+                            if has_style {
+                                emit_wasm_print_str_call(&ansi_prefix, out, ctx);
+                            }
                             for (i, arg) in non_opt_args.iter().enumerate() {
-                                if has_style {
-                                    emit_wasm_print_str_call(&ansi_prefix, out, ctx);
-                                }
                                 emit_wasm_print_arg(arg, pretty_opt.as_ref(), out, ctx)?;
-                                if has_style {
-                                    emit_wasm_print_str_call("\x1b[0m", out, ctx);
-                                }
                                 if i + 1 < total_items {
                                     emit_wasm_print_str_call(&sep, out, ctx);
                                 }
                             }
                             if !end.is_empty() {
                                 emit_wasm_print_str_call(&end, out, ctx);
+                            }
+                            if has_style {
+                                emit_wasm_print_str_call("\x1b[0m", out, ctx);
                             }
                         }
                         return Ok(());
@@ -4509,27 +5833,9 @@ fn gen_stmt(
                         }
                     }
                 }
-                ExprKind::Update(is_inc, _, target) => {
+                ExprKind::Update(is_inc, is_post, target) => {
                     if let ExprKind::Variable(name) = &target.kind {
-                        if let Some(off) = ctx.global_vars.get(name) {
-                            out.push(0x41);
-                            write_i32_leb(*off as i32, out);
-                            out.push(0x41);
-                            write_i32_leb(*off as i32, out);
-                            out.push(0x2B);
-                            out.push(0x03);
-                            out.push(0x00);
-                            out.push(0x44);
-                            out.extend(&1.0f64.to_bits().to_le_bytes());
-                            if *is_inc {
-                                out.push(0xA0);
-                            } else {
-                                out.push(0xA1);
-                            }
-                            out.push(0x39);
-                            out.push(0x03);
-                            out.push(0x00);
-                        }
+                        emit_wasm_update(name, *is_inc, *is_post, false, out, ctx, false)?;
                     }
                 }
                 ExprKind::Call(_, _, _)
@@ -4580,6 +5886,9 @@ fn gen_stmt(
                                 }
                             }
                         }
+                    } else if let ExprKind::AssignTuple(names, rhs) = &e.kind {
+                        assign_wasm_from_exprs(names, rhs, out, ctx)?;
+                        return Ok(());
                     } else if let ExprKind::Assign(name, rhs) = &e.kind {
                         if let Some(off) = ctx.global_vars.get(name) {
                             out.push(0x41);
@@ -4662,10 +5971,8 @@ fn gen_stmt(
                         }
                     }
                 }
-                ExprKind::Throw(..) => {
-                    // Unhandled throw aborts execution via WASM unreachable trap (`try/catch`
-                    // remains explicitly refused as unsupported in WASM MVP codegen).
-                    out.push(0x00);
+                ExprKind::Throw(inner) => {
+                    emit_wasm_throw(inner, out, ctx)?;
                 }
                 _ => {}
             }
@@ -4677,6 +5984,7 @@ fn gen_stmt(
             else_branch,
         } => {
             gen_cond_i32(cond, out, ctx)?;
+            ctx.ctrl_stack.push(WasmCtrl::If);
             out.push(0x04);
             out.push(0x40);
             // Then branch — own defer scope
@@ -4697,11 +6005,14 @@ fn gen_stmt(
                 }
             }
             out.push(0x0B);
+            ctx.ctrl_stack.pop();
             Ok(())
         }
         StmtKind::While { cond, body } => {
+            ctx.ctrl_stack.push(WasmCtrl::LoopExit);
             out.push(0x02);
             out.push(0x40);
+            ctx.ctrl_stack.push(WasmCtrl::Loop);
             out.push(0x03);
             out.push(0x40);
             gen_cond_i32(cond, out, ctx)?;
@@ -4722,7 +6033,9 @@ fn gen_stmt(
             ctx.loop_defer_depths.pop();
             out.push(0x0C);
             write_u32_leb(0, out);
+            ctx.ctrl_stack.pop();
             out.push(0x0B);
+            ctx.ctrl_stack.pop();
             out.push(0x0B);
             Ok(())
         }
@@ -4804,9 +6117,11 @@ fn gen_stmt(
                         write_u32_leb(end_idx, out);
                     }
 
+                    ctx.ctrl_stack.push(WasmCtrl::LoopExit);
                     out.push(0x02);
                     out.push(0x40);
 
+                    ctx.ctrl_stack.push(WasmCtrl::Loop);
                     out.push(0x03);
                     out.push(0x40);
 
@@ -4849,7 +6164,9 @@ fn gen_stmt(
                     out.push(0x0C);
                     write_u32_leb(0, out);
 
+                    ctx.ctrl_stack.pop();
                     out.push(0x0B);
+                    ctx.ctrl_stack.pop();
                     out.push(0x0B);
                 } else if let Some(idx) = ctx.locals_f64.get(name) {
                     let end_key = format!(
@@ -4870,9 +6187,11 @@ fn gen_stmt(
                         write_u32_leb(end_idx, out);
                     }
 
+                    ctx.ctrl_stack.push(WasmCtrl::LoopExit);
                     out.push(0x02);
                     out.push(0x40);
 
+                    ctx.ctrl_stack.push(WasmCtrl::Loop);
                     out.push(0x03);
                     out.push(0x40);
 
@@ -4915,11 +6234,150 @@ fn gen_stmt(
                     out.push(0x0C);
                     write_u32_leb(0, out);
 
+                    ctx.ctrl_stack.pop();
                     out.push(0x0B);
+                    ctx.ctrl_stack.pop();
                     out.push(0x0B);
                 }
+            } else if let Some(val) = expr_to_value_env(iter, ctx.var_values) {
+                let items = match val {
+                    Value::Array(items) | Value::Tuple(items) | Value::Set(items) => items,
+                    other => vec![other],
+                };
+                let previous = ctx.for_in_binding.take();
+                for item in items {
+                    ctx.for_in_binding = Some((name.clone(), item));
+                    gen_stmt(body, out, ctx, ret_type)?;
+                }
+                ctx.for_in_binding = previous;
+            } else {
+                let scratch = wasm_scratch_i32(ctx)?;
+                let idx = ctx
+                    .locals_i32
+                    .get("__adesh_for_idx")
+                    .copied()
+                    .ok_or("no __adesh_for_idx")?;
+                emit_wasm_array_ptr(iter, out, ctx)?;
+                out.push(0x21);
+                write_u32_leb(scratch, out);
+                out.push(0x41);
+                write_i32_leb(0, out);
+                out.push(0x21);
+                write_u32_leb(idx, out);
+
+                ctx.ctrl_stack.push(WasmCtrl::LoopExit);
+                out.push(0x02);
+                out.push(0x40);
+                ctx.ctrl_stack.push(WasmCtrl::Loop);
+                out.push(0x03);
+                out.push(0x40);
+
+                out.push(0x20);
+                write_u32_leb(idx, out);
+                out.push(0x20);
+                write_u32_leb(scratch, out);
+                out.push(0x28);
+                out.push(0x02);
+                out.push(0x00);
+                out.push(0x4E); // i32.ge_s
+                out.push(0x0D);
+                write_u32_leb(1, out);
+
+                out.push(0x20);
+                write_u32_leb(scratch, out);
+                out.push(0x20);
+                write_u32_leb(idx, out);
+                out.push(0x41);
+                write_i32_leb(8, out);
+                out.push(0x6C);
+                out.push(0x6A);
+                out.push(0x2B);
+                out.push(0x03);
+                write_u32_leb(8, out);
+                if let Some(&bind) = ctx.locals_i32.get(name) {
+                    out.push(0xFC);
+                    out.push(0x02);
+                    out.push(0x21);
+                    write_u32_leb(bind, out);
+                } else if let Some(&bind) = ctx.locals_f64.get(name) {
+                    out.push(0x21);
+                    write_u32_leb(bind, out);
+                } else {
+                    return Err(format!("WASM for-in binding `{name}` has no local"));
+                }
+
+                ctx.defer_scopes.push(Vec::new());
+                let saved_depth = ctx.defer_scopes.len() - 1;
+                ctx.loop_defer_depths.push(saved_depth);
+                gen_stmt(body, out, ctx, ret_type)?;
+                let body_defers = ctx.defer_scopes.pop().unwrap_or_default();
+                for defer_block in body_defers.iter().rev() {
+                    gen_stmt(defer_block, out, ctx, ret_type)?;
+                }
+                emit_loop_instance_drops(body, out, ctx, ret_type)?;
+                ctx.loop_defer_depths.pop();
+
+                out.push(0x20);
+                write_u32_leb(idx, out);
+                out.push(0x41);
+                write_i32_leb(1, out);
+                out.push(0x6A);
+                out.push(0x21);
+                write_u32_leb(idx, out);
+                out.push(0x0C);
+                write_u32_leb(0, out);
+                ctx.ctrl_stack.pop();
+                out.push(0x0B);
+                ctx.ctrl_stack.pop();
+                out.push(0x0B);
             }
             Ok(())
+        }
+        StmtKind::TryCatch {
+            try_block,
+            err_name,
+            catch_block,
+        } => {
+            ctx.ctrl_stack.push(WasmCtrl::TryEnd);
+            out.push(0x02);
+            out.push(0x40);
+            ctx.ctrl_stack.push(WasmCtrl::Catch);
+            out.push(0x02);
+            out.push(0x40);
+            gen_stmt(try_block, out, ctx, ret_type)?;
+            let depth_end = wasm_br_depth(ctx, WasmCtrl::TryEnd)?;
+            out.push(0x0C);
+            write_u32_leb(depth_end, out);
+            ctx.ctrl_stack.pop();
+            out.push(0x0B);
+            if !err_name.is_empty() {
+                emit_i32_load_slot_f64(out, THROW_VAL_SLOT);
+                if let Some(&bind) = ctx.locals_i32.get(err_name) {
+                    out.push(0xFC);
+                    out.push(0x02);
+                    out.push(0x21);
+                    write_u32_leb(bind, out);
+                    ctx.locals_types.insert(err_name.clone(), "string".into());
+                } else if let Some(&bind) = ctx.locals_f64.get(err_name) {
+                    out.push(0x21);
+                    write_u32_leb(bind, out);
+                }
+            }
+            emit_i32_const(out, THROW_FLAG_SLOT);
+            emit_i32_const(out, 0);
+            emit_i32_store_to_slot_from_stack_value(out);
+            gen_stmt(catch_block, out, ctx, ret_type)?;
+            ctx.ctrl_stack.pop();
+            out.push(0x0B);
+            Ok(())
+        }
+        StmtKind::Break => emit_wasm_loop_jump(out, ctx, false, ret_type),
+        StmtKind::Continue => emit_wasm_loop_jump(out, ctx, true, ret_type),
+        StmtKind::LetTuple(names, _, init, ..) => {
+            let init = init
+                .as_ref()
+                .ok_or("WASM tuple destructuring needs an initializer")?;
+            assign_wasm_from_exprs(names, init, out, ctx)
         }
         StmtKind::Defer(block) => {
             // Compile-time defer inlining: register the block in the current scope.
@@ -5590,7 +7048,8 @@ pub(crate) fn compile_ast_to_file_with_options(
         matches!(
             base,
             "int" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8" | "bool" | "string" | "String"
-        ) || struct_layouts.contains_key(base)
+        ) || wasm_type_is_array(&resolved)
+            || struct_layouts.contains_key(base)
     };
 
     let mut locals_map_f64: FastMap<String, u32> = FastMap::default();
@@ -5608,12 +7067,24 @@ pub(crate) fn compile_ast_to_file_with_options(
         is_i32_type: &impl Fn(&str) -> bool,
     ) {
         match &s.kind {
+            StmtKind::LetTuple(names, _, init, ..) => {
+                if init.is_some() {
+                    for name in names {
+                        if !locals_map_f64.contains_key(name) && !locals_map_i32.contains_key(name)
+                        {
+                            locals_map_f64.insert(name.clone(), *local_count_f64);
+                            *local_count_f64 += 1;
+                        }
+                    }
+                }
+            }
             StmtKind::Let(name, init, _ann, ..) => {
                 if init.is_some() {
                     let inferred_struct_or_i32 = if let Some(init_expr) = init {
                         match &init_expr.kind {
                             ExprKind::StructLiteral(sname, ..) => Some(sname.clone()),
                             ExprKind::Literal(Value::Str(_)) => Some("string".to_string()),
+                            ExprKind::Array(_) => Some("[number]".to_string()),
                             ExprKind::Binary(l, TokenKind::Plus, r) => {
                                 let is_str_op = |ex: &Expr| match &ex.kind {
                                     ExprKind::Literal(Value::Str(_)) => true,
@@ -5824,12 +7295,20 @@ pub(crate) fn compile_ast_to_file_with_options(
         );
     }
 
+    if !locals_map_i32.contains_key("__adesh_for_idx") {
+        locals_map_i32.insert("__adesh_for_idx".to_string(), local_count_i32);
+        local_count_i32 += 1;
+    }
     if !locals_map_i32.contains_key("__scratch") {
         locals_map_i32.insert("__scratch".to_string(), local_count_i32);
         local_count_i32 += 1;
     }
     if !locals_map_i32.contains_key("__scratch_val") {
         locals_map_i32.insert("__scratch_val".to_string(), local_count_i32);
+        local_count_i32 += 1;
+    }
+    if !locals_map_i32.contains_key("__scratch_ptr") {
+        locals_map_i32.insert("__scratch_ptr".to_string(), local_count_i32);
         local_count_i32 += 1;
     }
     if !locals_map_f64.contains_key("__scratch_f64") {
@@ -5937,7 +7416,8 @@ pub(crate) fn compile_ast_to_file_with_options(
         matches!(
             base,
             "int" | "i32" | "i16" | "i8" | "u32" | "u16" | "u8" | "bool" | "string" | "String"
-        ) || struct_layouts.contains_key(base)
+        ) || wasm_type_is_array(&resolved)
+            || struct_layouts.contains_key(base)
     };
 
     let mut funcs_index_map: FastMap<String, (u32, Vec<u8>, Option<u8>)> = FastMap::default();
@@ -5983,9 +7463,18 @@ pub(crate) fn compile_ast_to_file_with_options(
     let mut funcs_ret_types: FastMap<String, String> = FastMap::default();
     for f in &func_defs {
         if let Some(rt) = &f.ret_type {
-            funcs_ret_types.insert(f.name.clone(), resolve_wasm_type(rt));
+            let resolved = resolve_wasm_type(rt);
+            let inferred = if resolved.eq_ignore_ascii_case("number") {
+                infer_wasm_return_type(f).unwrap_or(resolved)
+            } else {
+                resolved
+            };
+            funcs_ret_types.insert(f.name.clone(), inferred);
         }
     }
+    WASM_FN_RET.with(|cell| {
+        *cell.borrow_mut() = funcs_ret_types.clone();
+    });
     let mut async_fns: FastMap<String, bool> = FastMap::default();
     for f in &func_defs {
         if f.is_async {
@@ -5997,7 +7486,18 @@ pub(crate) fn compile_ast_to_file_with_options(
     fn eval_stmts_for_env(stmts: &[Stmt], var_values: &mut FastMap<String, Value>) {
         for s in stmts {
             match &s.kind {
+                StmtKind::Import { path, alias, .. } => {
+                    if super::compile_eval::is_collections_module_name(path)
+                        || super::compile_eval::is_collections_module_name(alias)
+                    {
+                        var_values.insert(
+                            alias.clone(),
+                            super::compile_eval::collections_module(),
+                        );
+                    }
+                }
                 StmtKind::Let(name, Some(init), ..) => {
+                    super::compile_eval::apply_call_effects(init, var_values);
                     if let Some(val) = expr_to_value_env(init, var_values) {
                         var_values.insert(name.clone(), val);
                     }
@@ -6015,7 +7515,22 @@ pub(crate) fn compile_ast_to_file_with_options(
                     }
                 }
                 StmtKind::ExprStmt(e) => {
+                    super::compile_eval::apply_call_effects(e, var_values);
                     match &e.kind {
+                        ExprKind::Set(target, field, rhs) => {
+                            if let ExprKind::Variable(tname) = &target.kind {
+                                if let Some(Value::Object(map)) = var_values.get(tname).cloned() {
+                                    let mut new_map = (*map).clone();
+                                    if let Some(v) = expr_to_value_env(rhs, var_values) {
+                                        new_map.insert(field.clone(), v);
+                                        var_values.insert(
+                                            tname.clone(),
+                                            Value::Object(std::sync::Arc::new(new_map)),
+                                        );
+                                    }
+                                }
+                            }
+                        }
                         ExprKind::Assign(name, rhs) => {
                             if let Some(val) = expr_to_value_env(rhs, var_values) {
                                 var_values.insert(name.clone(), val);
@@ -6051,6 +7566,23 @@ pub(crate) fn compile_ast_to_file_with_options(
                                                     .insert(tname.clone(), Value::Array(new_arr));
                                             }
                                         }
+                                    } else if let (Some(Value::Object(map)), Some(key_val), Some(v)) = (
+                                        var_values.get(tname).cloned(),
+                                        expr_to_value_env(idx, var_values),
+                                        expr_to_value_env(rhs, var_values),
+                                    ) {
+                                        let mut new_map = (*map).clone();
+                                        let key = match key_val {
+                                            Value::Str(s) => s,
+                                            other => crate::execution::runtime_core::format::fmt(
+                                                &other,
+                                            ),
+                                        };
+                                        new_map.insert(key, v);
+                                        var_values.insert(
+                                            tname.clone(),
+                                            Value::Object(std::sync::Arc::new(new_map)),
+                                        );
                                     }
                                 }
                             } else if let ExprKind::Variable(tname) = &lhs.kind {
@@ -6081,6 +7613,54 @@ pub(crate) fn compile_ast_to_file_with_options(
                 }
                 StmtKind::Block(inner) => {
                     eval_stmts_for_env(inner, var_values);
+                }
+                StmtKind::If {
+                    cond,
+                    then_branch,
+                    else_branch,
+                } => {
+                    if let Some(cv) = expr_to_value_env(cond, var_values) {
+                        let truthy = match cv {
+                            Value::Bool(b) => b,
+                            Value::Null => false,
+                            Value::Number(n) => n != 0.0,
+                            _ => true,
+                        };
+                        if truthy {
+                            eval_stmts_for_env(std::slice::from_ref(then_branch), var_values);
+                        } else if let Some(eb) = else_branch {
+                            eval_stmts_for_env(std::slice::from_ref(eb), var_values);
+                        }
+                    }
+                }
+                StmtKind::While { cond, body } => {
+                    let mut guard = 0;
+                    while guard < 10_000 {
+                        guard += 1;
+                        let Some(cv) = expr_to_value_env(cond, var_values) else {
+                            break;
+                        };
+                        let truthy = match cv {
+                            Value::Bool(b) => b,
+                            Value::Null => false,
+                            Value::Number(n) => n != 0.0,
+                            _ => true,
+                        };
+                        if !truthy {
+                            break;
+                        }
+                        eval_stmts_for_env(std::slice::from_ref(body), var_values);
+                    }
+                }
+                StmtKind::ForIn { name, iter, body } => {
+                    if let Some(Value::Array(items) | Value::Tuple(items)) =
+                        expr_to_value_env(iter, var_values)
+                    {
+                        for item in items {
+                            var_values.insert(name.clone(), item);
+                            eval_stmts_for_env(std::slice::from_ref(body), var_values);
+                        }
+                    }
                 }
                 StmtKind::TryCatch {
                     try_block,
@@ -6137,7 +7717,13 @@ pub(crate) fn compile_ast_to_file_with_options(
         for s in f.body.iter() {
             collect_all_wasm_strings_stmt(s, &mut strings, &mut cur_off, &fn_env);
             eval_stmts_for_env(std::slice::from_ref(s), &mut fn_env);
+            intern_wasm_env_strings(&fn_env, &mut strings, &mut cur_off);
         }
+    }
+    intern_wasm_env_strings(&var_values, &mut strings, &mut cur_off);
+    if !strings.iter().any(|(x, _)| x.is_empty()) {
+        strings.push(("".into(), cur_off));
+        cur_off += 1;
     }
     if !strings.iter().any(|(x, _)| x == " ") {
         strings.push((" ".into(), cur_off));
@@ -6308,11 +7894,24 @@ pub(crate) fn compile_ast_to_file_with_options(
             is_i32_type: &impl Fn(&str) -> bool,
         ) {
             match &s.kind {
+                StmtKind::LetTuple(names, _, init, ..) => {
+                    if init.is_some() {
+                        for name in names {
+                            f_locals_types.insert(name.clone(), "number".into());
+                            if !f_locals_f64.contains_key(name) && !f_locals_i32.contains_key(name)
+                            {
+                                f_locals_f64.insert(name.clone(), *f_local_count_f64 + pcount);
+                                *f_local_count_f64 += 1;
+                            }
+                        }
+                    }
+                }
                 StmtKind::Let(name, _init, _ann, ..) => {
                     let inferred_struct_or_i32 = if let Some(init_expr) = _init {
                         match &init_expr.kind {
                             ExprKind::StructLiteral(sname, ..) => Some(sname.clone()),
                             ExprKind::Literal(Value::Str(_)) => Some("string".to_string()),
+                            ExprKind::Array(_) => Some("[number]".to_string()),
                             ExprKind::Binary(l, TokenKind::Plus, r) => {
                                 let is_str_op = |ex: &Expr| match &ex.kind {
                                     ExprKind::Literal(Value::Str(_)) => true,
@@ -6546,9 +8145,13 @@ pub(crate) fn compile_ast_to_file_with_options(
                 &is_i32_type,
             );
         }
+        f_locals_i32.insert("__adesh_for_idx".to_string(), f_local_count_i32 + pcount);
+        f_local_count_i32 += 1;
         f_locals_i32.insert("__scratch".to_string(), f_local_count_i32 + pcount);
         f_local_count_i32 += 1;
         f_locals_i32.insert("__scratch_val".to_string(), f_local_count_i32 + pcount);
+        f_local_count_i32 += 1;
+        f_locals_i32.insert("__scratch_ptr".to_string(), f_local_count_i32 + pcount);
         f_local_count_i32 += 1;
 
         let async_plan = if f.is_async {
@@ -6577,6 +8180,9 @@ pub(crate) fn compile_ast_to_file_with_options(
             }
         }
 
+        WASM_FN_TYPES.with(|cell| {
+            *cell.borrow_mut() = f_locals_types.clone();
+        });
         let mut function_values = var_values.clone();
         for (name, _, _) in &f.params {
             function_values.remove(name.trim_start_matches("..."));
@@ -6623,6 +8229,9 @@ pub(crate) fn compile_ast_to_file_with_options(
             },
             async_fns: &async_fns,
             current_fn: Some(f.name.as_str()),
+            ctrl_stack: Vec::new(),
+            for_in_binding: None,
+            current_ret: ret_byte,
         };
 
         let mut fn_snapshots: Vec<FastMap<String, Value>> = Vec::with_capacity(f.body.len());
@@ -6716,6 +8325,9 @@ pub(crate) fn compile_ast_to_file_with_options(
         async_coro: None,
         async_fns: &async_fns,
         current_fn: None,
+        ctrl_stack: Vec::new(),
+        for_in_binding: None,
+        current_ret: None,
     };
     for (i, s) in prog.iter().enumerate() {
         match &s.kind {
@@ -6817,9 +8429,9 @@ pub(crate) fn compile_ast_to_file_with_options(
         max_pages,
         shared_mem,
     ));
-    if matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
-        bytes.extend(encode_global_section(heap_start));
-    }
+    // Env and WASI modules both publish the bump pointer so the Node loader
+    // can start JS `alloc`/`concat2` after the string data, not at 2048.
+    bytes.extend(encode_global_section(heap_start));
     let main_index = func_base + function_section_types.len() as u32;
     let cabi_realloc_idx = matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2)
         .then_some(wasi_abi.cabi_realloc);
@@ -6978,6 +8590,9 @@ fn wasm_arg_str(ctx: &CompilerContext, arg: Option<&Expr>, what: &str) -> Result
     match &a.kind {
         ExprKind::Literal(Value::Str(s)) => Ok(s.clone()),
         ExprKind::Variable(vname) => {
+            if ctx.locals_i32.contains_key(vname) || ctx.locals_f64.contains_key(vname) {
+                return Err(format!("{what} uses a runtime string"));
+            }
             if let Some((off, len)) = ctx.str_vars.get(vname) {
                 if let Some((s, _)) = ctx
                     .strings
@@ -7017,7 +8632,399 @@ fn emit_str_ptr_len(
     Ok(())
 }
 
-fn is_string_expr(e: &Expr, ctx: &CompilerContext) -> bool {
+fn expr_uses_runtime_binding(e: &Expr, ctx: &CompilerContext) -> bool {
+    match &e.kind {
+        ExprKind::Variable(name) => {
+            ctx.locals_f64.contains_key(name)
+                || ctx.locals_i32.contains_key(name)
+                || ctx.global_vars.contains_key(name)
+        }
+        ExprKind::Call(callee, args, _) => {
+            expr_uses_runtime_binding(callee, ctx)
+                || args.iter().any(|a| expr_uses_runtime_binding(a, ctx))
+        }
+        ExprKind::Binary(l, _, r) | ExprKind::Logical(l, _, r) => {
+            expr_uses_runtime_binding(l, ctx) || expr_uses_runtime_binding(r, ctx)
+        }
+        ExprKind::Unary(_, inner)
+        | ExprKind::Grouping(inner)
+        | ExprKind::NonNull(inner)
+        | ExprKind::Format(inner, _)
+        | ExprKind::Cast(inner, _)
+        | ExprKind::Await(inner) => expr_uses_runtime_binding(inner, ctx),
+        ExprKind::Get(target, _) | ExprKind::OptGet(target, _) => {
+            expr_uses_runtime_binding(target, ctx)
+        }
+        ExprKind::Index(target, idx) => {
+            expr_uses_runtime_binding(target, ctx) || expr_uses_runtime_binding(idx, ctx)
+        }
+        ExprKind::Conditional(c, t, f) => {
+            expr_uses_runtime_binding(c, ctx)
+                || expr_uses_runtime_binding(t, ctx)
+                || expr_uses_runtime_binding(f, ctx)
+        }
+        ExprKind::Assign(_, rhs) | ExprKind::AssignOp(_, _, rhs) => {
+            expr_uses_runtime_binding(rhs, ctx)
+        }
+        _ => false,
+    }
+}
+
+fn emit_wasm_runtime_concat(
+    args: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    if args.is_empty() {
+        let off = wasm_string_offset("", ctx);
+        emit_i32_const(out, off as i32);
+        return Ok(());
+    }
+    let ptr_slot = *ctx
+        .locals_i32
+        .get("__scratch_ptr")
+        .ok_or("no __scratch_ptr")?;
+    let len_slot = *ctx.locals_i32.get("__scratch").ok_or("no __scratch")?;
+    let next_len_slot = *ctx
+        .locals_i32
+        .get("__scratch_val")
+        .ok_or("no __scratch_val")?;
+    let next_ptr_slot = *ctx
+        .locals_i32
+        .get("__adesh_for_idx")
+        .ok_or("no __adesh_for_idx")?;
+    emit_wasm_expr_as_str_ptr_len(&args[0], out, ctx)?;
+    out.push(0x21);
+    write_u32_leb(len_slot, out);
+    out.push(0x21);
+    write_u32_leb(ptr_slot, out);
+    for arg in args.iter().skip(1) {
+        // Number-to-string conversion reuses the scratch locals, so spill the
+        // running concat pointer and length across the next part.
+        emit_i32_const(out, 24);
+        out.push(0x20);
+        write_u32_leb(ptr_slot, out);
+        emit_i32_store_to_slot_from_stack_value(out);
+        emit_i32_const(out, 28);
+        out.push(0x20);
+        write_u32_leb(len_slot, out);
+        emit_i32_store_to_slot_from_stack_value(out);
+        emit_wasm_expr_as_str_ptr_len(arg, out, ctx)?;
+        out.push(0x21);
+        write_u32_leb(next_len_slot, out);
+        out.push(0x21);
+        write_u32_leb(next_ptr_slot, out);
+        emit_i32_load_slot(out, 24);
+        out.push(0x21);
+        write_u32_leb(ptr_slot, out);
+        emit_i32_load_slot(out, 28);
+        out.push(0x21);
+        write_u32_leb(len_slot, out);
+        out.push(0x20);
+        write_u32_leb(ptr_slot, out);
+        out.push(0x20);
+        write_u32_leb(len_slot, out);
+        out.push(0x20);
+        write_u32_leb(next_ptr_slot, out);
+        out.push(0x20);
+        write_u32_leb(next_len_slot, out);
+        emit_call(out, ctx.concat2_idx);
+        out.push(0x21);
+        write_u32_leb(ptr_slot, out);
+        out.push(0x20);
+        write_u32_leb(len_slot, out);
+        out.push(0x20);
+        write_u32_leb(next_len_slot, out);
+        out.push(0x6A);
+        out.push(0x21);
+        write_u32_leb(len_slot, out);
+        // concat2 does not NUL-terminate; strlen and later prints need it.
+        out.push(0x20);
+        write_u32_leb(ptr_slot, out);
+        out.push(0x20);
+        write_u32_leb(len_slot, out);
+        out.push(0x6A);
+        emit_i32_const(out, 0);
+        out.push(0x3A);
+        out.push(0x00);
+        out.push(0x00);
+    }
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    Ok(())
+}
+
+fn emit_wasm_expr_as_str_ptr_len(
+    arg: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    let concat_call = matches!(
+        &arg.kind,
+        ExprKind::Call(callee, _, _)
+            if matches!(&callee.kind, ExprKind::Variable(n) if n == "concat" || n == "str_concat")
+    );
+    if is_string_expr(arg, ctx)
+        || matches!(&arg.kind, ExprKind::Literal(Value::Str(_)))
+        || concat_call
+        || matches!(&arg.kind, ExprKind::Binary(_, TokenKind::Plus, _)) && is_string_expr(arg, ctx)
+    {
+        return emit_expr_str_ptr_len(out, ctx, Some(arg), "concat");
+    }
+    if matches!(&arg.kind, ExprKind::Literal(Value::Bool(true))) {
+        return emit_str_ptr_len(out, ctx, "true", "concat");
+    }
+    if matches!(&arg.kind, ExprKind::Literal(Value::Bool(false))) {
+        return emit_str_ptr_len(out, ctx, "false", "concat");
+    }
+    gen_expr_f64(arg, out, ctx)?;
+    emit_wasm_f64_decimal_ptr_len(out, ctx)
+}
+
+fn emit_wasm_f64_decimal_ptr_len(
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    let n_slot = *ctx
+        .locals_f64
+        .get("__scratch_f64")
+        .ok_or("no __scratch_f64")?;
+    let ptr_slot = *ctx
+        .locals_i32
+        .get("__scratch_ptr")
+        .ok_or("no __scratch_ptr")?;
+    let len_slot = *ctx.locals_i32.get("__scratch").ok_or("no __scratch")?;
+    let dig_slot = *ctx
+        .locals_i32
+        .get("__scratch_val")
+        .ok_or("no __scratch_val")?;
+    out.push(0x21);
+    write_u32_leb(n_slot, out);
+    emit_i32_const(out, 32);
+    emit_call(out, ctx.alloc_idx);
+    out.push(0x21);
+    write_u32_leb(ptr_slot, out);
+    emit_i32_const(out, 0);
+    out.push(0x21);
+    write_u32_leb(len_slot, out);
+
+    // Negative sign.
+    out.push(0x20);
+    write_u32_leb(n_slot, out);
+    out.push(0x44);
+    out.extend(&0.0f64.to_bits().to_le_bytes());
+    out.push(0x63); // f64.lt
+    out.push(0x04);
+    out.push(0x40);
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    emit_i32_const(out, b'-' as i32);
+    out.push(0x3A);
+    out.push(0x00);
+    out.push(0x00);
+    emit_i32_const(out, 1);
+    out.push(0x21);
+    write_u32_leb(len_slot, out);
+    out.push(0x20);
+    write_u32_leb(n_slot, out);
+    out.push(0x9A);
+    out.push(0x21);
+    write_u32_leb(n_slot, out);
+    out.push(0x0B);
+
+    out.push(0x20);
+    write_u32_leb(n_slot, out);
+    out.push(0xFC);
+    out.push(0x02); // i32.trunc_sat_f64_s
+    out.push(0x21);
+    write_u32_leb(dig_slot, out);
+
+    out.push(0x20);
+    write_u32_leb(dig_slot, out);
+    out.push(0x45);
+    out.push(0x04);
+    out.push(0x40);
+    // zero
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    out.push(0x20);
+    write_u32_leb(len_slot, out);
+    out.push(0x6A);
+    emit_i32_const(out, b'0' as i32);
+    out.push(0x3A);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x20);
+    write_u32_leb(len_slot, out);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    out.push(0x21);
+    write_u32_leb(len_slot, out);
+    out.push(0x05);
+    // ptr[15] = 0 reverse count
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    emit_i32_const(out, 15);
+    out.push(0x6A);
+    emit_i32_const(out, 0);
+    out.push(0x3A);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x02);
+    out.push(0x40);
+    out.push(0x03);
+    out.push(0x40);
+    out.push(0x20);
+    write_u32_leb(dig_slot, out);
+    out.push(0x45);
+    out.push(0x0D);
+    write_u32_leb(1, out);
+    // dst = ptr+16+count
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    emit_i32_const(out, 16);
+    out.push(0x6A);
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    emit_i32_const(out, 15);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x6A);
+    // value = '0' + n%10
+    out.push(0x20);
+    write_u32_leb(dig_slot, out);
+    emit_i32_const(out, 10);
+    out.push(0x6F);
+    emit_i32_const(out, b'0' as i32);
+    out.push(0x6A);
+    out.push(0x3A);
+    out.push(0x00);
+    out.push(0x00);
+    // count++
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    emit_i32_const(out, 15);
+    out.push(0x6A);
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    emit_i32_const(out, 15);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    out.push(0x3A);
+    out.push(0x00);
+    out.push(0x00);
+    // n /= 10
+    out.push(0x20);
+    write_u32_leb(dig_slot, out);
+    emit_i32_const(out, 10);
+    out.push(0x6D);
+    out.push(0x21);
+    write_u32_leb(dig_slot, out);
+    out.push(0x0C);
+    write_u32_leb(0, out);
+    out.push(0x0B);
+    out.push(0x0B);
+    // copy reversed digits after sign; sign length is current len_slot
+    emit_i32_const(out, 0);
+    out.push(0x21);
+    write_u32_leb(dig_slot, out);
+    out.push(0x02);
+    out.push(0x40);
+    out.push(0x03);
+    out.push(0x40);
+    out.push(0x20);
+    write_u32_leb(dig_slot, out);
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    emit_i32_const(out, 15);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x4F);
+    out.push(0x0D);
+    write_u32_leb(1, out);
+    // dst = ptr + sign + i
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    out.push(0x20);
+    write_u32_leb(len_slot, out);
+    out.push(0x6A);
+    out.push(0x20);
+    write_u32_leb(dig_slot, out);
+    out.push(0x6A);
+    // src = ptr+16+(count-1-i)
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    emit_i32_const(out, 16);
+    out.push(0x6A);
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    emit_i32_const(out, 15);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x6A);
+    emit_i32_const(out, 1);
+    out.push(0x6B);
+    out.push(0x20);
+    write_u32_leb(dig_slot, out);
+    out.push(0x6B);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x3A);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x20);
+    write_u32_leb(dig_slot, out);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    out.push(0x21);
+    write_u32_leb(dig_slot, out);
+    out.push(0x0C);
+    write_u32_leb(0, out);
+    out.push(0x0B);
+    out.push(0x0B);
+    out.push(0x20);
+    write_u32_leb(len_slot, out);
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    emit_i32_const(out, 15);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x6A);
+    out.push(0x21);
+    write_u32_leb(len_slot, out);
+    out.push(0x0B);
+
+    // NUL terminate
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    out.push(0x20);
+    write_u32_leb(len_slot, out);
+    out.push(0x6A);
+    emit_i32_const(out, 0);
+    out.push(0x3A);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x20);
+    write_u32_leb(ptr_slot, out);
+    out.push(0x20);
+    write_u32_leb(len_slot, out);
+    Ok(())
+}
+
+pub(super) fn is_string_expr(e: &Expr, ctx: &CompilerContext) -> bool {
     match &e.kind {
         ExprKind::Literal(Value::Str(_)) => true,
         ExprKind::Variable(v) => {
@@ -7029,7 +9036,47 @@ fn is_string_expr(e: &Expr, ctx: &CompilerContext) -> bool {
         }
         ExprKind::Binary(l, TokenKind::Plus, r) => is_string_expr(l, ctx) || is_string_expr(r, ctx),
         ExprKind::Grouping(i) | ExprKind::NonNull(i) => is_string_expr(i, ctx),
-        ExprKind::Call(callee, _, _) => {
+        ExprKind::Get(target, field) => matches!(
+            expr_to_value_env(target, ctx.var_values),
+            Some(Value::Object(map)) if matches!(map.get(field), Some(Value::Str(_)))
+        ),
+        ExprKind::Index(target, idx) => {
+            match (
+                expr_to_value_env(target, ctx.var_values),
+                expr_to_value_env(idx, ctx.var_values),
+            ) {
+                (Some(Value::Array(arr) | Value::Tuple(arr)), Some(idx_val)) => {
+                    let i = idx_val.as_f64().unwrap_or(0.0) as usize;
+                    matches!(arr.get(i), Some(Value::Str(_)))
+                }
+                _ => false,
+            }
+        }
+        ExprKind::Call(callee, args, _) => {
+            if let ExprKind::Get(target, method) = &callee.kind {
+                if let ExprKind::Variable(recv) = &target.kind {
+                    if super::collections_rt::collection_kind(recv, ctx).is_some()
+                        && matches!(
+                            method.as_str(),
+                            "popFront" | "popBack" | "pop" | "get"
+                        )
+                        && ctx
+                            .locals_types
+                            .get(recv)
+                            .is_some_and(|t| t.ends_with(":str"))
+                    {
+                        return true;
+                    }
+                }
+            }
+            if let Some(Value::Str(_)) = expr_to_value_env(e, ctx.var_values) {
+                return true;
+            }
+            if super::compile_eval::eval_call(callee, args, ctx.var_values)
+                .is_some_and(|(_, v)| matches!(v, Value::Str(_)))
+            {
+                return true;
+            }
             if let ExprKind::Variable(n) = &callee.kind {
                 if matches!(
                     n.as_str(),
@@ -7109,6 +9156,13 @@ fn emit_i32_load_slot(out: &mut Vec<u8>, slot: i32) {
     emit_i32_const(out, slot);
     out.push(0x28); // i32.load
     out.push(0x02);
+    out.push(0x00);
+}
+
+fn emit_i32_load_slot_f64(out: &mut Vec<u8>, slot: i32) {
+    emit_i32_const(out, slot);
+    out.push(0x2B); // f64.load
+    out.push(0x03);
     out.push(0x00);
 }
 
@@ -9383,9 +11437,10 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
       }},
       alloc: (len) => {{ const p = heap; heap += len; return p; }},
       concat2: (p1,l1,p2,l2) => {{
-        const out = heap; heap += (l1+l2);
+        const out = heap; heap += (l1+l2+1);
         new Uint8Array(memory.buffer, out, l1).set(new Uint8Array(memory.buffer, p1, l1));
         new Uint8Array(memory.buffer, out+l1, l2).set(new Uint8Array(memory.buffer, p2, l2));
+        new Uint8Array(memory.buffer, out+l1+l2, 1)[0] = 0;
         return out;
       }},
       file_write_str: (fptr, flen, sptr, slen) => {{
@@ -9476,6 +11531,9 @@ pub fn write_js_loader(wasm_out: &Path, js_out: &Path) -> Result<(), LangError> 
   }};
   const {{ instance }} = await WebAssembly.instantiate(bytes, imports);
   memory = instance.exports.memory;
+  if (instance.exports.__heap) {{
+    heap = instance.exports.__heap.value;
+  }}
   const runMain = instance.exports.main;
   if (typeof WebAssembly.promising === 'function' && imports.env.__jspiWrapped) {{
     await WebAssembly.promising(runMain)();

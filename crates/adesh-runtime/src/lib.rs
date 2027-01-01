@@ -217,6 +217,8 @@ pub enum RuntimeValue {
     I32(i32),
     I64(i64),
     I128(i128),
+    /// Arbitrary-precision integer written with an `n` suffix.
+    BigInt(i128),
     F32(f32),
     F64(f64),
     Array(SharedVec),
@@ -246,6 +248,110 @@ pub enum RuntimeValue {
         count: usize,
         cap: usize,
     },
+}
+
+/// Byte size of an array using the same inferred layout as the interpreter:
+/// metadata plus `len * element_size` for the narrowest type that holds every element.
+fn dynamic_array_sizeof(arr: &[RuntimeValue]) -> usize {
+    let (elem_size, metadata) = infer_array_layout(arr);
+    metadata + arr.len() * elem_size
+}
+
+fn infer_array_layout(values: &[RuntimeValue]) -> (usize, usize) {
+    if values.is_empty() {
+        return (8, 24);
+    }
+    let mut any_non_number = false;
+    let mut any_float = false;
+    let mut all_f32 = true;
+    let mut min_signed: Option<i128> = None;
+    let mut max_signed: Option<i128> = None;
+    let mut max_unsigned: Option<u128> = None;
+    for value in values {
+        match value {
+            RuntimeValue::Float(n) | RuntimeValue::F64(n) => {
+                any_float = true;
+                if (*n as f32 as f64) != *n {
+                    all_f32 = false;
+                }
+            }
+            RuntimeValue::F32(n) => {
+                any_float = true;
+                let n64 = *n as f64;
+                if (n64 as f32 as f64) != n64 {
+                    all_f32 = false;
+                }
+            }
+            RuntimeValue::Int(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
+            RuntimeValue::I8(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
+            RuntimeValue::I16(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
+            RuntimeValue::I32(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
+            RuntimeValue::I64(n) => note_int(*n as i128, &mut min_signed, &mut max_signed, &mut max_unsigned),
+            RuntimeValue::U8(n) => note_uint(*n as u128, &mut max_unsigned),
+            RuntimeValue::U16(n) => note_uint(*n as u128, &mut max_unsigned),
+            RuntimeValue::U32(n) => note_uint(*n as u128, &mut max_unsigned),
+            RuntimeValue::U64(n) => note_uint(*n as u128, &mut max_unsigned),
+            RuntimeValue::I128(n) => {
+                note_int(*n, &mut min_signed, &mut max_signed, &mut max_unsigned)
+            }
+            RuntimeValue::U128(n) => note_uint(*n, &mut max_unsigned),
+            _ => any_non_number = true,
+        }
+    }
+    if any_non_number {
+        return (8, 24);
+    }
+    if any_float {
+        return if all_f32 { (4, 16) } else { (8, 24) };
+    }
+    if min_signed.is_some() {
+        let min_v = min_signed.unwrap_or(0);
+        let max_v = max_signed
+            .unwrap_or(min_v)
+            .max(max_unsigned.unwrap_or(0) as i128);
+        if min_v >= i8::MIN as i128 && max_v <= i8::MAX as i128 {
+            (1, 16)
+        } else if min_v >= i16::MIN as i128 && max_v <= i16::MAX as i128 {
+            (2, 16)
+        } else if min_v >= i32::MIN as i128 && max_v <= i32::MAX as i128 {
+            (4, 16)
+        } else if min_v >= i64::MIN as i128 && max_v <= i64::MAX as i128 {
+            (8, 24)
+        } else {
+            (16, 24)
+        }
+    } else {
+        let max_u = max_unsigned.unwrap_or(0);
+        if max_u <= u8::MAX as u128 {
+            (1, 16)
+        } else if max_u <= u16::MAX as u128 {
+            (2, 16)
+        } else if max_u <= u32::MAX as u128 {
+            (4, 16)
+        } else if max_u <= u64::MAX as u128 {
+            (8, 24)
+        } else {
+            (16, 24)
+        }
+    }
+}
+
+fn note_int(
+    i: i128,
+    min_signed: &mut Option<i128>,
+    max_signed: &mut Option<i128>,
+    max_unsigned: &mut Option<u128>,
+) {
+    if i < 0 {
+        *min_signed = Some(min_signed.map_or(i, |m| m.min(i)));
+        *max_signed = Some(max_signed.map_or(i, |m| m.max(i)));
+    } else {
+        note_uint(i as u128, max_unsigned);
+    }
+}
+
+fn note_uint(u: u128, max_unsigned: &mut Option<u128>) {
+    *max_unsigned = Some(max_unsigned.map_or(u, |m| m.max(u)));
 }
 
 /// Compact word-packed bitset representation.
@@ -429,6 +535,7 @@ fn variant_index(v: &RuntimeValue) -> u8 {
         RuntimeValue::I32(_) => 13,
         RuntimeValue::I64(_) => 14,
         RuntimeValue::I128(_) => 15,
+        RuntimeValue::BigInt(_) => 35,
         RuntimeValue::F32(_) => 16,
         RuntimeValue::F64(_) => 17,
         RuntimeValue::Array(_) => 18,
@@ -571,6 +678,7 @@ impl RuntimeValue {
             RuntimeValue::I32(n) => n.to_string(),
             RuntimeValue::I64(n) => n.to_string(),
             RuntimeValue::I128(n) => n.to_string(),
+            RuntimeValue::BigInt(n) => n.to_string(),
             RuntimeValue::F32(n) => float_text(*n),
             RuntimeValue::F64(n) => float_text(*n),
             RuntimeValue::Array(arr) => {
@@ -723,6 +831,7 @@ impl RuntimeValue {
             RuntimeValue::I16(_) => "i16",
             RuntimeValue::I8(_) => "i8",
             RuntimeValue::I128(_) => "i128",
+            RuntimeValue::BigInt(_) => "bigint",
             RuntimeValue::U64(_) => "u64",
             RuntimeValue::U32(_) => "u32",
             RuntimeValue::U16(_) => "u16",
@@ -751,6 +860,10 @@ impl RuntimeValue {
     }
 
     pub fn size_of_value(&self) -> usize {
+        self.size_of_value_inner()
+    }
+
+    fn size_of_value_inner(&self) -> usize {
         match self {
             RuntimeValue::Null => 0,
             RuntimeValue::Bool(_) | RuntimeValue::U8(_) | RuntimeValue::I8(_) => 1,
@@ -787,9 +900,9 @@ impl RuntimeValue {
             | RuntimeValue::Function(_)
             | RuntimeValue::ArcCell(_)
             | RuntimeValue::Closure(_) => 8,
-            RuntimeValue::U128(_) | RuntimeValue::I128(_) => 16,
+            RuntimeValue::U128(_) | RuntimeValue::I128(_) | RuntimeValue::BigInt(_) => 16,
             RuntimeValue::String(s) => s.len(),
-            RuntimeValue::Array(arr) => 24 + arr.iter().map(|v| v.size_of_value()).sum::<usize>(),
+            RuntimeValue::Array(arr) => dynamic_array_sizeof(arr),
             RuntimeValue::Tuple(tup) => 24 + tup.iter().map(|v| v.size_of_value()).sum::<usize>(),
             RuntimeValue::Set(set) => 24 + set.iter().map(|v| v.size_of_value()).sum::<usize>(),
             RuntimeValue::Object(obj) => {
@@ -842,6 +955,8 @@ impl RuntimeValue {
             RuntimeValue::U32(u) => Some(*u as i64),
             RuntimeValue::U16(u) => Some(*u as i64),
             RuntimeValue::U8(u) => Some(*u as i64),
+            RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => i64::try_from(*n).ok(),
+            RuntimeValue::U128(n) => i64::try_from(*n).ok(),
             RuntimeValue::Float(f) | RuntimeValue::F64(f) => Some(*f as i64),
             RuntimeValue::F32(f) => Some(*f as i64),
             RuntimeValue::Bool(b) => Some(if *b { 1 } else { 0 }),
@@ -861,6 +976,8 @@ impl RuntimeValue {
             RuntimeValue::U32(u) => Some(*u as f64),
             RuntimeValue::U16(u) => Some(*u as f64),
             RuntimeValue::U8(u) => Some(*u as f64),
+            RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => Some(*n as f64),
+            RuntimeValue::U128(n) => Some(*n as f64),
             _ => None,
         }
     }
@@ -2314,7 +2431,10 @@ fn pretty_print_inner(
         RuntimeValue::I32(n) => print_typed_num(output, n, "i32", options),
         RuntimeValue::I64(n) => print_typed_num(output, n, "i64", options),
         RuntimeValue::I128(n) => print_typed_num(output, n, "i128", options),
-        RuntimeValue::F32(n) => print_typed_num(output, &ShownFloat(*n), "f32", options),
+        RuntimeValue::BigInt(n) => {
+            let _ = write!(output, "{n}");
+        }
+            RuntimeValue::F32(n) => print_typed_num(output, &ShownFloat(*n), "f32", options),
         RuntimeValue::F64(n) => print_typed_num(output, &ShownFloat(*n), "f64", options),
         RuntimeValue::Array(arr) => {
             if arr.is_empty() {
@@ -3004,6 +3124,20 @@ pub extern "C" fn aot_unbox_untyped(handle: u64) -> u64 {
     }
 }
 
+/// The word an untyped function returns. A plain `Int` can travel as its
+/// number. A fixed-width integer keeps its handle so `typeof` still sees the
+/// declared width.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_keep_typed_word(value: u64) -> u64 {
+    if !is_handle_tagged(value) {
+        return value;
+    }
+    ffi_guard(|| match aot_get_value(value) {
+        Some(RuntimeValue::Int(n)) if !looks_like_handle(n as u64) => n as u64,
+        _ => value,
+    })
+}
+
 /// The machine word of an integer, boolean or character.
 pub fn scalar_word(value: &RuntimeValue) -> Option<u64> {
     Some(match *value {
@@ -3015,6 +3149,9 @@ pub fn scalar_word(value: &RuntimeValue) -> Option<u64> {
         RuntimeValue::U32(u) => u64::from(u),
         RuntimeValue::U16(u) => u64::from(u),
         RuntimeValue::U8(u) => u64::from(u),
+        // Explicit integer casts wrap. The low 64 bits are the word a later
+        // mask uses; `300n as u8` is 44, not a range error.
+        RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => n as u64,
         RuntimeValue::Bool(b) => u64::from(b),
         RuntimeValue::Char(c) => c as u64,
         _ => return None,
@@ -3393,7 +3530,18 @@ pub extern "C" fn aot_make_i32(value: i64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_make_i64(value: i64) -> u64 {
-    aot_store_value(RuntimeValue::Int(value))
+    aot_store_value(RuntimeValue::I64(value))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_make_u128(lo: u64, hi: u64) -> u64 {
+    aot_store_value(RuntimeValue::U128(((hi as u128) << 64) | lo as u128))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_make_i128(lo: u64, hi: u64) -> u64 {
+    let bits = ((hi as u128) << 64) | lo as u128;
+    aot_store_value(RuntimeValue::I128(bits as i128))
 }
 
 #[unsafe(no_mangle)]
@@ -4131,7 +4279,7 @@ fn integer_index(index: &RuntimeValue) -> Result<i128, &'static str> {
             }
         }
         RuntimeValue::Bool(_) => Err(ERR_INDEX_NOT_INTEGER),
-        RuntimeValue::I128(n) => Ok(*n),
+        RuntimeValue::I128(n) | RuntimeValue::BigInt(n) => Ok(*n),
         RuntimeValue::U128(n) => Ok(i128::try_from(*n).unwrap_or(i128::MAX)),
         _ => index.as_i64().map(i128::from).ok_or(ERR_INDEX_NOT_INTEGER),
     }
@@ -4669,11 +4817,7 @@ fn wide_int(handle: u64) -> i128 {
 
 fn wide_int_result(value: Option<i128>) -> u64 {
     let value = value.unwrap_or_else(|| wide_int_limit());
-    // Fields and elements without a static type are read as 64-bit integers.
-    aot_store_value(match i64::try_from(value) {
-        Ok(small) => RuntimeValue::Int(small),
-        Err(_) => RuntimeValue::I128(value),
-    })
+    aot_store_value(RuntimeValue::BigInt(value))
 }
 
 /// # Safety
@@ -4681,11 +4825,16 @@ fn wide_int_result(value: Option<i128>) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn aot_bigint_from_str(digits: *const c_char) -> u64 {
     if digits.is_null() {
-        return wide_int_result(Some(0));
+        return aot_store_value(RuntimeValue::BigInt(0));
     }
     // SAFETY: the caller passes a NUL-terminated literal.
     let text = unsafe { std::ffi::CStr::from_ptr(digits) };
-    wide_int_result(text.to_str().ok().and_then(|s| s.trim().parse().ok()))
+    let parsed = text
+        .to_str()
+        .ok()
+        .and_then(|s| s.trim().parse::<i128>().ok())
+        .unwrap_or_else(|| wide_int_limit());
+    aot_store_value(RuntimeValue::BigInt(parsed))
 }
 
 #[unsafe(no_mangle)]
@@ -6054,6 +6203,7 @@ pub extern "C" fn aot_typeof(handle: u64) -> *const c_char {
         "i32" => c"i32".as_ptr(),
         "i64" => c"i64".as_ptr(),
         "i128" => c"i128".as_ptr(),
+        "bigint" => c"bigint".as_ptr(),
         "f32" => c"f32".as_ptr(),
         "f64" => c"f64".as_ptr(),
         "bool" => c"boolean".as_ptr(),

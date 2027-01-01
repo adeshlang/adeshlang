@@ -233,11 +233,9 @@ impl Exec {
         // Check pure recursion memoization cache for single-argument numerical functions
         let memo_key = if args.len() == 1 && !u.name.is_empty() && u.name != "<anon>" {
             match &args[0] {
+                // Only a bare number is memoized. A fixed-width argument such
+                // as `1u32` must not reuse the result cached for `1i64`.
                 Value::Number(n) if n.fract() == 0.0 => Some(*n as i64),
-                Value::I64(n) => Some(*n),
-                Value::I32(n) => Some(*n as i64),
-                Value::U64(n) if *n <= i64::MAX as u64 => Some(*n as i64),
-                Value::U32(n) => Some(*n as i64),
                 _ => None,
             }
         } else {

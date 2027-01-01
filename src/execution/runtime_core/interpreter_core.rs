@@ -166,6 +166,15 @@ pub(in crate::execution::runtime_core) fn cast_value(val: Value, target_ty: &str
         Float(f64),
     }
     let input = match &val {
+        // A whole Number is an integer literal. Integer casts wrap; only
+        // explicit floats saturate, matching the native engines.
+        Value::Number(n) if n.is_finite() && n.fract() == 0.0 && *n >= i128::MIN as f64 && *n <= u128::MAX as f64 => {
+            if *n < 0.0 {
+                NumInput::Signed(*n as i128)
+            } else {
+                NumInput::Unsigned(*n as u128)
+            }
+        }
         Value::Number(n) => NumInput::Float(*n),
         Value::F32(n) => NumInput::Float(*n as f64),
         Value::F64(n) => NumInput::Float(*n),
@@ -179,6 +188,22 @@ pub(in crate::execution::runtime_core) fn cast_value(val: Value, target_ty: &str
         Value::I32(n) => NumInput::Signed(*n as i128),
         Value::I64(n) => NumInput::Signed(*n as i128),
         Value::I128(n) => NumInput::Signed(*n),
+        Value::BigInt(n) => {
+            use num_traits::ToPrimitive;
+            if let Some(v) = n.to_i128() {
+                NumInput::Signed(v)
+            } else if let Some(v) = n.to_u128() {
+                NumInput::Unsigned(v)
+            } else {
+                // Wider than 128 bits: keep the low bits so the cast wraps.
+                let bytes = n.to_signed_bytes_le();
+                let mut low = 0u128;
+                for (i, byte) in bytes.iter().take(16).enumerate() {
+                    low |= u128::from(*byte) << (8 * i);
+                }
+                NumInput::Unsigned(low)
+            }
+        }
         Value::Bool(b) => NumInput::Unsigned(if *b { 1 } else { 0 }),
         _ => return val,
     };
@@ -18529,11 +18554,10 @@ impl Interpreter {
             && u.params.iter().all(|(_, _, typ)| typ.is_none())
         {
             match &args[0] {
+                // Only a bare number is memoized. `id(1u32)` and `id(1i64)`
+                // are different values even though both equal 1, and a cache
+                // keyed by the integer alone returned the first call's type.
                 Value::Number(n) if n.fract() == 0.0 => Some(*n as i64),
-                Value::I64(n) => Some(*n),
-                Value::I32(n) => Some(*n as i64),
-                Value::U64(n) if *n <= i64::MAX as u64 => Some(*n as i64),
-                Value::U32(n) => Some(*n as i64),
                 _ => None,
             }
         } else {

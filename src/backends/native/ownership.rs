@@ -2229,6 +2229,11 @@ impl<'a> FunctionLoweringContext<'a> {
         } else {
             self.emit_global_store(&symbol, value, is_tls);
         }
+        if self.scope.unannotated_globals.contains(name)
+            && let Some(assigned) = value_ty
+        {
+            self.global_type_override.insert(name.to_string(), assigned);
+        }
     }
 
     /// Lower the declaration of a module variable.
