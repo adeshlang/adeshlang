@@ -161,14 +161,29 @@ fn archive_candidates<'a, D>(
 
 fn read_member<D: AsRef<[u8]>>(
     member: &crate::archive::ar::ArchiveMember<D>,
+    strip_debug: bool,
     target: &crate::target::Target,
 ) -> LinkResult<ObjectFile> {
-    crate::object::reader::ObjectReader::read_from_memory(
+    let object = crate::object::reader::ObjectReader::read_from_memory(
         member.data.as_ref(),
         std::path::Path::new(&member.name),
         target,
         0,
-    )
+    )?;
+    Ok(prepare_member(object, strip_debug))
+}
+
+// Release validated DWARF before a parallel read-ahead batch is queued.
+// Otherwise every worker retains all debug relocations until resolution.
+fn prepare_member(mut object: ObjectFile, strip_debug: bool) -> ObjectFile {
+    if strip_debug && object.target.format == crate::target::ObjectFormat::Elf {
+        crate::debug::DebugProcessor::strip_debug_sections(
+            std::slice::from_mut(&mut object),
+            false,
+            true,
+        );
+    }
+    object
 }
 
 impl SymbolResolver {
@@ -303,7 +318,7 @@ impl SymbolResolver {
                     let bytes: usize = wanted.iter().map(|&m_idx| ar.members[m_idx].size).sum();
                     if wanted.len() > 1 && bytes >= 64 * 1024 {
                         let read = crate::parallel::map(&wanted, |&m_idx| {
-                            read_member(&ar.members[m_idx], target)
+                            read_member(&ar.members[m_idx], strip_debug, target)
                         });
                         for (m_idx, object) in wanted.into_iter().zip(read) {
                             read_ahead.insert((ar_idx, m_idx), object);
@@ -329,29 +344,17 @@ impl SymbolResolver {
                             extracted_members.insert((ar_idx, m_idx));
                             let member = &ar.members[m_idx];
                             let mut member_obj = if let Some(ref o) = member.obj {
-                                o.clone()
+                                prepare_member(o.clone(), strip_debug)
                             } else if let Some(object) = read_ahead.remove(&(ar_idx, m_idx)) {
                                 object?
                             } else {
-                                read_member(member, target)?
+                                read_member(member, strip_debug, target)?
                             };
                             // Archive members are pre-parsed with a
                             // placeholder file index; every embedded
                             // (file, index) pair must be re-stamped to the
                             // slot this member now occupies, or precise
                             // relocation resolution consults the wrong object.
-                            // ELF archive objects are extracted after the initial strip
-                            // pass. Discard their validated DWARF before retaining
-                            // the object and walking relocations during layout.
-                            if strip_debug
-                                && member_obj.target.format == crate::target::ObjectFormat::Elf
-                            {
-                                crate::debug::DebugProcessor::strip_debug_sections(
-                                    std::slice::from_mut(&mut member_obj),
-                                    false,
-                                    true,
-                                );
-                            }
                             member_obj.reassign_file_index(objects.len());
                             member_obj.is_archive_member = true;
                             member_obj.archive_name = Some(ar.path.display().to_string());

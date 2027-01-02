@@ -979,3 +979,39 @@ fn stripping_debug_preserves_relocation_and_section_indices() {
     assert_eq!(symbol.section_index, Some(1));
     obj.validate().unwrap();
 }
+
+#[test]
+fn elf64_packs_read_only_data_but_page_aligns_writable_data() {
+    for triple in [
+        "x86_64-linux",
+        "aarch64-unknown-linux-gnu",
+        "riscv64-unknown-linux-gnu",
+    ] {
+        let dir = tempdir().unwrap();
+        let target = Target::from_triple(triple).unwrap();
+        let input = dir.path().join("input.o");
+        let mut obj = ObjectFile::new(input.clone(), target.clone(), 0);
+        obj.add_section(Section::new_code(".text", vec![1; 8], 16));
+        obj.add_section(Section::new_data(".rodata", vec![2; 8], false, 32));
+        obj.add_section(Section::new_data(".data", vec![3; 8], true, 8));
+        obj.add_symbol(Symbol::new_defined(
+            "_start",
+            SymbolBinding::Global,
+            SymbolType::Function,
+            0,
+            0,
+            8,
+            0,
+        ));
+        ObjectWriter::write_to_file(&obj, &input).unwrap();
+        let output = dir.path().join("program");
+        let mut config = LinkConfig::new(output.clone(), target.clone());
+        config.gc_sections = false;
+        Linker::link(&[input], config).unwrap();
+        let parsed = ElfReader::read(&std::fs::read(&output).unwrap(), &output, 0).unwrap();
+        let va = |name| parsed.find_section(name).unwrap().virtual_address;
+        assert_eq!(va(".rodata"), va(".text") + 32, "{triple}");
+        assert_eq!(va(".data") % target.page_size, 0);
+        assert!(va(".data") >= va(".rodata") + 8);
+    }
+}

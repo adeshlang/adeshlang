@@ -536,7 +536,6 @@ impl ElfReader {
         }
 
         // Parse symbols
-        let mut raw_symbols = Vec::new();
         if let (Some(sym_sec_idx), Some(str_sec_idx)) = (symtab_idx, strtab_idx) {
             let sym_hdr = &raw_shdrs[sym_sec_idx];
             let str_hdr = raw_shdrs.get(str_sec_idx).ok_or_else(|| {
@@ -647,7 +646,6 @@ impl ElfReader {
                     version: None,
                 };
 
-                raw_symbols.push(sym.clone());
                 obj.add_symbol(sym);
             }
         }
@@ -665,7 +663,8 @@ impl ElfReader {
             if (grp_flags & GRP_COMDAT) == 0 {
                 continue;
             }
-            let key = raw_symbols
+            let key = obj
+                .symbols
                 .get(g_hdr.sh_info as usize)
                 .map(|s| s.name.clone())
                 .filter(|n| !n.is_empty())
@@ -815,8 +814,8 @@ impl ElfReader {
                         }
                     }
 
-                    let sym_name = if sym_idx < raw_symbols.len() {
-                        let s = &raw_symbols[sym_idx];
+                    let sym_name = if sym_idx < obj.symbols.len() {
+                        let s = &obj.symbols[sym_idx];
                         if s.sym_type == SymbolType::Section {
                             if let Some(sec_idx) = s.section_index {
                                 obj.sections[sec_idx].name.clone()

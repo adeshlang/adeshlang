@@ -423,112 +423,82 @@ impl ElfWriter {
             current_va += interp_size;
         }
 
-        for &sec_idx in &rx_sections {
-            let sec = &merged_sections[sec_idx];
-            let aligned_offset = align_to(current_offset, sec.alignment);
-            let aligned_va = align_to(current_va, sec.alignment);
-            if aligned_offset > current_offset {
-                let pad = (aligned_offset - current_offset) as usize;
-                output.resize(output.len() + pad, 0);
-                current_offset = aligned_offset;
-                current_va = aligned_va;
-            }
-            sec_offsets[sec_idx] = current_offset;
-            sec_vaddrs[sec_idx] = aligned_va;
-            output.extend_from_slice(&sec.data);
-            current_offset += sec.data.len() as u64;
-            current_va += sec.data.len() as u64;
-        }
-
-        let mut note_offset = 0u64;
-        let mut note_size = 0u64;
-        if let Some(bid) = build_id {
-            let note_data = create_gnu_build_id_note(bid);
-            let aligned_offset = align_to(current_offset, 4);
-            let aligned_va = align_to(current_va, 4);
-            if aligned_offset > current_offset {
-                let pad = (aligned_offset - current_offset) as usize;
-                output.resize(output.len() + pad, 0);
-                current_offset = aligned_offset;
-                current_va = aligned_va;
-            }
-            note_offset = current_offset;
-            note_size = note_data.len() as u64;
-            output.extend_from_slice(&note_data);
-            current_offset += note_size;
-            current_va += note_size;
-        }
-
-        let mut rx_file_size = current_offset;
-        let mut rx_mem_size = current_offset;
-
-        let mut rw_file_offset_start = align_to(current_offset, target.page_size);
-        let mut rw_vaddr_start = align_to(current_va, target.page_size);
-        if rw_file_offset_start > current_offset {
-            let pad = (rw_file_offset_start - current_offset) as usize;
-            output.resize(output.len() + pad, 0);
-            current_offset = rw_file_offset_start;
-            current_va = rw_vaddr_start;
-        }
-
-        let mut rw_file_size = 0u64;
-        let mut rw_mem_size = 0u64;
-        // The segment of `tail`.
+        let (mut note_offset, mut note_size) = (0u64, 0u64);
         let (mut tail_file_end, mut tail_mem_end) = (0u64, 0u64);
-        for &sec_idx in &rw_sections {
-            let sec = &merged_sections[sec_idx];
-            let aligned_offset = align_to(current_offset, sec.alignment);
-            let aligned_va = align_to(current_va, sec.alignment);
-            if aligned_offset > current_offset {
-                let pad = (aligned_offset - current_offset) as usize;
-                output.resize(output.len() + pad, 0);
-                current_offset = aligned_offset;
-                current_va = aligned_va;
-            }
-            sec_offsets[sec_idx] = current_offset;
-            sec_vaddrs[sec_idx] = aligned_va;
-            if sec.kind != SectionKind::Bss {
+        let (rx_file_size, rx_mem_size, rw_file_offset_start, rw_vaddr_start);
+        let (mut rw_file_size, mut rw_mem_size);
+        let has_layout_vas = merged_sections.iter().any(|s| s.virtual_address != 0);
+        // Only standalone writer callers need a synthesized layout.
+        if !has_layout_vas {
+            for &sec_idx in &rx_sections {
+                let sec = &merged_sections[sec_idx];
+                let aligned_offset = align_to(current_offset, sec.alignment);
+                let aligned_va = align_to(current_va, sec.alignment);
+                if aligned_offset > current_offset {
+                    let pad = (aligned_offset - current_offset) as usize;
+                    output.resize(output.len() + pad, 0);
+                    current_offset = aligned_offset;
+                    current_va = aligned_va;
+                }
+                sec_offsets[sec_idx] = current_offset;
+                sec_vaddrs[sec_idx] = aligned_va;
                 output.extend_from_slice(&sec.data);
                 current_offset += sec.data.len() as u64;
-                rw_file_size = current_offset - rw_file_offset_start;
+                current_va += sec.data.len() as u64;
             }
-            current_va += sec.size;
-            rw_mem_size = current_va - rw_vaddr_start;
-        }
 
-        // 3b. Authoritative placement when the layout engine assigned VAs.
-        // File offsets derive from VAs (off = va - image_base, less the gap
-        // that `Tail` leaves out).
-        let non_alloc_sections: Vec<usize> = merged_sections
-            .iter()
-            .enumerate()
-            .filter(|(_, sec)| !sec.is_alloc())
-            .map(|(idx, _)| idx)
-            .collect();
-
-        let has_layout_vas = merged_sections.iter().any(|s| s.virtual_address != 0);
-        if has_layout_vas {
-            output.truncate(headers_size);
-
-            // Re-emit the interpreter string at the offset the prologue
-            // reserved for it: the truncate above discarded that copy, and
-            // the loader reads the path from this exact file offset
-            // (`off = va - image_base`). Sections start at
-            // `image_base + page_size` at the earliest, so the header page
-            // holds the ELF header, program headers, interpreter string and
-            // build-id note without overlap.
-            if let Some(interp) = interp_str {
-                let start = interp_offset as usize;
-                let end = start + interp_size as usize;
-                if output.len() < end {
-                    output.resize(end, 0);
+            if let Some(bid) = build_id {
+                let note_data = create_gnu_build_id_note(bid);
+                let aligned_offset = align_to(current_offset, 4);
+                let aligned_va = align_to(current_va, 4);
+                if aligned_offset > current_offset {
+                    let pad = (aligned_offset - current_offset) as usize;
+                    output.resize(output.len() + pad, 0);
+                    current_offset = aligned_offset;
+                    current_va = aligned_va;
                 }
-                // interp_size counts the NUL terminator; interp.as_bytes()
-                // does not include it.
-                output[start..end - 1].copy_from_slice(interp.as_bytes());
-                output[end - 1] = 0;
+                note_offset = current_offset;
+                note_size = note_data.len() as u64;
+                output.extend_from_slice(&note_data);
+                current_offset += note_size;
+                current_va += note_size;
             }
 
+            rx_file_size = current_offset;
+            rx_mem_size = current_offset;
+
+            rw_file_offset_start = align_to(current_offset, target.page_size);
+            rw_vaddr_start = align_to(current_va, target.page_size);
+            if rw_file_offset_start > current_offset {
+                let pad = (rw_file_offset_start - current_offset) as usize;
+                output.resize(output.len() + pad, 0);
+                current_offset = rw_file_offset_start;
+                current_va = rw_vaddr_start;
+            }
+
+            rw_file_size = 0u64;
+            rw_mem_size = 0u64;
+            for &sec_idx in &rw_sections {
+                let sec = &merged_sections[sec_idx];
+                let aligned_offset = align_to(current_offset, sec.alignment);
+                let aligned_va = align_to(current_va, sec.alignment);
+                if aligned_offset > current_offset {
+                    let pad = (aligned_offset - current_offset) as usize;
+                    output.resize(output.len() + pad, 0);
+                    current_offset = aligned_offset;
+                    current_va = aligned_va;
+                }
+                sec_offsets[sec_idx] = current_offset;
+                sec_vaddrs[sec_idx] = aligned_va;
+                if sec.kind != SectionKind::Bss {
+                    output.extend_from_slice(&sec.data);
+                    current_offset += sec.data.len() as u64;
+                    rw_file_size = current_offset - rw_file_offset_start;
+                }
+                current_va += sec.size;
+                rw_mem_size = current_va - rw_vaddr_start;
+            }
+        } else {
             let mut rx_file_end = headers_size as u64;
             let mut rx_mem_end = headers_size as u64;
             let mut rw_off_min: Option<u64> = None;
@@ -659,6 +629,13 @@ impl ElfWriter {
                 .max()
                 .unwrap_or(target.image_base + headers_size as u64);
         }
+
+        let non_alloc_sections: Vec<usize> = merged_sections
+            .iter()
+            .enumerate()
+            .filter(|(_, sec)| !sec.is_alloc())
+            .map(|(idx, _)| idx)
+            .collect();
 
         // PT_TLS bounds from the merged .tls section placement (both the
         // layout-driven path and the fallback pass fill `sec_offsets` /

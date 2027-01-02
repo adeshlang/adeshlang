@@ -1300,6 +1300,15 @@ impl LayoutEngine {
             }
             let align = if Some(idx) == macho_la_section_index && has_macho_file_data {
                 8
+            } else if target.format == crate::target::ObjectFormat::Elf
+                && target.pointer_width.bits() == 64
+                && merged.kind == SectionKind::Rodata
+                && !merged.is_writable()
+                && current_va > target.image_base + 0x1000
+            {
+                // ELF64 maps text, constants and unwind tables in the same
+                // RX segment. Only the segment boundary needs page alignment.
+                merged.alignment
             } else {
                 merged.alignment.max(target.page_size)
             };
