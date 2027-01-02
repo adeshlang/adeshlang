@@ -4,7 +4,7 @@ print("========================================");
 print("Collection Ownership & RAII Cleanup Example");
 print("========================================");
 
-let container = Collections.Vec();
+share container = Collections.Vec();
 
 fn populate(c) {
     let sub = Collections.HashMap();

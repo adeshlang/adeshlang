@@ -719,7 +719,7 @@ fn main() {
     let startTime = Time.epochMillis();
 
     // Load configuration from environment.
-    let config = loadConfig();
+    share config = loadConfig();
 
     // Run the server (polls for connections, then shuts down).
     runServer(config);

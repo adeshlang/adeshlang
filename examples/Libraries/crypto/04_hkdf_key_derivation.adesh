@@ -5,5 +5,5 @@ let ikm = "HighEntropyInputKeyMaterialSecretBytes";
 let salt = "ApplicationSalt2026";
 let info = "database-encryption-key-v1";
 
-let derivedKey = Crypto.hkdf(ikm, salt, info, 32);
+let derivedKey = Crypto.hkdfDerive(ikm, salt, info, 32);
 print("Derived 256-bit AEAD Key (Hex):", Crypto.encodeHex(derivedKey));
