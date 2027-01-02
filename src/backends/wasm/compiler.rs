@@ -1092,6 +1092,8 @@ pub(super) fn gen_expr_f64(
                     out.push(0x44);
                     out.extend(&0.0f64.to_bits().to_le_bytes());
                     Ok(None)
+                } else if let Some(kind) = emit_wasm_path_builtin(name, out, ctx, true)? {
+                    Ok(kind)
                 } else if name == "len" || name == "length" {
                     if let Some(val) = expr_to_value_env(e, ctx.var_values) {
                         if let Some(n) = val.as_f64() {
@@ -1852,6 +1854,8 @@ pub(super) fn gen_expr_i32(
                     out.push(0x44);
                     out.extend(&0f64.to_bits().to_le_bytes());
                     Ok(None)
+                } else if let Some(kind) = emit_wasm_path_builtin(name, out, ctx, false)? {
+                    Ok(kind)
                 } else {
                     Err(format!("unknown callee in i32 expr: {}", name))
                 }
@@ -3844,6 +3848,9 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
                     };
                     return Some(Value::Array(vec![elem; count]));
                 }
+                if let Some(value) = wasm_path_builtin_value(name, args) {
+                    return Some(value);
+                }
                 if name == "double" && !args.is_empty() {
                     if let Some(v) = expr_to_value_env(&args[0], var_values) {
                         if let Some(n) = v.as_f64() {
@@ -4421,7 +4428,7 @@ fn collect_all_wasm_strings_stmt(
             }
         }
         StmtKind::Class(class, _) => {
-            for method in &class.methods {
+            for method in class.methods.iter().chain(&class.static_methods) {
                 for st in method.body.iter() {
                     collect_all_wasm_strings_stmt(st, strings, cur_off, var_values);
                 }
@@ -8072,6 +8079,18 @@ pub(crate) fn compile_ast_to_file_with_options(
         strings.push(("object".into(), cur_off));
         cur_off += 7;
     }
+    let path_sep = std::path::MAIN_SEPARATOR.to_string();
+    if !strings.iter().any(|(x, _)| x == &path_sep) {
+        strings.push((path_sep.clone(), cur_off));
+        cur_off += path_sep.len() as u32 + 1;
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd = cwd.to_string_lossy().into_owned();
+        if !strings.iter().any(|(x, _)| x == &cwd) {
+            strings.push((cwd.clone(), cur_off));
+            cur_off += cwd.len() as u32 + 1;
+        }
+    }
     if matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
         for literal in ["NaN", "Infinity", "-Infinity", "-", "."] {
             if !strings.iter().any(|(x, _)| x == literal) {
@@ -9517,6 +9536,70 @@ pub(super) fn is_string_expr(e: &Expr, ctx: &CompilerContext) -> bool {
             false
         }
         _ => false,
+    }
+}
+
+fn wasm_path_builtin_value(name: &str, args: &[Expr]) -> Option<Value> {
+    if !args.is_empty() {
+        return None;
+    }
+    match name {
+        "path_sep" => Some(Value::Str(std::path::MAIN_SEPARATOR.to_string())),
+        "path_is_windows" => Some(Value::Bool(cfg!(windows))),
+        "path_current" => std::env::current_dir()
+            .ok()
+            .map(|p| Value::Str(p.to_string_lossy().into_owned())),
+        "path_home" => Some(Value::Str(
+            std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .unwrap_or_else(|_| {
+                    if cfg!(windows) {
+                        r"C:\Users\Default".to_string()
+                    } else {
+                        "/home/user".to_string()
+                    }
+                }),
+        )),
+        "path_temp" => Some(Value::Str(
+            std::env::temp_dir().to_string_lossy().into_owned(),
+        )),
+        _ => None,
+    }
+}
+
+/// Path helpers the shipped `Path.adesh` library calls by bare name.
+/// The separator follows the host that compiles and runs `adesh run --wasm`.
+fn emit_wasm_path_builtin(
+    name: &str,
+    out: &mut Vec<u8>,
+    ctx: &CompilerContext,
+    as_f64: bool,
+) -> Result<Option<Option<String>>, String> {
+    match name {
+        "path_sep" => {
+            let sep = std::path::MAIN_SEPARATOR.to_string();
+            let off = wasm_string_offset(&sep, ctx) as i32;
+            if as_f64 {
+                out.push(0x44);
+                out.extend(&(off as f64).to_bits().to_le_bytes());
+            } else {
+                out.push(0x41);
+                write_i32_leb(off, out);
+            }
+            Ok(Some(Some("string".into())))
+        }
+        "path_is_windows" => {
+            let yes = cfg!(windows);
+            if as_f64 {
+                out.push(0x44);
+                out.extend(&(if yes { 1.0f64 } else { 0.0 }).to_bits().to_le_bytes());
+            } else {
+                out.push(0x41);
+                write_i32_leb(if yes { 1 } else { 0 }, out);
+            }
+            Ok(Some(Some("bool".into())))
+        }
+        _ => Ok(None),
     }
 }
 

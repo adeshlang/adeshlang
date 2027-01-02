@@ -276,6 +276,39 @@ fn eval_string_method(s: &str, method: &str, args: &[Value]) -> Option<(Value, V
             Value::Bool(s.ends_with(&needle))
         }
         "trim" => Value::Str(s.trim().to_string()),
+        "charAt" => {
+            let index = args.first().and_then(Value::as_f64).unwrap_or(0.0) as i64;
+            let text = usize::try_from(index)
+                .ok()
+                .and_then(|at| s.chars().nth(at))
+                .map(|ch| ch.to_string())
+                .unwrap_or_default();
+            Value::Str(text)
+        }
+        "indexOf" => {
+            let needle = args.first().map(fmt_join_elem)?;
+            Value::Number(s.find(&needle).map(|at| at as f64).unwrap_or(-1.0))
+        }
+        "slice" => {
+            let chars: Vec<char> = s.chars().collect();
+            let len = chars.len() as i64;
+            let clamp = |raw: i64| {
+                let at = if raw < 0 { len + raw } else { raw };
+                at.clamp(0, len) as usize
+            };
+            let start = clamp(args.first().and_then(Value::as_f64).unwrap_or(0.0) as i64);
+            let end = args
+                .get(1)
+                .and_then(Value::as_f64)
+                .map(|n| clamp(n as i64))
+                .unwrap_or(chars.len());
+            let text: String = if end > start {
+                chars[start..end].iter().collect()
+            } else {
+                String::new()
+            };
+            Value::Str(text)
+        }
         _ => return None,
     };
     Some((Value::Str(s.to_string()), result))
