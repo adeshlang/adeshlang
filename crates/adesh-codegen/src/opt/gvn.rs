@@ -27,12 +27,61 @@ pub enum GlobalExprKey {
     },
 }
 
+/// Operands stay in order: it decides which NaN a result carries.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FloatKey {
+    op: &'static str,
+    size: u8,
+    lhs: u64,
+    rhs: u64,
+}
+
+/// The block and the index where a float value is made.
+type Site = (u32, usize);
+
+/// A float value, where it was made and in which register.
+#[derive(Debug, Clone, Copy)]
+struct FloatValue {
+    number: u64,
+    site: Site,
+    made: VirtualRegister,
+}
+
+/// Registers that keep a float value from where it is made: the next operation
+/// usually overwrites the one it is made in.
+type Kept = HashMap<Site, (VirtualRegister, VirtualRegister)>;
+
+fn float_reg(reg: VirtualRegister) -> MachineOperand {
+    MachineOperand::Register(MachineRegister::Virtual(reg))
+}
+
+/// What `inst` computes, if that is float arithmetic between registers.
+fn float_shape(
+    inst: &MachineInstruction,
+) -> Option<(&'static str, VirtualRegister, VirtualRegister, u8)> {
+    let (op, dst, src, size) = match inst {
+        MachineInstruction::FAdd { dst, src, size } => ("fadd", dst, src, size),
+        MachineInstruction::FSub { dst, src, size } => ("fsub", dst, src, size),
+        MachineInstruction::FMul { dst, src, size } => ("fmul", dst, src, size),
+        MachineInstruction::FDiv { dst, src, size } => ("fdiv", dst, src, size),
+        _ => return None,
+    };
+    match (dst, src) {
+        (
+            MachineOperand::Register(MachineRegister::Virtual(dst)),
+            MachineOperand::Register(MachineRegister::Virtual(src)),
+        ) => Some((op, *dst, *src, *size)),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct ValueState {
     next_value: u64,
     values: HashMap<VirtualRegister, u64>,
     leaves: HashMap<String, u64>,
     expressions: HashMap<GlobalExprKey, (u64, VirtualRegister)>,
+    floats: HashMap<FloatKey, FloatValue>,
 }
 
 impl ValueState {
@@ -142,6 +191,7 @@ fn visit_block(
     dom: &DominatorTree,
     context: &Context,
     mut state: ValueState,
+    kept: &mut Kept,
     changed: &mut bool,
 ) {
     let Some(block_index) = func.blocks.iter().position(|block| block.id == block_id) else {
@@ -152,6 +202,8 @@ fn visit_block(
     // have been changed on the way.
     if func.blocks[block_index].predecessors != [dom.idom[&block_id]] {
         state.values.retain(|v, _| !context.redefined.contains(v));
+        // Calls on the way would force a kept value into memory.
+        state.floats.clear();
     }
     let instructions = std::mem::take(&mut func.blocks[block_index].instructions);
     let mut rewritten = Vec::with_capacity(instructions.len());
@@ -213,6 +265,36 @@ fn visit_block(
             }
         }
 
+        if let Some((op, dst, src, size)) = float_shape(&inst)
+            && let Some(lhs) = state.operand(&float_reg(dst))
+            && let Some(rhs) = state.operand(&float_reg(src))
+        {
+            let key = FloatKey { op, size, lhs, rhs };
+            let number = if let Some(&FloatValue { number, site, made }) = state.floats.get(&key) {
+                let (_, copy) = *kept.entry(site).or_insert_with(|| {
+                    let copy = func.alloc_fp_vreg();
+                    if let Some(&width) = func.vreg_widths.get(&made) {
+                        func.vreg_widths.insert(copy, width);
+                    }
+                    (made, copy)
+                });
+                inst = MachineInstruction::Move {
+                    dst: float_reg(dst),
+                    src: float_reg(copy),
+                };
+                *changed = true;
+                number
+            } else {
+                let number = state.fresh();
+                let site = (block_id, inst_index);
+                let made = dst;
+                state.floats.insert(key, FloatValue { number, site, made });
+                number
+            };
+            state.set_register(dst, number);
+            rewritten_binary = true;
+        }
+
         if !rewritten_binary {
             match &inst {
                 MachineInstruction::Move {
@@ -248,6 +330,7 @@ fn visit_block(
 
         if MemoryEffect::of_instruction(&inst).may_write() {
             state.expressions.clear();
+            state.floats.clear();
         }
         rewritten.push(inst);
     }
@@ -259,7 +342,7 @@ fn visit_block(
         .cloned()
         .unwrap_or_default();
     for child in children {
-        visit_block(child, func, dom, context, state.clone(), changed);
+        visit_block(child, func, dom, context, state.clone(), kept, changed);
     }
 }
 
@@ -292,14 +375,30 @@ impl MachinePass for GVNPass {
                 .collect(),
         };
         let mut changed = false;
+        let mut kept = Kept::default();
         visit_block(
             dom.entry_id,
             func,
             &dom,
             &context,
             ValueState::default(),
+            &mut kept,
             &mut changed,
         );
+        let mut kept: Vec<_> = kept.into_iter().collect();
+        // From the end, so that the other indices stay valid.
+        kept.sort_unstable_by_key(|&(site, _)| std::cmp::Reverse(site));
+        for ((block, at), (made, copy)) in kept {
+            if let Some(block) = func.blocks.iter_mut().find(|b| b.id == block) {
+                block.instructions.insert(
+                    at + 1,
+                    MachineInstruction::Move {
+                        dst: float_reg(copy),
+                        src: float_reg(made),
+                    },
+                );
+            }
+        }
         Ok(changed)
     }
 }
@@ -359,5 +458,65 @@ mod tests {
             func.blocks[0].instructions[6],
             MachineInstruction::Add { .. }
         ));
+    }
+
+    fn float_products(between: Vec<MachineInstruction>) -> (bool, Vec<MachineInstruction>) {
+        let mut func = MachineFunction::new("gvn_floats");
+        let (x, a, b) = (
+            func.alloc_fp_vreg(),
+            func.alloc_fp_vreg(),
+            func.alloc_fp_vreg(),
+        );
+        let copy = |dst, src| MachineInstruction::Move {
+            dst: vreg(dst),
+            src: vreg(src),
+        };
+        let square = |dst| MachineInstruction::FMul {
+            dst: vreg(dst),
+            src: vreg(x),
+            size: 8,
+        };
+        let block = func.entry_block_mut();
+        block.push(copy(a, x));
+        block.push(square(a));
+        // The register that holds the product is used for the sum.
+        block.push(MachineInstruction::FAdd {
+            dst: vreg(a),
+            src: vreg(x),
+            size: 8,
+        });
+        between.into_iter().for_each(|inst| block.push(inst));
+        block.push(copy(b, x));
+        block.push(square(b));
+        block.push(MachineInstruction::Return);
+        let changed = GVNPass::new().run_on_function(&mut func).unwrap();
+        (changed, func.blocks.remove(0).instructions)
+    }
+
+    #[test]
+    fn a_float_value_is_kept_when_its_register_is_overwritten() {
+        let (changed, insts) = float_products(vec![]);
+        assert!(changed);
+        let products = |insts: &[MachineInstruction]| {
+            (insts.iter())
+                .filter(|i| matches!(i, MachineInstruction::FMul { .. }))
+                .count()
+        };
+        assert_eq!(products(&insts), 1);
+        let MachineInstruction::Move { dst: kept, src } = &insts[2] else {
+            panic!("no copy after the product: {insts:?}");
+        };
+        assert_eq!(*src, MachineOperand::reg(1));
+        assert!(insts[3..].contains(&MachineInstruction::Move {
+            dst: MachineOperand::reg(2),
+            src: kept.clone(),
+        }));
+
+        // Another value of the operand makes another product.
+        let (_, insts) = float_products(vec![MachineInstruction::Move {
+            dst: MachineOperand::reg(0),
+            src: MachineOperand::FloatImmediate(3.0),
+        }]);
+        assert_eq!(products(&insts), 2);
     }
 }

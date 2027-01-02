@@ -741,6 +741,9 @@ impl FuncPrinter {
                     MachineOperand::Register(MachineRegister::Physical(s)) => {
                         self.line(&format!("movq {}, {}", xd, Self::rname(s.0)));
                     }
+                    MachineOperand::FloatImmediate(f) if f.to_bits() == 0 => {
+                        self.line(&format!("xorps {xd}, {xd}"));
+                    }
                     MachineOperand::FloatImmediate(f) => {
                         self.materialize_bits(SCRATCH, f.to_bits() as i64, Some(*f));
                         self.line(&format!("movq {}, {}", xd, Self::rname(SCRATCH)));
@@ -1205,6 +1208,9 @@ impl FuncPrinter {
                 Self::rname(SCRATCH).to_string()
             }
         };
+        if matches!(dst, MachineOperand::Register(_)) {
+            self.line(&format!("xorps {dst_str}, {dst_str}"));
+        }
         if is_signed {
             self.line(&format!("{} {}, {}", op, dst_str, src_str));
             return;

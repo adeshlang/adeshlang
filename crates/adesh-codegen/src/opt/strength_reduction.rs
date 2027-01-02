@@ -4,7 +4,10 @@
 //! with cheap shifts, and synthesizes x86-64 LEA addressing mode calculations.
 
 use crate::error::CodegenError;
-use crate::machine_ir::{MachineFunction, MachineInstruction, MachineOperand, MachineRegister};
+use crate::machine_ir::{
+    ConditionCode, MachineFunction, MachineInstruction, MachineOperand, MachineRegister,
+};
+use crate::opt::dead_values::live_after;
 use crate::opt::pass::MachinePass;
 
 /// Compute Granlund-Montgomery unsigned 64-bit division magic constants `(M, shift, add_indicator)`
@@ -197,13 +200,65 @@ impl StrengthReductionPass {
     }
 }
 
+/// `x % 2^k == 0` asks for the low bits of `x`, whatever its sign. Only the
+/// remainder itself depends on the sign, so nothing else may read it.
+fn divisibility(func: &mut MachineFunction) -> bool {
+    type Inst = MachineInstruction;
+    let question = |insts: &[Inst]| match insts {
+        [
+            Inst::Mod {
+                dst: dst @ MachineOperand::Register(MachineRegister::Virtual(reg)),
+                src: MachineOperand::Immediate(by),
+            },
+            Inst::Compare {
+                lhs,
+                rhs: MachineOperand::Immediate(0),
+            },
+            Inst::BranchCc {
+                cc: ConditionCode::Equal | ConditionCode::NotEqual,
+                ..
+            },
+            Inst::Branch { .. },
+        ] if lhs == dst && *by >= 2 && (*by as u64).is_power_of_two() => Some((*reg, *by)),
+        _ => None,
+    };
+    let at_end = |insts: &[Inst]| question(&insts[insts.len().saturating_sub(4)..]);
+    if !func
+        .blocks
+        .iter()
+        .any(|b| at_end(&b.instructions).is_some())
+    {
+        return false;
+    }
+    func.rebuild_cfg();
+    let live = live_after(func);
+    let flags = func.flags_live_after();
+    let mut changed = false;
+    for (index, block) in func.blocks.iter_mut().enumerate() {
+        let Some((reg, by)) = at_end(&block.instructions) else {
+            continue;
+        };
+        let after = flags[index].last().copied().unwrap_or(true);
+        if after || live[index].has(reg) || func.vreg_widths.contains_key(&reg) {
+            continue;
+        }
+        let at = block.instructions.len() - 4;
+        block.instructions[at] = Inst::And {
+            dst: MachineOperand::Register(MachineRegister::Virtual(reg)),
+            src: MachineOperand::Immediate(by - 1),
+        };
+        changed = true;
+    }
+    changed
+}
+
 impl MachinePass for StrengthReductionPass {
     fn name(&self) -> &'static str {
         "StrengthReduction"
     }
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
-        let mut changed = false;
+        let mut changed = self.expand_signed && divisibility(func);
         // Every rewrite below removes or changes the flag result.
         let flags_live = func.flags_live_after();
 
@@ -688,5 +743,53 @@ mod tests {
                 .iter()
                 .any(|i| matches!(i, MachineInstruction::UDiv { .. }))
         );
+    }
+
+    #[test]
+    fn divisibility_by_a_power_of_two_is_a_mask() {
+        let ask = |by: i64, reads_remainder: bool| {
+            let mut func = MachineFunction::new("divides");
+            let x = MachineOperand::Register(MachineRegister::Virtual(func.alloc_vreg()));
+            let jump = |target: &str| MachineInstruction::Branch {
+                target: target.into(),
+            };
+            func.blocks[0].instructions = vec![
+                MachineInstruction::Mod {
+                    dst: x.clone(),
+                    src: MachineOperand::Immediate(by),
+                },
+                MachineInstruction::Compare {
+                    lhs: x.clone(),
+                    rhs: MachineOperand::Immediate(0),
+                },
+                MachineInstruction::BranchCc {
+                    cc: ConditionCode::NotEqual,
+                    target: "odd".into(),
+                },
+                jump("even"),
+            ];
+            for label in ["even", "odd"] {
+                let id = func.create_block(label);
+                let insts = &mut func.blocks[id as usize].instructions;
+                if reads_remainder {
+                    insts.push(MachineInstruction::Push { src: x.clone() });
+                }
+                insts.push(MachineInstruction::Return);
+            }
+            let changed = divisibility(&mut func);
+            let masked = matches!(
+                &func.blocks[0].instructions[0],
+                MachineInstruction::And { src: MachineOperand::Immediate(mask), .. } if *mask == by - 1
+            );
+            assert_eq!(changed, masked);
+            changed
+        };
+        assert!(ask(2, false));
+        assert!(ask(1 << 40, false));
+        assert!(!ask(3, false));
+        assert!(!ask(1, false));
+        assert!(!ask(i64::MIN, false));
+        // -3 % 2 is -1, and not 1.
+        assert!(!ask(2, true));
     }
 }

@@ -1570,6 +1570,10 @@ impl FunctionEncoding {
             return true;
         }
         match src {
+            MachineOperand::FloatImmediate(f) if f.to_bits() == 0 => {
+                self.enc.xorps_xmm_xmm(xmm_scratch, xmm_scratch);
+                true
+            }
             MachineOperand::FloatImmediate(f) => {
                 if is_f64 {
                     self.enc.mov_r64_imm64(SCRATCH, f.to_bits() as i64);
@@ -1632,6 +1636,11 @@ impl FunctionEncoding {
                     }
                 }
                 match src {
+                    // `-0.0` has other bits.
+                    MachineOperand::FloatImmediate(f) if f.to_bits() == 0 => {
+                        self.enc.xorps_xmm_xmm(xd, xd);
+                        return true;
+                    }
                     MachineOperand::FloatImmediate(f) => {
                         self.materialize_bits(SCRATCH, f.to_bits() as i64);
                         self.enc.movq_xmm_r64(xd, SCRATCH);
@@ -2871,6 +2880,9 @@ impl FunctionEncoding {
                     return Err(self.unsupported(inst, func_name, abi));
                 };
 
+                // The conversion keeps the upper half of the register, so it
+                // would wait for whatever wrote that last.
+                self.enc.xorps_xmm_xmm(d_xmm, d_xmm);
                 if *is_signed {
                     if *is_f64 {
                         self.enc.cvtsi2sd_xmm_r64(d_xmm, s_gpr);

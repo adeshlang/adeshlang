@@ -983,22 +983,38 @@ impl MachinePass for LoopRotationPass {
                 // A call that may lead to a landing pad ends its block.
                 let throws = func.blocks[latch].eh_landing_pad.is_some()
                     && func.blocks[latch].instructions.iter().any(may_call);
-                if latch != header
-                    && !throws
-                    && matches!(last, Some(Inst::Branch { target }) if *target == block.label)
-                    && !func.blocks[latch]
-                        .instructions
-                        .iter()
-                        .any(|inst| matches!(inst, Inst::BranchCc { .. }))
+                if latch == header
+                    || !matches!(last, Some(Inst::Branch { target }) if *target == block.label)
                 {
-                    new.push((latch, condition.clone()));
+                    continue;
+                }
+                let is_exit = |inst: &Inst| matches!(inst, Inst::BranchCc { .. });
+                let leaves = func.blocks[latch].instructions.iter().any(is_exit);
+                if leaves || !throws {
+                    new.push((latch, leaves, condition.clone()));
                 }
             }
         }
-        for (latch, condition) in &new {
-            let insts = &mut func.blocks[*latch].instructions;
-            insts.pop();
-            insts.extend(condition.iter().cloned());
+        // From the last block to the first, for some get another one behind.
+        new.sort_by_key(|(latch, ..)| std::cmp::Reverse(*latch));
+        let mut id = func.blocks.iter().map(|b| b.id).max().unwrap_or(0);
+        for (latch, leaves, condition) in &new {
+            let block = &mut func.blocks[*latch];
+            block.instructions.pop();
+            if !leaves {
+                block.instructions.extend(condition.iter().cloned());
+                continue;
+            }
+            // Control leaves a block only at its end, as for an overflow in the
+            // last addition of a round.
+            id += 1;
+            let mut again = MachineBlock::new(id, format!("{}_again{id}", block.label));
+            again.is_cold = block.is_cold;
+            again.instructions.clone_from(condition);
+            block.instructions.push(Inst::Branch {
+                target: again.label.clone(),
+            });
+            func.blocks.insert(*latch + 1, again);
         }
         func.rebuild_cfg();
         Ok(!new.is_empty())

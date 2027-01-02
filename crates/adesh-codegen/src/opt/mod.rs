@@ -32,6 +32,7 @@ pub mod lto;
 pub mod memory_effects;
 pub mod opt_level;
 mod pack_loops;
+mod pack_sums;
 pub mod pass;
 pub mod peephole;
 pub mod pgo;
@@ -770,6 +771,17 @@ impl OptimizationPipeline {
         {
             total += usize::from(run_tracked_pass(
                 &mut pack_loops::PackLoopsPass,
+                func,
+                &mut self.report,
+                verify,
+            )?);
+        }
+        if !self.opt_level.is_size_optimized()
+            && self.config.is_enabled(OptimizationPassKind::PackLoops)
+            && bisect_allows("pack_sums", func)
+        {
+            total += usize::from(run_tracked_pass(
+                &mut pack_sums::PackSumsPass,
                 func,
                 &mut self.report,
                 verify,

@@ -43,11 +43,11 @@ const MAX_BODY: usize = 40;
 /// For loops of one block, as rotation leaves them.
 pub struct PackLoopsPass;
 
-fn op(reg: Reg) -> Op {
+pub(super) fn op(reg: Reg) -> Op {
     Op::Register(MachineRegister::Virtual(reg))
 }
 
-fn virtual_register(op: &Op) -> Option<Reg> {
+pub(super) fn virtual_register(op: &Op) -> Option<Reg> {
     match op {
         Op::Register(MachineRegister::Virtual(reg)) => Some(*reg),
         _ => None,
@@ -56,9 +56,9 @@ fn virtual_register(op: &Op) -> Option<Reg> {
 
 /// An access to `base[counter]`.
 #[derive(Clone, Copy, PartialEq)]
-struct Element {
-    base: Reg,
-    offset: i32,
+pub(super) struct Element {
+    pub(super) base: Reg,
+    pub(super) offset: i32,
 }
 
 /// What a round does, in order.
@@ -82,7 +82,7 @@ struct Packable {
     pairs: Vec<(Reg, Reg, i64)>,
 }
 
-fn element(address: &Op, counter: Reg) -> Option<Element> {
+pub(super) fn element(address: &Op, counter: Reg) -> Option<Element> {
     match address {
         Op::Memory {
             base: MachineRegister::Virtual(base),
