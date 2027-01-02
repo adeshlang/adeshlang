@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE /* pthread_getattr_np */
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -657,5 +660,59 @@ __attribute__((noreturn)) void aot_abort_str(const char *message) {
 
 __attribute__((noreturn)) void aot_panic_at(const char *message, const char *file, uint32_t line) {
     adesh_native_panic_at(message, file, line);
+}
+#endif
+
+#if defined(__linux__) && defined(__x86_64__)
+#include <errno.h>
+#include <pthread.h>
+#include <stdlib.h>
+
+/* `adesh_rt_stack_limit` and `adesh_rt_stack_is_low` of stack.rs for a program
+   that never starts a thread. */
+size_t aot_main_stack_limit = SIZE_MAX;
+
+uint64_t aot_main_stack_is_low(void) {
+    const size_t reserve = 512 * 1024;
+    pthread_attr_t attributes;
+    void *lowest = NULL;
+    size_t size = 0;
+    if (pthread_getattr_np(pthread_self(), &attributes) != 0) {
+        return 0;
+    }
+    const int failed = pthread_attr_getstack(&attributes, &lowest, &size);
+    pthread_attr_destroy(&attributes);
+    if (failed != 0) {
+        return 0;
+    }
+    const size_t limit = (size_t)lowest + reserve;
+    if ((size_t)&attributes < limit) {
+        return 1;
+    }
+    aot_main_stack_limit = limit;
+    return 0;
+}
+
+/* Ends a program in which nothing can catch `message`, as `report_uncaught` in
+   unwind_abi.rs does after the unwinder found no handler (rc 5). */
+__attribute__((noreturn)) void aot_report_uncaught_text(const char *message) {
+    static const char prefix[] = "adesh runtime: unhandled exception (unwind rc=5): ";
+    const char *const parts[] = {prefix, message, "\n"};
+    for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+        const char *bytes = parts[i];
+        size_t length = c_string_length(bytes);
+        while (length > 0) {
+            const ssize_t written = write(STDERR_FILENO, bytes, length);
+            if (written < 0 && errno == EINTR) {
+                continue;
+            }
+            if (written <= 0) {
+                break;
+            }
+            bytes += written;
+            length -= (size_t)written;
+        }
+    }
+    exit(101);
 }
 #endif

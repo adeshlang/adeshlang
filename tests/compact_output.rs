@@ -182,3 +182,75 @@ fn split_loop_keeps_snapshot_and_empty_fields() {
         );
     }
 }
+
+/// An error that nothing can catch needs no exception, so a program that only
+/// computes and prints integers needs no more than the C library.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn integer_programs_leave_out_the_runtime() {
+    use std::process::Command;
+    let product =
+        "fn product(n: i64): i64 { let p: i64 = 1; for (i in 1..n) { p = p * i; } return p; }\n";
+    let uncaught = "print(product(20)); print(product(50));";
+    let failure = "adesh runtime: unhandled exception (unwind rc=5): integer overflow\n";
+    // `down` has a check of the stack, and too little of it in the end.
+    let product = format!(
+        "{product}fn down(n: i64): i64 {{ if (n == 0) {{ return 0; }} return down(n - 1) ^ down(0) ^ n; }}\n"
+    );
+    let endless = "adesh runtime: unhandled exception (unwind rc=5): stack overflow: too many nested calls in down\n";
+    // What the program prints, how it ends, and whether it is small.
+    for (main, output, error, small) in [
+        ("print(down(1003));", "0\n", "", true),
+        ("print(1); print(down(0 - 1));", "1\n", endless, true),
+        ("print(product(20));", "121645100408832000\n", "", true),
+        (uncaught, "121645100408832000\n", failure, true),
+        (
+            "try { print(product(50)); } catch (e) { print(e); } print(product(50));",
+            "integer overflow\n",
+            failure,
+            false,
+        ),
+        (
+            // No engine runs it when nothing catches the error.
+            "defer { print(1); } print(product(50));",
+            "",
+            failure,
+            false,
+        ),
+        (
+            "let all = [20, 50]; for (n in all) { print(product(n)); }",
+            "121645100408832000\n",
+            failure,
+            false,
+        ),
+        (
+            "print(\"text\" + \"s\"); print(product(50));",
+            "texts\n",
+            failure,
+            false,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("sum.adesh");
+        std::fs::write(&source, format!("{product}fn main() {{ {main} }}")).unwrap();
+        for level in ["-O0", "-O2", "-O3"] {
+            let exe = dir.path().join("sum");
+            let built = Command::new(env!("CARGO_BIN_EXE_adesh"))
+                .args(["build", level, "--no-cache", "-o"])
+                .args([&exe, &source])
+                .output()
+                .unwrap();
+            assert!(built.status.success(), "{level} {main}: {built:?}");
+            let run = Command::new(&exe).output().unwrap();
+            let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+            assert_eq!(text(&run.stdout), output, "{level} {main}");
+            assert_eq!(text(&run.stderr), error, "{level} {main}");
+            let code = if error.is_empty() { 0 } else { 101 };
+            assert_eq!(run.status.code(), Some(code), "{level} {main}");
+            let size = std::fs::metadata(&exe).unwrap().len();
+            if small && level != "-O0" {
+                assert!(size < 20_000, "{level} {main}: {size} bytes");
+            }
+        }
+    }
+}

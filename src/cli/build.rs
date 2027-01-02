@@ -1274,6 +1274,12 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                 module.functions.retain(|f| f.name != "main");
                 module.exports.retain(|e| e != "main");
             }
+            if config.emit == EmitType::Executable
+                && config.opt_level != 0
+                && config.link_libs.is_empty()
+            {
+                crate::backends::native::use_only_output(&mut module, &target);
+            }
             module.name = mod_name.to_string();
             if config.emit_boxing_report {
                 print!("{}", crate::backends::native::boxing_report(&module));
