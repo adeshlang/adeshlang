@@ -7348,7 +7348,7 @@ fn aot_call_method_impl(
     } else {
         unsafe { std::slice::from_raw_parts(args_ptr, args_count) }
     };
-    call_named_method(target_handle, &method_name, raw_args, true)
+    call_named_method::<true>(target_handle, &method_name, raw_args, true)
 }
 
 fn fail_unknown_method(method: &str) -> u64 {
@@ -7540,7 +7540,9 @@ fn call_array_method(
 
 /// Call a method of a runtime value. `want_result` is false when the caller
 /// drops the result: a changed receiver is then not returned a second time.
-fn call_named_method(
+// Keep ordinary sequence calls independent of the network object bridge.
+// Both paths still check stored closures and dispatch on the actual value.
+fn call_named_method<const NETWORK: bool>(
     target_handle: u64,
     method_name: &str,
     raw_args: &[u64],
@@ -7697,10 +7699,11 @@ fn call_named_method(
         RuntimeValue::Set(_) => fail_unknown_method(method_name),
         RuntimeValue::Object(mut map) => {
             #[cfg(not(target_arch = "wasm32"))]
-            if (map.contains_key("__net_kind")
-                || map.contains_key("__net_module")
-                || map.contains_key("__url_kind")
-                || map.contains_key("__net_callable"))
+            if NETWORK
+                && (map.contains_key("__net_kind")
+                    || map.contains_key("__net_module")
+                    || map.contains_key("__url_kind")
+                    || map.contains_key("__net_callable"))
                 && let Some(res) = crate::net::obj_bridge::dispatch_method(
                     target_handle,
                     &mut map,
@@ -7711,7 +7714,8 @@ fn call_named_method(
                 return aot_store_value(res);
             }
             #[cfg(target_arch = "wasm32")]
-            if let Some(RuntimeValue::String(kind)) = map.get("__net_kind")
+            if NETWORK
+                && let Some(RuntimeValue::String(kind)) = map.get("__net_kind")
                 && kind == "URL"
                 && let Some(RuntimeValue::Int(id)) = map.get("__net_id")
                 && let Some(res) = crate::url::c_abi::dispatch_url_method(*id, method_name, &args)
@@ -7779,7 +7783,8 @@ fn call_named_method(
             // AOT `ATP.listen` / `ATP.connect` return raw C-ABI handles.
             // OOP calls such as `server.localPort()` arrive here as integers.
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(id) = other.as_i64()
+            if NETWORK
+                && let Some(id) = other.as_i64()
                 && let Some(result) =
                     crate::net::c_abi::dispatch_raw_atp_method(id, method_name, &args)
             {

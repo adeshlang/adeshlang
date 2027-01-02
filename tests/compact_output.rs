@@ -114,3 +114,31 @@ fn native_link_needs_no_temporary_adob_files() {
     assert!(run.status.success());
     assert_eq!(run.stdout, b"42\n");
 }
+
+#[test]
+fn sequence_calls_do_not_import_the_network_dispatcher() {
+    use std::{fs, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("sequence.adesh");
+    let obj = dir.path().join("sequence.adob");
+    fs::write(
+        &source,
+        r#"fn main() {
+        let text = "a,b";
+        for (part in text.split(",")) { print(part.toUpperCase()); }
+    }"#,
+    )
+    .unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_adesh"))
+        .arg("build")
+        .arg(&source)
+        .args(["-O2", "--no-cache", "-c", "-o"])
+        .arg(&obj)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{build:?}");
+    let bytes = fs::read(&obj).unwrap();
+    let mentions = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
+    assert!(!mentions(b"aot_call_named"));
+    assert!(mentions(b"aot_call_sequence"));
+}

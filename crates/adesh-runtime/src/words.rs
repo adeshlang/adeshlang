@@ -795,6 +795,33 @@ pub unsafe extern "C" fn aot_call_named(
     count: u64,
     want_result: u64,
 ) -> u64 {
+    // SAFETY: forward the compiler-provided literal and argument slice.
+    unsafe { dispatch_named::<true>(target, name, args, count, want_result) }
+}
+
+/// Dispatch a sequence method whose name is not a network or URL operation.
+///
+/// # Safety
+/// Same pointer requirements as [`aot_call_named`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_call_sequence(
+    target: u64,
+    name: u64,
+    args: *const u64,
+    count: u64,
+    want_result: u64,
+) -> u64 {
+    // SAFETY: forward the compiler-provided literal and argument slice.
+    unsafe { dispatch_named::<false>(target, name, args, count, want_result) }
+}
+
+unsafe fn dispatch_named<const NETWORK: bool>(
+    target: u64,
+    name: u64,
+    args: *const u64,
+    count: u64,
+    want_result: u64,
+) -> u64 {
     ffi_guard(|| {
         let args = if args.is_null() || count == 0 {
             &[]
@@ -803,7 +830,12 @@ pub unsafe extern "C" fn aot_call_named(
             unsafe { std::slice::from_raw_parts(args, count as usize) }
         };
         // SAFETY: as above.
-        crate::call_named_method(target, unsafe { literal(name) }, args, want_result != 0)
+        crate::call_named_method::<NETWORK>(
+            target,
+            unsafe { literal(name) },
+            args,
+            want_result != 0,
+        )
     })
 }
 

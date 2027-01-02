@@ -1673,6 +1673,16 @@ impl<'a> FunctionLoweringContext<'a> {
         word
     }
 
+    // Only names absent from the network, URL and raw ATP method tables.
+    // Ambiguous names (e.g. contains, get, join) keep full dynamic dispatch.
+    fn method_entry(method: &str) -> &'static str {
+        match method {
+            "split" | "includes" | "startsWith" | "endsWith" | "indexOf" | "lastIndexOf"
+            | "trim" | "toLowerCase" | "toUpperCase" | "substring" | "slice" => "aot_call_sequence",
+            _ => "aot_call_named",
+        }
+    }
+
     /// A method of a string or container that the runtime implements.
     pub(super) fn try_lower_container_method(
         &mut self,
@@ -1749,7 +1759,7 @@ impl<'a> FunctionLoweringContext<'a> {
             None => {
                 let want_result = self.emit_imm_vreg(1);
                 self.call_for_word(
-                    "aot_call_named",
+                    Self::method_entry(method),
                     &[receiver, name, words, count, want_result],
                 )
             }
@@ -1878,7 +1888,7 @@ impl<'a> FunctionLoweringContext<'a> {
         let name = self.literal_address(method);
         let want_result = self.emit_imm_vreg(1);
         let boxed = self.call_for_word(
-            "aot_call_named",
+            Self::method_entry(method),
             &[receiver, name, words, count, want_result],
         );
         self.emit_index_error_check_of(boxed);
