@@ -11,5 +11,10 @@ print("1. AEAD Encryption Succeeded.");
 
 // Edge Case: Incorrect Decryption Key
 let wrongKey = Crypto.randomBytes(32);
-let result = Crypto.decryptAead(wrongKey, validNonce, ciphertext);
+let result = null;
+try {
+    result = Crypto.decryptAead(wrongKey, validNonce, ciphertext);
+} catch (e) {
+    result = null;
+}
 print("2. Decryption Result with Wrong Key (null expected on failure):", result == null);

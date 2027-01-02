@@ -954,6 +954,17 @@ pub(crate) fn runtime_await(args: &[RuntimeValue]) -> RuntimeValue {
         other => return other.clone(),
     };
 
+    if crate::stdlib::phase20_async::is_native_future_promise(promise_id) {
+        return match crate::stdlib::phase20_async::await_native_future_promise(promise_id) {
+            crate::parsing::ast::Value::Str(s) => RuntimeValue::String(s),
+            crate::parsing::ast::Value::I64(n) => RuntimeValue::Int(n),
+            crate::parsing::ast::Value::Promise(id) => RuntimeValue::Promise(id),
+            other => {
+                crate::backends::common::builtins::stdlib_bridge::ast_val_to_runtime_val(&other)
+            }
+        };
+    }
+
     // Busy-wait loop with microtask processing
     let mut iterations = 0u32;
     const MAX_WAIT_ITERATIONS: u32 = 1_000_000;

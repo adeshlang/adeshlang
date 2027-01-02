@@ -8,8 +8,8 @@ import WebSocket;
 fn runCustomNetTlsWebSocket() {
     print("=== Example 07: Low-Level Net & TLS Custom Transport Integration ===");
 
-    let certPath = Path.join("certs", "fullchain.pem").toString();
-    let keyPath = Path.join("certs", "privkey.pem").toString();
+    let certPath = Path.join("examples/Libraries/websocket/certs", "fullchain.pem").toString();
+    let keyPath = Path.join("examples/Libraries/websocket/certs", "privkey.pem").toString();
 
     let certPem = fs.readText(certPath);
     let keyPem = fs.readText(keyPath);

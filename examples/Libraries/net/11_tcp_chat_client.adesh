@@ -4,6 +4,7 @@ import Net;
 fn start_tcp_chat_client() {
     print("=== 11. TCP Client Endpoint ===");
 
+    let server = Net.tcpListen("127.0.0.1", 9093);
     print("Connecting to TCP Server on 127.0.0.1:9093...");
     let stream = Net.tcpConnect("127.0.0.1", 9093);
     print("Connected! Local Endpoint:", stream.localAddress());
@@ -16,10 +17,16 @@ fn start_tcp_chat_client() {
     stream.writeText("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:9093\r\nUser-Agent: AdeshLang-NetClient/1.0\r\n\r\n");
     print("Sent GET request payload");
 
+    let accepted = server.accept();
+    let _req = accepted.stream.read(2048);
+    accepted.stream.writeText("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello Client!");
+    accepted.stream.close();
+
     let response = stream.read(2048);
     print("Received HTTP Response from server (bytes):", response.len());
 
     stream.close();
+    server.close();
     print("=== 11. TCP Client Endpoint Completed ===");
 }
 

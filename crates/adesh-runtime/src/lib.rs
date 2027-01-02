@@ -42,6 +42,7 @@ pub mod backtrace;
 pub mod closure;
 pub mod concurrency_v2;
 pub mod enum_value;
+pub mod env_builtins;
 pub mod explicit_int;
 pub mod fields;
 pub mod free_functions;
@@ -50,12 +51,14 @@ pub mod immediate;
 pub mod instance;
 pub mod instance_slots;
 pub mod interp_callbacks;
+pub mod jit_callbacks;
 pub mod native_abi;
 pub mod native_output;
 pub mod net;
 pub mod number_methods;
 pub mod object_lifetime;
 pub mod panic;
+pub mod path_builtins;
 pub mod platform;
 pub mod plugin;
 pub mod raw_memory;
@@ -64,6 +67,7 @@ pub mod sanitizer_rt;
 pub(crate) mod sequence_methods;
 pub mod shared;
 pub mod stack;
+pub mod stdlib_call;
 pub mod stream_io;
 pub mod sys_io;
 pub mod threading;
@@ -82,14 +86,17 @@ pub use allocator_v2::{AlignedAllocator, AllocStats, Allocator, BumpAllocator};
 pub use async_rt::*;
 pub use backtrace::*;
 pub use concurrency_v2::*;
+pub use env_builtins::*;
 pub use instance::{InstanceRef, stored_value};
 pub use native_abi::*;
 pub use native_output::*;
 pub use panic::*;
+pub use path_builtins::*;
 pub use platform::*;
 pub use plugin::*;
 pub use resource_trace::*;
 pub use sanitizer_rt::*;
+pub use stdlib_call::*;
 pub use stream_io::*;
 pub use sys_io::*;
 pub use threading::*;
@@ -1820,6 +1827,29 @@ pub fn get_string_val(handle: u64) -> Option<String> {
         _ => None,
     })
     .flatten()
+}
+
+fn path_text_from_value(value: &RuntimeValue) -> Option<String> {
+    match value {
+        RuntimeValue::String(text) => Some(text.clone()),
+        RuntimeValue::Ref(inner) => path_text_from_value(inner),
+        RuntimeValue::Instance(instance) => path_text_from_value(&instance.fields()),
+        RuntimeValue::Object(fields) => {
+            for key in ["_raw", "_path"] {
+                if let Some(RuntimeValue::String(text)) = fields.get(key) {
+                    return Some(text.clone());
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// A filesystem path from a string or from a `Path` object (`_raw` / `_path`).
+/// The interpreter `fs` helpers already accept both.
+pub fn fs_path_arg(handle: u64) -> Option<String> {
+    path_text_from_value(&unpack_aot_arg(handle)).or_else(|| get_string_val(handle))
 }
 
 /// Addresses below this are treated as plain integer ABI words, never as C
@@ -6029,8 +6059,23 @@ pub extern "C" fn adesh_rt_validate_ptr(ptr: i64, _metadata_ptr: i64) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn adesh_init_args(_argc: i32, _argv: *const *const c_char) {
-    // Initialized command line args
+pub extern "C" fn adesh_init_args(argc: i32, argv: *const *const c_char) {
+    let mut args = Vec::new();
+    if argc > 0 && !argv.is_null() {
+        for index in 0..argc as isize {
+            // SAFETY: the executable entry passes the process `argc` and `argv`.
+            // Each slot below `argc` is a NUL-terminated argument string.
+            let ptr = unsafe { *argv.offset(index) };
+            if ptr.is_null() {
+                break;
+            }
+            let text = unsafe { CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned();
+            args.push(text);
+        }
+    }
+    stdlib_call::set_program_argv(args);
 }
 
 #[unsafe(no_mangle)]
@@ -6047,7 +6092,7 @@ pub extern "C" fn adesh_value_to_string(value: u64) -> *mut c_char {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_read(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Null),
     };
@@ -6059,7 +6104,7 @@ pub extern "C" fn aot_fs_read(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_write(path_val: u64, content_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6075,7 +6120,7 @@ pub extern "C" fn aot_fs_write(path_val: u64, content_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_exists(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6084,7 +6129,7 @@ pub extern "C" fn aot_fs_exists(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_is_file(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6093,7 +6138,7 @@ pub extern "C" fn aot_fs_is_file(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_is_dir(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6102,7 +6147,7 @@ pub extern "C" fn aot_fs_is_dir(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_mkdir(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6114,7 +6159,7 @@ pub extern "C" fn aot_fs_mkdir(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_delete(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6129,11 +6174,11 @@ pub extern "C" fn aot_fs_delete(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_copy(src_val: u64, dst_val: u64) -> u64 {
-    let src = match get_string_val(src_val) {
+    let src = match fs_path_arg(src_val) {
         Some(s) => s,
         None => return aot_store_value(RuntimeValue::Null),
     };
-    let dst = match get_string_val(dst_val) {
+    let dst = match fs_path_arg(dst_val) {
         Some(d) => d,
         None => return aot_store_value(RuntimeValue::Null),
     };
@@ -6145,11 +6190,11 @@ pub extern "C" fn aot_fs_copy(src_val: u64, dst_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_move(src_val: u64, dst_val: u64) -> u64 {
-    let src = match get_string_val(src_val) {
+    let src = match fs_path_arg(src_val) {
         Some(s) => s,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
-    let dst = match get_string_val(dst_val) {
+    let dst = match fs_path_arg(dst_val) {
         Some(d) => d,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6174,7 +6219,7 @@ pub unsafe extern "C" fn aot_fs_path_join(args_ptr: *const u64, arg_count: usize
         let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
         let mut path = std::path::PathBuf::new();
         for &arg in args {
-            if let Some(s) = get_string_val(arg) {
+            if let Some(s) = fs_path_arg(arg) {
                 path.push(s);
             }
         }
@@ -6184,7 +6229,7 @@ pub unsafe extern "C" fn aot_fs_path_join(args_ptr: *const u64, arg_count: usize
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_path_basename(path_val: u64) -> u64 {
-    let path_str = match get_string_val(path_val) {
+    let path_str = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::String(String::new())),
     };
@@ -6198,7 +6243,7 @@ pub extern "C" fn aot_fs_path_basename(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_path_dirname(path_val: u64) -> u64 {
-    let path_str = match get_string_val(path_val) {
+    let path_str = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::String(String::new())),
     };
@@ -6216,7 +6261,7 @@ pub extern "C" fn aot_fs_path_dirname(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_path_extname(path_val: u64) -> u64 {
-    let path_str = match get_string_val(path_val) {
+    let path_str = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::String(String::new())),
     };
@@ -6373,6 +6418,13 @@ pub extern "C" fn aot_typeof(handle: u64) -> *const c_char {
         "struct" => c"struct".as_ptr(),
         "function" => c"function".as_ptr(),
         "null" => c"null".as_ptr(),
+        "VecDeque" => c"VecDeque".as_ptr(),
+        "HashSet" => c"HashSet".as_ptr(),
+        "BTreeMap" => c"BTreeMap".as_ptr(),
+        "BinaryHeap" => c"BinaryHeap".as_ptr(),
+        "PriorityQueue" => c"PriorityQueue".as_ptr(),
+        "BitSet" => c"BitSet".as_ptr(),
+        "RingBuffer" => c"RingBuffer".as_ptr(),
         _ => c"unknown".as_ptr(),
     }
 }
@@ -6830,7 +6882,7 @@ fn aot_collections_new_impl(type_name_handle: u64, args_ptr: *const u64, args_co
         "BTreeMap" | "OrderedMap" => aot_store_value(RuntimeValue::BTreeMap(
             std::collections::BTreeMap::new().into(),
         )),
-        "HashMap" => aot_store_value(RuntimeValue::Object(
+        "HashMap" => aot_store_value(RuntimeValue::BTreeMap(
             std::collections::BTreeMap::new().into(),
         )),
         "BinaryHeap" => {
@@ -7036,6 +7088,18 @@ fn method_in_place(
                     .map(|(_, value)| value.clone())
                     .collect();
                 RuntimeValue::Array(vals)
+            }
+            "entries" | "iter" => {
+                let entries = map
+                    .sorted()
+                    .into_iter()
+                    .map(|(k, value)| {
+                        RuntimeValue::Array(
+                            vec![RuntimeValue::String(k.to_string()), value.clone()].into(),
+                        )
+                    })
+                    .collect();
+                RuntimeValue::Array(entries)
             }
             "clear" => {
                 dropped.push(RuntimeValue::BTreeMap(core::mem::take(map)));

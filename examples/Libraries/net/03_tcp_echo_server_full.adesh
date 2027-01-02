@@ -8,6 +8,10 @@ fn run_tcp_server() {
     let server = Net.tcpListen("127.0.0.1", 9092);
     print("TCP Listener bound to:", server.localAddress());
 
+    // Standalone run: connect a local client before accept.
+    let clientStream = Net.tcpConnect("127.0.0.1", 9092);
+    clientStream.writeText("hello from local client");
+
     print("Accepting incoming client connection...");
     let client = server.accept();
     let stream = client.stream;
@@ -25,6 +29,8 @@ fn run_tcp_server() {
     stream.writeAll(payload);
     print("Echoed request back to client");
 
+    let _echo = clientStream.read(4096);
+    clientStream.close();
     stream.close();
     server.close();
     print("=== 03. TCP Server Example Completed ===");

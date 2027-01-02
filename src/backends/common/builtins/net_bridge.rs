@@ -78,6 +78,16 @@ pub fn core_rv_to_adesh_rv(v: &RuntimeValue) -> adesh_runtime::RuntimeValue {
             }
             adesh_runtime::RuntimeValue::Object(out.into())
         }
+        RuntimeValue::Instance(inst) => match inst.read() {
+            RuntimeValue::Object(map) => {
+                let mut out = std::collections::BTreeMap::new();
+                for (k, val) in map {
+                    out.insert(k.clone(), core_rv_to_adesh_rv(&val));
+                }
+                adesh_runtime::RuntimeValue::Object(out.into())
+            }
+            other => core_rv_to_adesh_rv(&other),
+        },
         RuntimeValue::U8(n) => adesh_runtime::RuntimeValue::U8(*n),
         RuntimeValue::U16(n) => adesh_runtime::RuntimeValue::U16(*n),
         RuntimeValue::U32(n) => adesh_runtime::RuntimeValue::U32(*n),
@@ -88,6 +98,12 @@ pub fn core_rv_to_adesh_rv(v: &RuntimeValue) -> adesh_runtime::RuntimeValue {
         RuntimeValue::I64(n) => adesh_runtime::RuntimeValue::I64(*n),
         RuntimeValue::F32(n) => adesh_runtime::RuntimeValue::F32(*n),
         RuntimeValue::F64(n) => adesh_runtime::RuntimeValue::F64(*n),
+        RuntimeValue::Function(_) => {
+            // Cranelift method dispatch replaces JIT closures with tagged
+            // callback ids before this conversion. A leftover function value
+            // has no runtime entry point.
+            adesh_runtime::RuntimeValue::Null
+        }
         _ => adesh_runtime::RuntimeValue::Null,
     }
 }

@@ -4,7 +4,7 @@ print("========================================");
 print("Group By Example (Grouping Items by Category)");
 print("========================================");
 
-let groups = Collections.HashMap();
+share groups = Collections.HashMap();
 
 fn add_to_group(groups, category, item) {
     let list = groups.get(category);

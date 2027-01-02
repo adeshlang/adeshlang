@@ -32,6 +32,10 @@ pub fn register(registry: &mut BuiltinRegistry) {
                 Value::Function(NativeFn(Arc::new(collections_hashmap_new))),
             );
             methods.insert(
+                "map".to_string(),
+                Value::Function(NativeFn(Arc::new(collections_hashmap_new))),
+            );
+            methods.insert(
                 "HashSet".to_string(),
                 Value::Function(NativeFn(Arc::new(collections_hashset_new))),
             );
@@ -992,8 +996,9 @@ fn collections_hashmap_new(
             "keys".to_string(),
             Value::Function(NativeFn(Arc::new(move |_env, _args| {
                 let guard = st_keys.lock().unwrap();
-                let keys_arr: std::vec::Vec<Value> =
-                    guard.keys().map(|k| Value::Str(k.clone())).collect();
+                let mut keys: std::vec::Vec<String> = guard.keys().cloned().collect();
+                keys.sort();
+                let keys_arr: std::vec::Vec<Value> = keys.into_iter().map(Value::Str).collect();
                 Ok(Value::Array(keys_arr))
             }))),
         );
@@ -1003,7 +1008,10 @@ fn collections_hashmap_new(
             "values".to_string(),
             Value::Function(NativeFn(Arc::new(move |_env, _args| {
                 let guard = st_vals.lock().unwrap();
-                let vals_arr: std::vec::Vec<Value> = guard.values().cloned().collect();
+                let mut pairs: std::vec::Vec<(String, Value)> =
+                    guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                let vals_arr: std::vec::Vec<Value> = pairs.into_iter().map(|(_, v)| v).collect();
                 Ok(Value::Array(vals_arr))
             }))),
         );
@@ -1011,9 +1019,12 @@ fn collections_hashmap_new(
         let st_entries = state.clone();
         let entries_fn = Value::Function(NativeFn(Arc::new(move |_env, _args| {
             let guard = st_entries.lock().unwrap();
-            let entries: std::vec::Vec<Value> = guard
-                .iter()
-                .map(|(k, v)| Value::Array(vec![Value::Str(k.clone()), v.clone()]))
+            let mut pairs: std::vec::Vec<(String, Value)> =
+                guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            let entries: std::vec::Vec<Value> = pairs
+                .into_iter()
+                .map(|(k, v)| Value::Array(vec![Value::Str(k), v]))
                 .collect();
             Ok(Value::Array(entries))
         })));
@@ -1192,8 +1203,9 @@ fn collections_hashset_new(
         let st_vals = state.clone();
         let values_fn = Value::Function(NativeFn(Arc::new(move |_env, _args| {
             let guard = st_vals.lock().unwrap();
-            let items: std::vec::Vec<Value> = guard.iter().map(|s| Value::Str(s.clone())).collect();
-            Ok(Value::Array(items))
+            let mut items: std::vec::Vec<String> = guard.iter().cloned().collect();
+            items.sort();
+            Ok(Value::Array(items.into_iter().map(Value::Str).collect()))
         })));
         methods.insert("values".to_string(), values_fn.clone());
         methods.insert("iter".to_string(), values_fn.clone());
@@ -1806,8 +1818,8 @@ fn collections_btreeset_new(
         let st_vals = state.clone();
         let values_fn = Value::Function(NativeFn(Arc::new(move |_env, _args| {
             let guard = st_vals.lock().unwrap();
-            let items: std::vec::Vec<Value> = guard.iter().map(|s| Value::Str(s.clone())).collect();
-            Ok(Value::Array(items))
+            let items: std::vec::Vec<String> = guard.iter().cloned().collect();
+            Ok(Value::Array(items.into_iter().map(Value::Str).collect()))
         })));
         methods.insert("values".to_string(), values_fn.clone());
         methods.insert("iter".to_string(), values_fn.clone());

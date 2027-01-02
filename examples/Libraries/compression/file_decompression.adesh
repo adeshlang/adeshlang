@@ -1,10 +1,12 @@
 import Compression;
+import fs;
 
 print("=== Complete File Compression & Decompression Example ===");
 
 // -------------------------------------------------------------
 // Part A: Single File Stream Compression & Decompression
 // -------------------------------------------------------------
+fs.write("server.log", "example log line\n");
 let logInput = "server.log";
 let logZst = "server.log.zst";
 let logRestored = "server_restored.log";

@@ -445,6 +445,22 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_math_f64 as *const u8,
         );
         symbols.insert(
+            "aot_math_gcd".to_string(),
+            crate::backends::aot::runtime_bridge::aot_math_gcd as *const u8,
+        );
+        symbols.insert(
+            "aot_math_lcm".to_string(),
+            crate::backends::aot::runtime_bridge::aot_math_lcm as *const u8,
+        );
+        symbols.insert(
+            "aot_math_factorial".to_string(),
+            crate::backends::aot::runtime_bridge::aot_math_factorial as *const u8,
+        );
+        symbols.insert(
+            "aot_math_isqrt".to_string(),
+            crate::backends::aot::runtime_bridge::aot_math_isqrt as *const u8,
+        );
+        symbols.insert(
             "aot_print_bool".to_string(),
             crate::backends::aot::runtime_bridge::aot_print_bool as *const u8,
         );
@@ -564,6 +580,62 @@ impl StandardHostSymbolResolver {
             "aot_stdlib_builtin_call".to_string(),
             crate::backends::aot::runtime_bridge::aot_stdlib_builtin_call as *const u8,
         );
+        for (name, ptr) in [
+            ("envGet", adesh_runtime::envGet as *const u8),
+            ("envHas", adesh_runtime::envHas as *const u8),
+            ("envSet", adesh_runtime::envSet as *const u8),
+            ("envRemove", adesh_runtime::envRemove as *const u8),
+            ("envUnset", adesh_runtime::envUnset as *const u8),
+            ("path_sep", adesh_runtime::path_sep as *const u8),
+            (
+                "path_is_windows",
+                adesh_runtime::path_is_windows as *const u8,
+            ),
+            ("path_current", adesh_runtime::path_current as *const u8),
+            ("path_home", adesh_runtime::path_home as *const u8),
+            ("path_temp", adesh_runtime::path_temp as *const u8),
+            (
+                "path_executable",
+                adesh_runtime::path_executable as *const u8,
+            ),
+            (
+                "path_canonicalize",
+                adesh_runtime::path_canonicalize as *const u8,
+            ),
+            (
+                "io_stdout_write",
+                adesh_runtime::io_stdout_write as *const u8,
+            ),
+            (
+                "io_stderr_write",
+                adesh_runtime::io_stderr_write as *const u8,
+            ),
+            (
+                "io_stdin_readline",
+                adesh_runtime::io_stdin_readline as *const u8,
+            ),
+            (
+                "io_stdin_readchar",
+                adesh_runtime::io_stdin_readchar as *const u8,
+            ),
+            ("io_pack_number", adesh_runtime::io_pack_number as *const u8),
+            (
+                "io_unpack_number",
+                adesh_runtime::io_unpack_number as *const u8,
+            ),
+            (
+                "io_bytes_concat",
+                adesh_runtime::io_bytes_concat as *const u8,
+            ),
+            ("io_slice_bytes", adesh_runtime::io_slice_bytes as *const u8),
+            ("io_utf8_encode", adesh_runtime::io_utf8_encode as *const u8),
+            ("io_utf8_decode", adesh_runtime::io_utf8_decode as *const u8),
+            ("args", adesh_runtime::args as *const u8),
+            ("argc", adesh_runtime::argc as *const u8),
+            ("env", adesh_runtime::envGet as *const u8),
+        ] {
+            symbols.insert(name.to_string(), ptr);
+        }
         // Phase 28 / memory-engineering: native lowerer emits direct C ABI calls.
         symbols.insert(
             "fileOpen".to_string(),
@@ -1270,6 +1342,14 @@ impl StandardHostSymbolResolver {
             symbols.insert(
                 "adesh_thread_join".to_string(),
                 adesh_runtime::adesh_thread_join as *const u8,
+            );
+            symbols.insert(
+                "adesh_thread_watchdog".to_string(),
+                adesh_runtime::adesh_thread_watchdog as *const u8,
+            );
+            symbols.insert(
+                "adesh_thread_disarm_watchdog".to_string(),
+                adesh_runtime::adesh_thread_disarm_watchdog as *const u8,
             );
 
             // Phase 21: Connect `adesh_runtime`'s string/value handle readers to NJIT's

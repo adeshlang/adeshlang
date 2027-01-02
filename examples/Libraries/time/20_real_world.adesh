@@ -66,9 +66,10 @@ print(logEntry("ERROR", "Database connection failed"));
 // -------------------------------------------------------
 print("\n--- Scenario 5: Business Days ---");
 fn businessDaysBetween(startDate: Date, endDate: Date): i64 {
+    share heldStart = startDate;
     let count = 0;
-    let current: Date = startDate;
-    let totalDays: i64 = endDate.daysSince(startDate);
+    let current: Date = heldStart;
+    let totalDays: i64 = endDate.daysSince(heldStart);
     let i = 0;
     while (i < totalDays) {
         let wd = current.weekday().numberFromMonday();  // 0=Mon, 4=Fri, 5=Sat, 6=Sun

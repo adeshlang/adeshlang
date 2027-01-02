@@ -33,6 +33,7 @@ fn send_secure_request(targetUrlStr) {
     print("  Base64 Authorization Token:", authToken);
 
     // 5. Connect via Net.tcpConnect
+    let server = Net.tcpListen(url.hostname, 9093);
     let stream = Net.tcpConnect(url.hostname, 9093);
     stream.setNoDelay(true);
 
@@ -40,10 +41,16 @@ fn send_secure_request(targetUrlStr) {
     stream.writeText(reqHeader);
     print("  Transmitted HTTP Request with Auth & Signature Headers");
 
+    let accepted = server.accept();
+    let _req = accepted.stream.read(2048);
+    accepted.stream.writeText("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    accepted.stream.close();
+
     let response = stream.read(2048);
     print("  Received Response from Server");
 
     stream.close();
+    server.close();
     print("=== Secure Web Client Request Completed ===");
 }
 

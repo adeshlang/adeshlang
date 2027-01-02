@@ -4,8 +4,8 @@ print("========================================");
 print("LRU Cache Pattern Example (Using RingBuffer & HashMap)");
 print("========================================");
 
-let ring = Collections.RingBuffer(3);
-let cache = Collections.HashMap();
+share ring = Collections.RingBuffer(3);
+share cache = Collections.HashMap();
 
 // Function to simulate accessing a key in LRU cache
 fn put_cache(ring, cache, key, value) {

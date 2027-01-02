@@ -989,12 +989,8 @@ pub fn builtin_process_run_pipeline(
                     .and_then(extract_string)
                     .ok_or("Pipeline command must be string")?;
                 let mut a = Vec::new();
-                if let Some(Value::Array(arr)) = obj.get("args") {
-                    for item in arr {
-                        if let Some(s) = extract_string(item) {
-                            a.push(s);
-                        }
-                    }
+                if let Some(args_val) = obj.get("args") {
+                    a.extend(extract_string_array(args_val));
                 }
                 (c, a)
             }
@@ -1198,25 +1194,45 @@ pub fn builtin_process_run_graph(
 
     let mut graph_results = HashMap::default();
 
-    if let (Some(Value::Object(nodes)), Some(Value::Array(edges))) = (nodes_val, edges_val) {
+    let nodes_owned = nodes_val.map(unwrap_value);
+    let edges_owned = edges_val.map(unwrap_value);
+    let nodes = match nodes_owned.as_deref() {
+        Some(Value::Object(nodes)) => Some(nodes),
+        _ => None,
+    };
+    let edges: Option<&[Value]> = match edges_owned.as_deref() {
+        Some(Value::Array(edges)) => Some(edges.as_slice()),
+        Some(Value::DynArray(edges)) => Some(edges.data.as_slice()),
+        Some(Value::Tuple(edges)) => Some(edges.as_slice()),
+        _ => None,
+    };
+    if let (Some(nodes), Some(edges)) = (nodes, edges) {
         let mut node_outputs: HashMap<String, String> = HashMap::default();
         let mut node_keys: Vec<String> = nodes.keys().cloned().collect();
         node_keys.sort();
 
         for node_id in node_keys {
-            if let Some(Value::Object(node_spec)) = nodes.get(&node_id) {
+            let node_spec = nodes.get(&node_id).map(unwrap_value);
+            if let Some(Value::Object(node_spec)) = node_spec.as_deref() {
                 let cmd = node_spec
                     .get("cmd")
                     .and_then(extract_string)
                     .unwrap_or_default();
-                let cmd_args: Vec<String> = match node_spec.get("args") {
-                    Some(Value::Array(arr)) => arr.iter().filter_map(extract_string).collect(),
-                    _ => Vec::new(),
-                };
+                let cmd_args: Vec<String> = node_spec
+                    .get("args")
+                    .map(extract_string_array)
+                    .unwrap_or_default();
 
                 let mut incoming_data = String::new();
                 for edge in edges.iter() {
-                    if let Value::Array(pair) = edge {
+                    let pair_owned = unwrap_value(edge);
+                    let pair: Option<&[Value]> = match pair_owned.as_ref() {
+                        Value::Array(pair) => Some(pair.as_slice()),
+                        Value::DynArray(pair) => Some(pair.data.as_slice()),
+                        Value::Tuple(pair) => Some(pair.as_slice()),
+                        _ => None,
+                    };
+                    if let Some(pair) = pair {
                         if pair.len() >= 2 {
                             let from_id = extract_string(&pair[0]).unwrap_or_default();
                             let to_id = extract_string(&pair[1]).unwrap_or_default();

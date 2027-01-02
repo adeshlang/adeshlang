@@ -388,11 +388,38 @@ fn normalize_stdlib_namespace(path: &str) -> Option<String> {
             "parallel" => "Parallel".to_string(),
             "collections" => "Collections".to_string(),
             "simd" => "Simd".to_string(),
+            "channel" => "channel".to_string(),
+            "async" => "async".to_string(),
+            "sync" => "sync".to_string(),
             other => other.to_string(),
         })
     } else {
         None
     }
+}
+
+/// `std:http` and the other phase 20/21 modules are not the OOP `HTTP` object.
+/// Cranelift used to fold both spellings onto `HTTP`, so `http.server_new()`
+/// missed the C-ABI namespace the interpreter loads for `std:http`.
+fn phase_stdlib_namespace(path: &str) -> Option<String> {
+    let raw = path
+        .strip_prefix("std:")
+        .or_else(|| path.strip_prefix("std::"))?;
+    let low = raw.to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "async"
+            | "sync"
+            | "channel"
+            | "net"
+            | "http"
+            | "websocket"
+            | "atp"
+            | "net:dns"
+            | "crypto:tls"
+            | "net:diagnostics"
+    )
+    .then(|| format!("std:{low}"))
 }
 
 fn resolve_namespace_prefix(
@@ -401,7 +428,11 @@ fn resolve_namespace_prefix(
 ) -> Option<String> {
     match expr {
         HirExpr::LoadVar(name) => {
-            if let Some(ns) = normalize_stdlib_namespace(name) {
+            if let Some(imported_path) = imports.get(name)
+                && let Some(ns) = phase_stdlib_namespace(imported_path)
+            {
+                Some(ns)
+            } else if let Some(ns) = normalize_stdlib_namespace(name) {
                 Some(ns)
             } else if let Some(imported_path) = imports.get(name) {
                 normalize_stdlib_namespace(imported_path)
@@ -1065,6 +1096,12 @@ fn lower_expr_parts(
                     return Ok(result);
                 }
                 BinOp::Mul => {
+                    if ctx.big_values.contains(&left_val) || ctx.big_values.contains(&right_val) {
+                        let result =
+                            emit_dynamic_operation(lir, func, ctx, "mul", [left_val, right_val])?;
+                        ctx.big_values.insert(result);
+                        return Ok(result);
+                    }
                     if matches!(left_type, LirType::Ptr) || matches!(right_type, LirType::Ptr) {
                         return emit_dynamic_operation(
                             lir,
@@ -2685,7 +2722,7 @@ fn lower_expr_parts(
                 return lower_super_call(lir, func, ctx, method, args);
             }
             if let HirExpr::LoadVar(name) = unwrap_hir_expr(obj) {
-                let symbol = format!("{name}_{method}");
+                let symbol = format!("{name}__static_{method}");
                 if lir.static_methods.contains(&symbol) {
                     let callee = Box::new(HirExpr::LoadVar(symbol));
                     let call = HirExpr::Call(callee, args.clone(), Vec::new());

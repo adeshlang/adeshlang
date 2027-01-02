@@ -3,6 +3,7 @@ import Net;
 
 fn start_client() {
     print("Connecting to TCP server on 127.0.0.1:9090...");
+    let server = Net.tcpListen("127.0.0.1", 9090);
     let stream = Net.tcpConnect("127.0.0.1", 9090)?;
     print("Connected! Local address:", stream.localAddress(), "Remote address:", stream.remoteAddress());
 
@@ -11,10 +12,16 @@ fn start_client() {
     stream.writeText("Hello from AdeshLang TCP Client!");
     print("Sent message to server");
 
+    let accepted = server.accept();
+    let payload = accepted.stream.read(1024);
+    accepted.stream.writeAll(payload);
+    accepted.stream.close();
+
     let response = stream.read(1024)?;
     print("Received response from server");
 
     stream.close();
+    server.close();
     print("TCP Client finished");
 }
 

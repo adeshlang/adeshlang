@@ -1,6 +1,6 @@
 // Simple test
 import Env;
-let de = Env.envFromFile("examples/args/.env");
+let de = Env.envFromFile("examples/Libraries/env/args/sample.env");
 print("Before: API_KEY =", Env.env("API_KEY"));
 Env.envRuntimeLoad(de);
 print("After: API_KEY =", Env.env("API_KEY"));

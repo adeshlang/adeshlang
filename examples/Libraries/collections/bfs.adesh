@@ -4,7 +4,7 @@ print("========================================");
 print("Breadth-First Search (BFS) Example");
 print("========================================");
 
-let adj = Collections.HashMap();
+share adj = Collections.HashMap();
 
 fn add_edge(adj, u, v) {
     let list = adj.get(u);

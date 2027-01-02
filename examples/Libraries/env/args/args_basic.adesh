@@ -18,8 +18,8 @@ for (i in 0..len(sepPath)) {
 print("argsCount:", Env.argsCount());
 print("argsSlice(1):", Env.argsSlice(1));
 print("argsJoin(', '):", Env.argsJoin(", "));
-let de = Env.envFromFile("examples/args/.env");
+let de = Env.envFromFile("examples/Libraries/env/args/sample.env");
 print("dotenv DB_HOST:", de.DB_HOST);
-print("dotenv API_KEY via get:", Env.envFileGet("API_KEY", "none", "examples/args/.env"));
+print("dotenv API_KEY via get:", Env.envFileGet("API_KEY", "none", "examples/Libraries/env/args/sample.env"));
 Env.envRuntimeLoad(de);
 print("env(API_KEY) after runtime load:", Env.env("API_KEY"));

@@ -1,7 +1,9 @@
 import Compression;
+import fs;
 
 print("=== AdeshLang Disk File ZIP Archive Creation & Extraction Example ===");
 
+fs.write("server.log", "example log line\n");
 let file1 = "server.log";
 let outputZip = "logs_and_scripts.zip";
 let targetExtractDir = "extracted_zip_files";

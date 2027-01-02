@@ -4,11 +4,11 @@ import IO;
 
 fn test_memory_streams() {
     print("Running test_memory_streams...\n");
-    let r = new MemoryReader("Hello World");
+    share r = new MemoryReader("Hello World");
     assert(r.length() == 11);
     assert(r.remaining() == 11);
     
-    let mw = new MemoryWriter();
+    share mw = new MemoryWriter();
     let n = copy(r, mw);
     assert(n == 11);
     assert(mw.toString() == "Hello World");
@@ -89,9 +89,9 @@ fn test_byte_and_string_buffers() {
 
 fn test_pipe_and_adapters() {
     print("Running test_pipe_and_adapters...\n");
-    let p = new Pipe();
+    share p = new Pipe();
     p.write([72, 101, 108, 108, 111], 0, 5);
-    let mw = new MemoryWriter();
+    share mw = new MemoryWriter();
     copy(p, mw);
     assert(mw.toString() == "Hello");
 
@@ -104,9 +104,9 @@ fn test_pipe_and_adapters() {
 fn test_counting_and_tee() {
     print("Running test_counting_and_tee...\n");
     let mr = new MemoryReader("Sample Data");
-    let cr = new CountingReader(mr);
-    let mw = new MemoryWriter();
-    let cw = new CountingWriter(mw);
+    share cr = new CountingReader(mr);
+    share mw = new MemoryWriter();
+    share cw = new CountingWriter(mw);
 
     let tr = new TeeReader(cr, cw);
     tr.readToEnd();

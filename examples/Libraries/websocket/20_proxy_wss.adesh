@@ -8,8 +8,8 @@ import WebSocket;
 
 print("=== AdeshLang Enterprise Production WSS TLS Security Configuration ===");
 
-let certPath = Path.join("certs", "fullchain.pem").toString();
-let keyPath = Path.join("certs", "privkey.pem").toString();
+let certPath = Path.join("examples/Libraries/websocket/certs", "fullchain.pem").toString();
+let keyPath = Path.join("examples/Libraries/websocket/certs", "privkey.pem").toString();
 
 let tlsCertPem = fs.readText(certPath);
 let tlsKeyPem = fs.readText(keyPath);

@@ -6,6 +6,10 @@ fn start_server() {
     let server = Net.tcpListen("127.0.0.1", 9090);
     print("Server listening on:", server.localAddress());
 
+    // Standalone run: connect a local client before accept.
+    let clientStream = Net.tcpConnect("127.0.0.1", 9090);
+    clientStream.writeText("Hello from AdeshLang TCP Client!");
+
     // Accept incoming connection
     let client_info = server.accept();
     let stream = client_info.stream;
@@ -18,6 +22,8 @@ fn start_server() {
     stream.writeAll(data);
     print("Echoed data back to client");
 
+    let _echo = clientStream.read(1024);
+    clientStream.close();
     stream.close();
     server.close();
     print("TCP Server closed");

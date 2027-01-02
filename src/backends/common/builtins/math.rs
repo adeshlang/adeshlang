@@ -438,6 +438,40 @@ fn add_integers(a: i64, b: i64) -> RuntimeValue {
     }
 }
 
+fn promote_bigint(value: &RuntimeValue) -> Option<BigInt> {
+    match value {
+        RuntimeValue::BigInt(bi) => Some(bi.clone()),
+        RuntimeValue::Float(n) | RuntimeValue::F64(n) => {
+            if (n - n.trunc()).abs() < 1e-12 {
+                Some(BigInt::from(*n as i128))
+            } else {
+                None
+            }
+        }
+        RuntimeValue::F32(n) => {
+            let n = f64::from(*n);
+            if (n - n.trunc()).abs() < 1e-12 {
+                Some(BigInt::from(n as i128))
+            } else {
+                None
+            }
+        }
+        RuntimeValue::Int(_)
+        | RuntimeValue::I8(_)
+        | RuntimeValue::I16(_)
+        | RuntimeValue::I32(_)
+        | RuntimeValue::I64(_)
+        | RuntimeValue::U8(_)
+        | RuntimeValue::U16(_)
+        | RuntimeValue::U32(_)
+        | RuntimeValue::U64(_) => value.as_int().map(BigInt::from),
+        RuntimeValue::I128(n) => Some(BigInt::from(*n)),
+        RuntimeValue::U128(n) => Some(BigInt::from(*n)),
+        RuntimeValue::Bool(b) => Some(BigInt::from(i64::from(*b))),
+        _ => None,
+    }
+}
+
 fn numeric_binop(
     args: &[RuntimeValue],
     int_op: fn(i64, i64) -> Option<i64>,
@@ -453,14 +487,16 @@ fn numeric_binop(
         Some(n) => RuntimeValue::Int(n),
         None => RuntimeValue::BigInt(bigint_op(&BigInt::from(a), &BigInt::from(b))),
     };
+    // A BigInt mixed with an integral number stays a BigInt, matching the
+    // interpreter. A non-integral float is rejected there; returning Null
+    // lets the JIT raise the operator error instead of printing a float.
+    if matches!(left, RuntimeValue::BigInt(_)) || matches!(right, RuntimeValue::BigInt(_)) {
+        return match (promote_bigint(left), promote_bigint(right)) {
+            (Some(a), Some(b)) => RuntimeValue::BigInt(bigint_op(&a, &b)),
+            _ => RuntimeValue::Null,
+        };
+    }
     match (left, right) {
-        (RuntimeValue::BigInt(a), RuntimeValue::BigInt(b)) => RuntimeValue::BigInt(bigint_op(a, b)),
-        (RuntimeValue::BigInt(a), RuntimeValue::Int(b)) => {
-            RuntimeValue::BigInt(bigint_op(a, &BigInt::from(*b)))
-        }
-        (RuntimeValue::Int(a), RuntimeValue::BigInt(b)) => {
-            RuntimeValue::BigInt(bigint_op(&BigInt::from(*a), b))
-        }
         (RuntimeValue::Int(a), RuntimeValue::Int(b)) => integers(*a, *b),
         (RuntimeValue::Float(a), RuntimeValue::Float(b)) => RuntimeValue::Float(float_op(*a, *b)),
         (RuntimeValue::Int(a), RuntimeValue::Float(b)) => {

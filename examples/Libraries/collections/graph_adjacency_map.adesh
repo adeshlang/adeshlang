@@ -4,7 +4,7 @@ print("========================================");
 print("Graph Adjacency Map Example");
 print("========================================");
 
-let graph = Collections.HashMap();
+share graph = Collections.HashMap();
 
 fn add_edge(graph, u, v) {
     let list = graph.get(u);

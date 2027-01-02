@@ -1,8 +1,10 @@
 import Compression;
+import fs;
 
 print("=== AdeshLang Disk-to-Disk File Compression Example ===");
 
 // Stream compress file from disk to disk (no multi-gigabyte RAM allocation required)
+fs.write("server.log", "example log line\n");
 let inputPath = "server.log";
 let compressedPath = "server.log.zst";
 

@@ -108,6 +108,7 @@ pub fn ast_val_to_runtime_val(v: &Value) -> RuntimeValue {
         Value::F32(n) => RuntimeValue::F32(*n),
         Value::F64(n) => RuntimeValue::F64(*n),
         Value::Null => RuntimeValue::Null,
+        Value::Promise(id) => RuntimeValue::Promise(*id),
         _ => RuntimeValue::Null,
     }
 }
@@ -118,6 +119,119 @@ fn title_case_namespace(ns: &str) -> String {
         Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
         None => ns.to_string(),
     }
+}
+
+/// Names the static linker gives a standard module (`std:channel` → `__std_channel`).
+fn stdlib_lookup_names(name: &str) -> Vec<String> {
+    let mut names = vec![name.to_string()];
+    if let Some(rest) = name.strip_prefix("__std_") {
+        names.push(rest.to_string());
+        names.push(format!("std:{rest}"));
+        if rest.contains('_') {
+            names.push(format!("std:{}", rest.replace('_', ":")));
+        }
+    } else if !name.starts_with("std:") && !name.starts_with("std::") {
+        names.push(format!("std:{name}"));
+    }
+    names
+}
+
+/// Module object for a stdlib namespace, including linker aliases and the
+/// phase 20/21 `std:*` modules the interpreter loads.
+pub fn resolve_stdlib_namespace(name: &str) -> Option<Value> {
+    for candidate in stdlib_lookup_names(name) {
+        if let Some(module) =
+            crate::stdlib::phase20_async::resolve_phase20_stdlib_module(&candidate)
+        {
+            return Some(module);
+        }
+        if let Some(module) =
+            crate::runtime::stdlib_src::net_bridge::try_load_oop_net_module(&candidate)
+        {
+            return Some(module);
+        }
+        if let Some(module) =
+            crate::backends::common::builtins::net_bridge::try_load_net_module(&candidate)
+        {
+            // `try_load_net_module` returns a backend `RuntimeValue`. Rebuild
+            // the AST object so NativeFn / `__net_callable` members stay callable.
+            if let Some(module) = runtime_module_to_ast(&module) {
+                return Some(module);
+            }
+        }
+    }
+    None
+}
+
+fn runtime_module_to_ast(value: &RuntimeValue) -> Option<Value> {
+    match value {
+        RuntimeValue::Object(_) => Some(runtime_val_to_ast_val(value)),
+        _ => None,
+    }
+}
+
+fn phase21_http_namespace() -> Option<Value> {
+    crate::stdlib::phase20_async::resolve_phase20_stdlib_module("std:http")
+}
+
+/// Call `namespace.method(...)`. Constructors stored as `__net_callable`
+/// objects are invoked, matching `HTTP.Router()`.
+pub fn call_stdlib_namespace_method(
+    namespace: &str,
+    method: &str,
+    args: &[RuntimeValue],
+) -> Option<Result<Value, String>> {
+    let module = resolve_stdlib_namespace(namespace).or_else(|| {
+        let stdlib = crate::runtime::stdlib_src::create_stdlib();
+        let mut env = NoopEnv;
+        stdlib
+            .get(namespace)
+            .and_then(|init| init(&mut env, vec![]).ok())
+    })?;
+    if let Some(result) = call_namespace_member(&module, method, args) {
+        return Some(result);
+    }
+    // `import "std:http"` is normalized to `HTTP` by Cranelift, but
+    // `server_new` lives on the phase 21 C-ABI namespace, not the OOP module.
+    if namespace.eq_ignore_ascii_case("http") || namespace.eq_ignore_ascii_case("__std_http") {
+        if let Some(http) = phase21_http_namespace() {
+            return call_namespace_member(&http, method, args);
+        }
+    }
+    None
+}
+
+fn call_namespace_member(
+    module: &Value,
+    method: &str,
+    args: &[RuntimeValue],
+) -> Option<Result<Value, String>> {
+    let Value::Object(map) = module else {
+        return None;
+    };
+    match map.get(method) {
+        Some(Value::Function(native)) => {
+            let ast_args: Vec<Value> = args.iter().map(runtime_val_to_ast_val).collect();
+            let mut env = NoopEnv;
+            Some(native.0(&mut env, ast_args))
+        }
+        Some(Value::Object(callable)) => {
+            let Some(Value::Str(cname)) = callable.get("__net_callable") else {
+                return None;
+            };
+            let adesh_args: Vec<adesh_runtime::RuntimeValue> = args
+                .iter()
+                .map(crate::backends::common::builtins::net_bridge::core_rv_to_adesh_rv)
+                .collect();
+            let result = adesh_runtime::net::obj_bridge::invoke_named_callable(cname, &adesh_args);
+            Some(Ok(adesh_runtime_to_ast(&result)))
+        }
+        _ => None,
+    }
+}
+
+fn adesh_runtime_to_ast(value: &adesh_runtime::RuntimeValue) -> Value {
+    crate::runtime::stdlib_src::net_bridge::adesh_rv_to_value(value)
 }
 
 /// Generic dispatcher for standard library functions
@@ -172,7 +286,7 @@ pub fn dispatch_stdlib_builtin(name: &str, args: &[RuntimeValue]) -> RuntimeValu
     // title-cased namespace fallback, so Cranelift CallBuiltin dispatch does
     // not silently return Null.
     let func = stdlib.get(name).or_else(|| {
-        if let Some((ns, method)) = name.split_once('.') {
+        if let Some((ns, method)) = name.rsplit_once('.') {
             let titled = format!("{}.{}", title_case_namespace(ns), method);
             let lower = format!("{}.{}", ns.to_lowercase(), method);
             stdlib
@@ -198,7 +312,7 @@ pub fn dispatch_stdlib_builtin(name: &str, args: &[RuntimeValue]) -> RuntimeValu
                 RuntimeValue::Null
             }
         }
-    } else if let Some((ns, method)) = name.split_once('.') {
+    } else if let Some((ns, method)) = name.rsplit_once('.') {
         // Factory namespaces (Parallel, Collections, …) register a module
         // object, not flat `Ns.method` entries. Resolve via the factory.
         let mut env = NoopEnv;
@@ -227,6 +341,17 @@ pub fn dispatch_stdlib_builtin(name: &str, args: &[RuntimeValue]) -> RuntimeValu
                 }
                 Ok(_) | Err(_) => {}
             }
+        }
+        if let Some(result) = call_stdlib_namespace_method(ns, method, args) {
+            return match result {
+                Ok(ret) => ast_val_to_runtime_val(&ret),
+                Err(e) => {
+                    super::CURRENT_EXCEPTION.with(|exc| {
+                        *exc.borrow_mut() = Some(RuntimeValue::String(e));
+                    });
+                    RuntimeValue::Null
+                }
+            };
         }
         super::CURRENT_EXCEPTION.with(|exc| {
             *exc.borrow_mut() = Some(RuntimeValue::String(format!(

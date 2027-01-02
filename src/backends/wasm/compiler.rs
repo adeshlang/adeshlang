@@ -948,7 +948,11 @@ pub(super) fn gen_expr_f64(
                         out.extend(&l.to_bits().to_le_bytes());
                         return Ok(Some("number".into()));
                     }
-                    emit_wasm_array_len(&args[0], out, ctx)?;
+                    if is_string_expr(&args[0], ctx) {
+                        emit_wasm_str_byte_len(&args[0], out, ctx)?;
+                    } else {
+                        emit_wasm_array_len(&args[0], out, ctx)?;
+                    }
                     out.push(0xB7);
                     return Ok(Some("number".into()));
                 }
@@ -1088,6 +1092,8 @@ pub(super) fn gen_expr_f64(
                     out.push(0x44);
                     out.extend(&0.0f64.to_bits().to_le_bytes());
                     Ok(None)
+                } else if let Some(kind) = emit_wasm_path_builtin(name, out, ctx, true)? {
+                    Ok(kind)
                 } else if name == "len" || name == "length" {
                     if let Some(val) = expr_to_value_env(e, ctx.var_values) {
                         if let Some(n) = val.as_f64() {
@@ -1097,7 +1103,11 @@ pub(super) fn gen_expr_f64(
                         }
                     }
                     if let Some(arg) = args.first() {
-                        emit_wasm_array_len(arg, out, ctx)?;
+                        if is_string_expr(arg, ctx) {
+                            emit_wasm_str_byte_len(arg, out, ctx)?;
+                        } else {
+                            emit_wasm_array_len(arg, out, ctx)?;
+                        }
                         out.push(0xB7);
                         return Ok(None);
                     }
@@ -1131,6 +1141,24 @@ pub(super) fn gen_expr_f64(
                     Err(format!("unknown callee in f64 expr: {}", name))
                 }
             } else if let ExprKind::Get(target, method) = &callee.kind {
+                if method == "epoch" && args.is_empty() {
+                    return emit_wasm_epoch_ms(out, ctx, true);
+                }
+                if method == "charAt" {
+                    emit_wasm_char_at(target, args, out, ctx)?;
+                    out.push(0xB7); // f64.convert_i32_s
+                    return Ok(Some("string".into()));
+                }
+                if method == "slice" {
+                    emit_wasm_slice(target, args, out, ctx)?;
+                    out.push(0xB7);
+                    return Ok(Some("string".into()));
+                }
+                if method == "indexOf" {
+                    emit_wasm_index_of(target, args, out, ctx)?;
+                    out.push(0xB7);
+                    return Ok(None);
+                }
                 if let Some(op) = super::dates::method_op(method) {
                     if let Some(index) = ctx.date_op_idx {
                         if method == "now" {
@@ -1238,15 +1266,17 @@ pub(super) fn gen_expr_f64(
                                 return Ok(None);
                             }
                         }
-                        emit_wasm_array_len(target, out, ctx)?;
+                        if is_string_expr(target, ctx) {
+                            emit_wasm_str_byte_len(target, out, ctx)?;
+                        } else {
+                            emit_wasm_array_len(target, out, ctx)?;
+                        }
                         out.push(0xB7);
                         Ok(None)
                     }
-                    _ => {
-                        out.push(0x44);
-                        out.extend(&0.0f64.to_bits().to_le_bytes());
-                        Ok(None)
-                    }
+                    other => Err(format!(
+                        "unsupported WASM method `{other}`"
+                    )),
                 }
             } else {
                 Err(format!("unsupported callee in f64 expr: {:?}", callee.kind))
@@ -1824,10 +1854,27 @@ pub(super) fn gen_expr_i32(
                     out.push(0x44);
                     out.extend(&0f64.to_bits().to_le_bytes());
                     Ok(None)
+                } else if let Some(kind) = emit_wasm_path_builtin(name, out, ctx, false)? {
+                    Ok(kind)
                 } else {
                     Err(format!("unknown callee in i32 expr: {}", name))
                 }
             } else if let ExprKind::Get(target, method) = &callee.kind {
+                if method == "epoch" && args.is_empty() {
+                    return emit_wasm_epoch_ms(out, ctx, false);
+                }
+                if method == "charAt" {
+                    emit_wasm_char_at(target, args, out, ctx)?;
+                    return Ok(Some("string".into()));
+                }
+                if method == "slice" {
+                    emit_wasm_slice(target, args, out, ctx)?;
+                    return Ok(Some("string".into()));
+                }
+                if method == "indexOf" {
+                    emit_wasm_index_of(target, args, out, ctx)?;
+                    return Ok(None);
+                }
                 if emit_std_http_method(target, method, args, out, ctx, /*as_f64*/ false)? {
                     return Ok(None);
                 }
@@ -1907,14 +1954,16 @@ pub(super) fn gen_expr_i32(
                             write_i32_leb(s.len() as i32, out);
                             return Ok(None);
                         }
-                        emit_wasm_array_len(target, out, ctx)?;
+                        if is_string_expr(target, ctx) {
+                            emit_wasm_str_byte_len(target, out, ctx)?;
+                        } else {
+                            emit_wasm_array_len(target, out, ctx)?;
+                        }
                         Ok(None)
                     }
-                    _ => {
-                        out.push(0x41);
-                        write_i32_leb(0, out);
-                        Ok(None)
-                    }
+                    other => Err(format!(
+                        "unsupported WASM method `{other}`"
+                    )),
                 }
             } else {
                 Err(format!("unsupported callee in i32 expr: {:?}", callee.kind))
@@ -3799,6 +3848,9 @@ pub(super) fn expr_to_value_env(e: &Expr, var_values: &FastMap<String, Value>) -
                     };
                     return Some(Value::Array(vec![elem; count]));
                 }
+                if let Some(value) = wasm_path_builtin_value(name, args) {
+                    return Some(value);
+                }
                 if name == "double" && !args.is_empty() {
                     if let Some(v) = expr_to_value_env(&args[0], var_values) {
                         if let Some(n) = v.as_f64() {
@@ -4298,6 +4350,9 @@ fn collect_all_wasm_strings_expr(
         | ExprKind::Spread(inner) => {
             collect_all_wasm_strings_expr(inner, strings, cur_off, var_values);
         }
+        ExprKind::Get(target, _) | ExprKind::OptGet(target, _) => {
+            collect_all_wasm_strings_expr(target, strings, cur_off, var_values);
+        }
         _ => {}
     }
 }
@@ -4373,7 +4428,7 @@ fn collect_all_wasm_strings_stmt(
             }
         }
         StmtKind::Class(class, _) => {
-            for method in &class.methods {
+            for method in class.methods.iter().chain(&class.static_methods) {
                 for st in method.body.iter() {
                     collect_all_wasm_strings_stmt(st, strings, cur_off, var_values);
                 }
@@ -8024,6 +8079,18 @@ pub(crate) fn compile_ast_to_file_with_options(
         strings.push(("object".into(), cur_off));
         cur_off += 7;
     }
+    let path_sep = std::path::MAIN_SEPARATOR.to_string();
+    if !strings.iter().any(|(x, _)| x == &path_sep) {
+        strings.push((path_sep.clone(), cur_off));
+        cur_off += path_sep.len() as u32 + 1;
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd = cwd.to_string_lossy().into_owned();
+        if !strings.iter().any(|(x, _)| x == &cwd) {
+            strings.push((cwd.clone(), cur_off));
+            cur_off += cwd.len() as u32 + 1;
+        }
+    }
     if matches!(abi, WasmAbi::WasiPreview1 | WasmAbi::WasiPreview2) {
         for literal in ["NaN", "Infinity", "-Infinity", "-", "."] {
             if !strings.iter().any(|(x, _)| x == literal) {
@@ -9425,6 +9492,11 @@ pub(super) fn is_string_expr(e: &Expr, ctx: &CompilerContext) -> bool {
             }
         }
         ExprKind::Call(callee, args, _) => {
+            if let ExprKind::Get(_, method) = &callee.kind
+                && matches!(method.as_str(), "charAt" | "slice")
+            {
+                return true;
+            }
             if let ExprKind::Get(target, method) = &callee.kind {
                 if let ExprKind::Variable(recv) = &target.kind {
                     if super::collections_rt::collection_kind(recv, ctx).is_some()
@@ -9467,6 +9539,709 @@ pub(super) fn is_string_expr(e: &Expr, ctx: &CompilerContext) -> bool {
     }
 }
 
+fn wasm_path_builtin_value(name: &str, args: &[Expr]) -> Option<Value> {
+    if !args.is_empty() {
+        return None;
+    }
+    match name {
+        "path_sep" => Some(Value::Str(std::path::MAIN_SEPARATOR.to_string())),
+        "path_is_windows" => Some(Value::Bool(cfg!(windows))),
+        "path_current" => std::env::current_dir()
+            .ok()
+            .map(|p| Value::Str(p.to_string_lossy().into_owned())),
+        "path_home" => Some(Value::Str(
+            std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .unwrap_or_else(|_| {
+                    if cfg!(windows) {
+                        r"C:\Users\Default".to_string()
+                    } else {
+                        "/home/user".to_string()
+                    }
+                }),
+        )),
+        "path_temp" => Some(Value::Str(
+            std::env::temp_dir().to_string_lossy().into_owned(),
+        )),
+        _ => None,
+    }
+}
+
+/// Path helpers the shipped `Path.adesh` library calls by bare name.
+/// The separator follows the host that compiles and runs `adesh run --wasm`.
+fn emit_wasm_path_builtin(
+    name: &str,
+    out: &mut Vec<u8>,
+    ctx: &CompilerContext,
+    as_f64: bool,
+) -> Result<Option<Option<String>>, String> {
+    match name {
+        "path_sep" => {
+            let sep = std::path::MAIN_SEPARATOR.to_string();
+            let off = wasm_string_offset(&sep, ctx) as i32;
+            if as_f64 {
+                out.push(0x44);
+                out.extend(&(off as f64).to_bits().to_le_bytes());
+            } else {
+                out.push(0x41);
+                write_i32_leb(off, out);
+            }
+            Ok(Some(Some("string".into())))
+        }
+        "path_is_windows" => {
+            let yes = cfg!(windows);
+            if as_f64 {
+                out.push(0x44);
+                out.extend(&(if yes { 1.0f64 } else { 0.0 }).to_bits().to_le_bytes());
+            } else {
+                out.push(0x41);
+                write_i32_leb(if yes { 1 } else { 0 }, out);
+            }
+            Ok(Some(Some("bool".into())))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Milliseconds since the Unix epoch, matching `time.epoch()` and `Date.now()`.
+fn emit_wasm_epoch_ms(
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    as_f64: bool,
+) -> Result<Option<String>, String> {
+    if let Some(index) = ctx.date_op_idx {
+        out.push(0x44);
+        out.extend(&0.0f64.to_le_bytes());
+        out.push(0x41);
+        write_i32_leb(0, out);
+        out.push(0x10);
+        write_u32_leb(index, out);
+        if !as_f64 {
+            out.push(0xAA); // i32.trunc_f64_s
+        }
+        return Ok(None);
+    }
+    if ctx.wasi_sys.clock_time_get.is_some() {
+        emit_host_net_expr("__wasi_clock_now_ms", &[], out, ctx, as_f64)?;
+        return Ok(None);
+    }
+    Err("time.epoch requires the env Date adapter or a WASI clock".into())
+}
+
+fn emit_wasm_str_byte_len(
+    arg: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    emit_expr_str_ptr_len(out, ctx, Some(arg), "len")?;
+    emit_wasm_save_ptr_len(out, ctx, CHAR_PTR_SLOT, CHAR_LEN_SLOT)?;
+    emit_i32_load_slot(out, CHAR_LEN_SLOT);
+    Ok(())
+}
+
+/// UTF-8 byte width of the character that starts at `ptr + pos`.
+fn emit_wasm_utf8_width(out: &mut Vec<u8>) {
+    // stack: byte
+    emit_i32_const(out, CHAR_WIDTH_SLOT);
+    emit_i32_const(out, 1);
+    emit_i32_store_to_slot_from_stack_value(out);
+    // if byte >= 0xC0, width is at least 2
+    emit_i32_load_slot(out, CHAR_BYTE_SLOT);
+    emit_i32_const(out, 0xC0);
+    out.push(0x4F); // i32.ge_u
+    out.push(0x04);
+    out.push(0x40);
+    emit_i32_const(out, CHAR_WIDTH_SLOT);
+    emit_i32_const(out, 2);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_load_slot(out, CHAR_BYTE_SLOT);
+    emit_i32_const(out, 0xE0);
+    out.push(0x4F);
+    out.push(0x04);
+    out.push(0x40);
+    emit_i32_const(out, CHAR_WIDTH_SLOT);
+    emit_i32_const(out, 3);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_load_slot(out, CHAR_BYTE_SLOT);
+    emit_i32_const(out, 0xF0);
+    out.push(0x4F);
+    out.push(0x04);
+    out.push(0x40);
+    emit_i32_const(out, CHAR_WIDTH_SLOT);
+    emit_i32_const(out, 4);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0B);
+    out.push(0x0B);
+    out.push(0x0B);
+}
+
+/// `text.charAt(index)` — one Unicode scalar, or an empty string when the
+/// index is negative or past the end. Leaves a NUL-terminated pointer.
+fn emit_wasm_char_at(
+    target: &Expr,
+    args: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    let index = args
+        .first()
+        .ok_or_else(|| "charAt requires an index".to_string())?;
+    let scratch = wasm_scratch_i32(ctx)?;
+    emit_expr_str_ptr_len(out, ctx, Some(target), "charAt")?;
+    emit_wasm_save_ptr_len(out, ctx, CHAR_PTR_SLOT, CHAR_LEN_SLOT)?;
+    emit_i32_const(out, CHAR_IDX_SLOT);
+    gen_expr_i32(index, out, ctx)?;
+    emit_i32_store_to_slot_from_stack_value(out);
+
+    out.push(0x02); // block $done
+    out.push(0x40);
+    out.push(0x02); // block $empty
+    out.push(0x40);
+
+    emit_i32_load_slot(out, CHAR_IDX_SLOT);
+    emit_i32_const(out, 0);
+    out.push(0x48); // i32.lt_s
+    out.push(0x0D);
+    write_u32_leb(0, out);
+
+    emit_i32_const(out, CHAR_POS_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_const(out, CHAR_SEEN_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+
+    out.push(0x02); // block $found
+    out.push(0x40);
+    out.push(0x03); // loop $scan
+    out.push(0x40);
+
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    emit_i32_load_slot(out, CHAR_LEN_SLOT);
+    out.push(0x4F); // i32.ge_u
+    out.push(0x0D); // br_if $empty
+    write_u32_leb(2, out);
+
+    emit_i32_load_slot(out, CHAR_SEEN_SLOT);
+    emit_i32_load_slot(out, CHAR_IDX_SLOT);
+    out.push(0x46); // i32.eq
+    out.push(0x0D); // br_if $found
+    write_u32_leb(1, out);
+
+    emit_i32_const(out, CHAR_BYTE_SLOT);
+    emit_i32_load_slot(out, CHAR_PTR_SLOT);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    out.push(0x6A);
+    out.push(0x2D); // i32.load8_u
+    out.push(0x00);
+    out.push(0x00);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_wasm_utf8_width(out);
+
+    emit_i32_const(out, CHAR_POS_SLOT);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    emit_i32_load_slot(out, CHAR_WIDTH_SLOT);
+    out.push(0x6A);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_const(out, CHAR_SEEN_SLOT);
+    emit_i32_load_slot(out, CHAR_SEEN_SLOT);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0C);
+    write_u32_leb(0, out);
+    out.push(0x0B); // end loop
+    out.push(0x0B); // end found
+
+    emit_i32_const(out, CHAR_BYTE_SLOT);
+    emit_i32_load_slot(out, CHAR_PTR_SLOT);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_wasm_utf8_width(out);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    emit_i32_load_slot(out, CHAR_WIDTH_SLOT);
+    out.push(0x6A);
+    emit_i32_load_slot(out, CHAR_LEN_SLOT);
+    out.push(0x4B); // i32.gt_u
+    out.push(0x04);
+    out.push(0x40);
+    emit_i32_const(out, CHAR_WIDTH_SLOT);
+    emit_i32_load_slot(out, CHAR_LEN_SLOT);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    out.push(0x6B);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0B);
+
+    emit_i32_load_slot(out, CHAR_WIDTH_SLOT);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    out.push(0x10);
+    write_u32_leb(ctx.alloc_idx, out);
+    out.push(0x21);
+    write_u32_leb(scratch, out);
+    emit_i32_const(out, CHAR_OUT_SLOT);
+    out.push(0x20);
+    write_u32_leb(scratch, out);
+    emit_i32_store_to_slot_from_stack_value(out);
+
+    emit_i32_const(out, CHAR_COPY_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x02);
+    out.push(0x40);
+    out.push(0x03);
+    out.push(0x40);
+    emit_i32_load_slot(out, CHAR_COPY_SLOT);
+    emit_i32_load_slot(out, CHAR_WIDTH_SLOT);
+    out.push(0x4F);
+    out.push(0x0D);
+    write_u32_leb(1, out);
+    emit_i32_load_slot(out, CHAR_OUT_SLOT);
+    emit_i32_load_slot(out, CHAR_COPY_SLOT);
+    out.push(0x6A);
+    emit_i32_load_slot(out, CHAR_PTR_SLOT);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    out.push(0x6A);
+    emit_i32_load_slot(out, CHAR_COPY_SLOT);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x3A); // i32.store8
+    out.push(0x00);
+    out.push(0x00);
+    emit_i32_const(out, CHAR_COPY_SLOT);
+    emit_i32_load_slot(out, CHAR_COPY_SLOT);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0C);
+    write_u32_leb(0, out);
+    out.push(0x0B);
+    out.push(0x0B);
+    emit_i32_load_slot(out, CHAR_OUT_SLOT);
+    emit_i32_load_slot(out, CHAR_WIDTH_SLOT);
+    out.push(0x6A);
+    emit_i32_const(out, 0);
+    out.push(0x3A);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x0C); // br $done
+    write_u32_leb(1, out);
+
+    out.push(0x0B); // end empty
+    emit_i32_const(out, 1);
+    out.push(0x10);
+    write_u32_leb(ctx.alloc_idx, out);
+    out.push(0x21);
+    write_u32_leb(scratch, out);
+    emit_i32_const(out, CHAR_OUT_SLOT);
+    out.push(0x20);
+    write_u32_leb(scratch, out);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x20);
+    write_u32_leb(scratch, out);
+    emit_i32_const(out, 0);
+    out.push(0x3A);
+    out.push(0x00);
+    out.push(0x00);
+
+    out.push(0x0B); // end done
+    emit_i32_load_slot(out, CHAR_OUT_SLOT);
+    Ok(())
+}
+
+const CHAR_PTR_SLOT: i32 = 64;
+const CHAR_LEN_SLOT: i32 = 68;
+const CHAR_IDX_SLOT: i32 = 72;
+const CHAR_POS_SLOT: i32 = 76;
+const CHAR_SEEN_SLOT: i32 = 80;
+const CHAR_OUT_SLOT: i32 = 84;
+const CHAR_WIDTH_SLOT: i32 = 88;
+const CHAR_BYTE_SLOT: i32 = 92;
+const CHAR_COPY_SLOT: i32 = 96;
+const SLICE_START_SLOT: i32 = 100;
+const SLICE_END_SLOT: i32 = 104;
+const SLICE_CHARS_SLOT: i32 = 108;
+const SLICE_FROM_SLOT: i32 = 112;
+const INDEX_HAY_SLOT: i32 = 116;
+const INDEX_HAY_LEN_SLOT: i32 = 120;
+const INDEX_NEEDLE_SLOT: i32 = 124;
+const INDEX_NEEDLE_LEN_SLOT: i32 = 128;
+const INDEX_AT_SLOT: i32 = 132;
+const INDEX_J_SLOT: i32 = 136;
+const INDEX_RESULT_SLOT: i32 = 140;
+
+/// Store the receiver string pointer and byte length in the char slots.
+fn emit_wasm_store_receiver(
+    target: &Expr,
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+    what: &str,
+) -> Result<(), String> {
+    emit_expr_str_ptr_len(out, ctx, Some(target), what)?;
+    emit_wasm_save_ptr_len(out, ctx, CHAR_PTR_SLOT, CHAR_LEN_SLOT)
+}
+
+/// Save a ptr/len pair already on the stack. Static strings do not write the host slots.
+fn emit_wasm_save_ptr_len(
+    out: &mut Vec<u8>,
+    ctx: &CompilerContext,
+    ptr_slot: i32,
+    len_slot: i32,
+) -> Result<(), String> {
+    let ptr_local = wasm_scratch_i32(ctx)?;
+    let len_local = wasm_scratch_val(ctx)?;
+    out.push(0x21);
+    write_u32_leb(len_local, out);
+    out.push(0x21);
+    write_u32_leb(ptr_local, out);
+    emit_i32_const(out, ptr_slot);
+    out.push(0x20);
+    write_u32_leb(ptr_local, out);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_const(out, len_slot);
+    out.push(0x20);
+    write_u32_leb(len_local, out);
+    emit_i32_store_to_slot_from_stack_value(out);
+    Ok(())
+}
+
+/// Count Unicode scalars in the receiver already stored in the char slots.
+fn emit_wasm_count_chars(out: &mut Vec<u8>) {
+    emit_i32_const(out, CHAR_POS_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_const(out, SLICE_CHARS_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x02);
+    out.push(0x40);
+    out.push(0x03);
+    out.push(0x40);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    emit_i32_load_slot(out, CHAR_LEN_SLOT);
+    out.push(0x4F);
+    out.push(0x0D);
+    write_u32_leb(1, out);
+    emit_i32_const(out, CHAR_BYTE_SLOT);
+    emit_i32_load_slot(out, CHAR_PTR_SLOT);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_wasm_utf8_width(out);
+    emit_i32_const(out, CHAR_POS_SLOT);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    emit_i32_load_slot(out, CHAR_WIDTH_SLOT);
+    out.push(0x6A);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_const(out, SLICE_CHARS_SLOT);
+    emit_i32_load_slot(out, SLICE_CHARS_SLOT);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0C);
+    write_u32_leb(0, out);
+    out.push(0x0B);
+    out.push(0x0B);
+}
+
+/// Byte offset of Unicode scalar `index_slot`, or the string length when past the end.
+fn emit_wasm_char_byte_offset(out: &mut Vec<u8>, index_slot: i32, dest_slot: i32) {
+    emit_i32_const(out, CHAR_POS_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_const(out, CHAR_SEEN_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x02);
+    out.push(0x40);
+    out.push(0x03);
+    out.push(0x40);
+    emit_i32_load_slot(out, CHAR_SEEN_SLOT);
+    emit_i32_load_slot(out, index_slot);
+    out.push(0x4F); // seen >= index
+    out.push(0x0D);
+    write_u32_leb(1, out);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    emit_i32_load_slot(out, CHAR_LEN_SLOT);
+    out.push(0x4F);
+    out.push(0x0D);
+    write_u32_leb(1, out);
+    emit_i32_const(out, CHAR_BYTE_SLOT);
+    emit_i32_load_slot(out, CHAR_PTR_SLOT);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_wasm_utf8_width(out);
+    emit_i32_const(out, CHAR_POS_SLOT);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    emit_i32_load_slot(out, CHAR_WIDTH_SLOT);
+    out.push(0x6A);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_const(out, CHAR_SEEN_SLOT);
+    emit_i32_load_slot(out, CHAR_SEEN_SLOT);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0C);
+    write_u32_leb(0, out);
+    out.push(0x0B);
+    out.push(0x0B);
+    emit_i32_const(out, dest_slot);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    emit_i32_store_to_slot_from_stack_value(out);
+}
+
+/// `text.slice(start[, end])` with character indexes. Negative indexes count
+/// from the end, matching the interpreter. Leaves a NUL-terminated pointer.
+fn emit_wasm_slice(
+    target: &Expr,
+    args: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    let start = args
+        .first()
+        .ok_or_else(|| "slice requires a start index".to_string())?;
+    let scratch = wasm_scratch_i32(ctx)?;
+    emit_wasm_store_receiver(target, out, ctx, "slice")?;
+    emit_wasm_count_chars(out);
+    emit_i32_const(out, SLICE_START_SLOT);
+    gen_expr_i32(start, out, ctx)?;
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_const(out, SLICE_END_SLOT);
+    if let Some(end) = args.get(1) {
+        gen_expr_i32(end, out, ctx)?;
+    } else {
+        emit_i32_load_slot(out, SLICE_CHARS_SLOT);
+    }
+    emit_i32_store_to_slot_from_stack_value(out);
+
+    // Negative indexes count from the end; clamp into 0..=char_len.
+    for slot in [SLICE_START_SLOT, SLICE_END_SLOT] {
+        emit_i32_load_slot(out, slot);
+        emit_i32_const(out, 0);
+        out.push(0x48); // i32.lt_s
+        out.push(0x04);
+        out.push(0x40);
+        emit_i32_const(out, slot);
+        emit_i32_load_slot(out, SLICE_CHARS_SLOT);
+        emit_i32_load_slot(out, slot);
+        out.push(0x6A);
+        emit_i32_store_to_slot_from_stack_value(out);
+        out.push(0x0B);
+        emit_i32_load_slot(out, slot);
+        emit_i32_const(out, 0);
+        out.push(0x48);
+        out.push(0x04);
+        out.push(0x40);
+        emit_i32_const(out, slot);
+        emit_i32_const(out, 0);
+        emit_i32_store_to_slot_from_stack_value(out);
+        out.push(0x0B);
+        emit_i32_load_slot(out, slot);
+        emit_i32_load_slot(out, SLICE_CHARS_SLOT);
+        out.push(0x4A); // i32.gt_s
+        out.push(0x04);
+        out.push(0x40);
+        emit_i32_const(out, slot);
+        emit_i32_load_slot(out, SLICE_CHARS_SLOT);
+        emit_i32_store_to_slot_from_stack_value(out);
+        out.push(0x0B);
+    }
+    // Empty when end <= start.
+    emit_i32_load_slot(out, SLICE_END_SLOT);
+    emit_i32_load_slot(out, SLICE_START_SLOT);
+    out.push(0x48);
+    out.push(0x04);
+    out.push(0x40);
+    emit_i32_const(out, SLICE_END_SLOT);
+    emit_i32_load_slot(out, SLICE_START_SLOT);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0B);
+
+    emit_wasm_char_byte_offset(out, SLICE_START_SLOT, SLICE_FROM_SLOT);
+    emit_wasm_char_byte_offset(out, SLICE_END_SLOT, CHAR_POS_SLOT);
+    emit_i32_const(out, CHAR_WIDTH_SLOT);
+    emit_i32_load_slot(out, CHAR_POS_SLOT);
+    emit_i32_load_slot(out, SLICE_FROM_SLOT);
+    out.push(0x6B); // byte length
+    emit_i32_store_to_slot_from_stack_value(out);
+
+    emit_i32_load_slot(out, CHAR_WIDTH_SLOT);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    out.push(0x10);
+    write_u32_leb(ctx.alloc_idx, out);
+    out.push(0x21);
+    write_u32_leb(scratch, out);
+    emit_i32_const(out, CHAR_OUT_SLOT);
+    out.push(0x20);
+    write_u32_leb(scratch, out);
+    emit_i32_store_to_slot_from_stack_value(out);
+
+    emit_i32_const(out, CHAR_COPY_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x02);
+    out.push(0x40);
+    out.push(0x03);
+    out.push(0x40);
+    emit_i32_load_slot(out, CHAR_COPY_SLOT);
+    emit_i32_load_slot(out, CHAR_WIDTH_SLOT);
+    out.push(0x4F);
+    out.push(0x0D);
+    write_u32_leb(1, out);
+    emit_i32_load_slot(out, CHAR_OUT_SLOT);
+    emit_i32_load_slot(out, CHAR_COPY_SLOT);
+    out.push(0x6A);
+    emit_i32_load_slot(out, CHAR_PTR_SLOT);
+    emit_i32_load_slot(out, SLICE_FROM_SLOT);
+    out.push(0x6A);
+    emit_i32_load_slot(out, CHAR_COPY_SLOT);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x3A);
+    out.push(0x00);
+    out.push(0x00);
+    emit_i32_const(out, CHAR_COPY_SLOT);
+    emit_i32_load_slot(out, CHAR_COPY_SLOT);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0C);
+    write_u32_leb(0, out);
+    out.push(0x0B);
+    out.push(0x0B);
+    emit_i32_load_slot(out, CHAR_OUT_SLOT);
+    emit_i32_load_slot(out, CHAR_WIDTH_SLOT);
+    out.push(0x6A);
+    emit_i32_const(out, 0);
+    out.push(0x3A);
+    out.push(0x00);
+    out.push(0x00);
+    emit_i32_load_slot(out, CHAR_OUT_SLOT);
+    Ok(())
+}
+
+/// `text.indexOf(needle)` returns the byte index, or -1. Matches the interpreter.
+fn emit_wasm_index_of(
+    target: &Expr,
+    args: &[Expr],
+    out: &mut Vec<u8>,
+    ctx: &mut CompilerContext,
+) -> Result<(), String> {
+    let needle = args
+        .first()
+        .ok_or_else(|| "indexOf requires a search string".to_string())?;
+    emit_expr_str_ptr_len(out, ctx, Some(target), "indexOf")?;
+    emit_wasm_save_ptr_len(out, ctx, INDEX_HAY_SLOT, INDEX_HAY_LEN_SLOT)?;
+    emit_expr_str_ptr_len(out, ctx, Some(needle), "indexOf")?;
+    emit_wasm_save_ptr_len(out, ctx, INDEX_NEEDLE_SLOT, INDEX_NEEDLE_LEN_SLOT)?;
+
+    emit_i32_const(out, INDEX_RESULT_SLOT);
+    emit_i32_const(out, -1);
+    emit_i32_store_to_slot_from_stack_value(out);
+    emit_i32_load_slot(out, INDEX_NEEDLE_LEN_SLOT);
+    out.push(0x45); // empty needle matches at 0
+    out.push(0x04);
+    out.push(0x40);
+    emit_i32_const(out, INDEX_RESULT_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x05); // else
+    emit_i32_const(out, INDEX_AT_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x02);
+    out.push(0x40);
+    out.push(0x03);
+    out.push(0x40);
+    emit_i32_load_slot(out, INDEX_AT_SLOT);
+    emit_i32_load_slot(out, INDEX_NEEDLE_LEN_SLOT);
+    out.push(0x6A);
+    emit_i32_load_slot(out, INDEX_HAY_LEN_SLOT);
+    out.push(0x4B); // at + needle_len > hay_len
+    out.push(0x0D);
+    write_u32_leb(1, out);
+
+    emit_i32_const(out, INDEX_J_SLOT);
+    emit_i32_const(out, 0);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x02);
+    out.push(0x40);
+    out.push(0x03);
+    out.push(0x40);
+    emit_i32_load_slot(out, INDEX_J_SLOT);
+    emit_i32_load_slot(out, INDEX_NEEDLE_LEN_SLOT);
+    out.push(0x4F);
+    out.push(0x0D);
+    write_u32_leb(1, out);
+    emit_i32_load_slot(out, INDEX_HAY_SLOT);
+    emit_i32_load_slot(out, INDEX_AT_SLOT);
+    out.push(0x6A);
+    emit_i32_load_slot(out, INDEX_J_SLOT);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    emit_i32_load_slot(out, INDEX_NEEDLE_SLOT);
+    emit_i32_load_slot(out, INDEX_J_SLOT);
+    out.push(0x6A);
+    out.push(0x2D);
+    out.push(0x00);
+    out.push(0x00);
+    out.push(0x47); // bytes differ
+    out.push(0x0D);
+    write_u32_leb(1, out);
+    emit_i32_const(out, INDEX_J_SLOT);
+    emit_i32_load_slot(out, INDEX_J_SLOT);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0C);
+    write_u32_leb(0, out);
+    out.push(0x0B);
+    out.push(0x0B);
+    emit_i32_load_slot(out, INDEX_J_SLOT);
+    emit_i32_load_slot(out, INDEX_NEEDLE_LEN_SLOT);
+    out.push(0x46);
+    out.push(0x04);
+    out.push(0x40);
+    emit_i32_const(out, INDEX_RESULT_SLOT);
+    emit_i32_load_slot(out, INDEX_AT_SLOT);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0C); // matched, leave the outer scan — depth depends
+    write_u32_leb(2, out);
+    out.push(0x0B);
+
+    emit_i32_const(out, INDEX_AT_SLOT);
+    emit_i32_load_slot(out, INDEX_AT_SLOT);
+    emit_i32_const(out, 1);
+    out.push(0x6A);
+    emit_i32_store_to_slot_from_stack_value(out);
+    out.push(0x0C);
+    write_u32_leb(0, out);
+    out.push(0x0B);
+    out.push(0x0B);
+    out.push(0x0B); // end else
+    emit_i32_load_slot(out, INDEX_RESULT_SLOT);
+    Ok(())
+}
+
 fn emit_expr_str_ptr_len(
     out: &mut Vec<u8>,
     ctx: &mut CompilerContext,
@@ -9478,7 +10253,19 @@ fn emit_expr_str_ptr_len(
     }
     let expr = arg.ok_or_else(|| format!("{what} requires a string argument"))?;
     emit_i32_const(out, HOST_PTR_SLOT);
-    gen_expr_i32(expr, out, ctx)?;
+    if let ExprKind::Call(callee, args, _) = &expr.kind
+        && let ExprKind::Get(target, method) = &callee.kind
+        && method == "charAt"
+    {
+        emit_wasm_char_at(target, args, out, ctx)?;
+    } else if let ExprKind::Call(callee, args, _) = &expr.kind
+        && let ExprKind::Get(target, method) = &callee.kind
+        && method == "slice"
+    {
+        emit_wasm_slice(target, args, out, ctx)?;
+    } else {
+        gen_expr_i32(expr, out, ctx)?;
+    }
     emit_i32_store_to_slot_from_stack_value(out);
     emit_i32_const(out, HOST_LEN_SLOT);
     emit_i32_const(out, 0);

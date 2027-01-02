@@ -47,6 +47,20 @@ fn links_private_dependencies_but_not_unused_exports() {
 }
 
 #[test]
+fn time_module_binds_the_injected_time_namespace() {
+    let ast = linked("import Time; print(Time.epochMillis());", Path::new(".")).unwrap();
+    let rendered = format!("{ast:?}");
+    assert!(
+        rendered.contains("__std_time"),
+        "Time.epochMillis must call the injected time namespace: {rendered}"
+    );
+    assert!(
+        !rendered.contains("Variable(\"time\")"),
+        "linked Time functions must not keep the unbound name time: {rendered}"
+    );
+}
+
+#[test]
 fn rejects_access_to_private_symbols() {
     let dir = fixture();
     let error = linked(

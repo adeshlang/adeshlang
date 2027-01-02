@@ -11,7 +11,7 @@ fn runProductionWssExample() {
     print("=== AdeshLang Enterprise Production WSS (Real Server Certs from Env/Disk) ===");
 
     // 1. Load Environment Configuration via Env stdlib (.env / system variables)
-    Env.load(".env"); // Loads local .env file
+    Env.load("examples/Libraries/websocket/sample.env");
 
     let sslCertDir = Env.getOrDefault("SSL_CERT_DIR", "certs");
     let sslCertFileName = Env.getOrDefault("SSL_CERT_FILE", "fullchain.pem");

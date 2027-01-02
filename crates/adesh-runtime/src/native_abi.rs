@@ -93,7 +93,9 @@ pub extern "C" fn aot_clock() -> f64 {
 /// Dispatcher for float builtins: `aot_math_f64(op, x, y) -> f64` (XMM0).
 /// Opcodes match `src/backends/native/lower.rs`:
 /// 1 sin, 2 cos, 3 tan, 4 asin, 5 acos, 6 atan, 7 sqrt, 8 exp, 9 log,
-/// 10 log10, 11 fabs, 12 floor, 13 ceil, 14 round, 16 pow(x, y).
+/// 10 log10, 11 fabs, 12 floor, 13 ceil, 14 round, 15 atan2, 16 pow(x, y),
+/// 19 log2, 20 sinh, 21 cosh, 22 tanh, 23 asinh, 24 acosh, 25 atanh,
+/// 26 cbrt, 27 hypot, 28 trunc, 29 fmod.
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_math_f64(op: i64, x: f64, y: f64) -> f64 {
     match op {
@@ -111,11 +113,78 @@ pub extern "C" fn aot_math_f64(op: i64, x: f64, y: f64) -> f64 {
         12 => x.floor(),
         13 => x.ceil(),
         14 => x.round(),
+        15 => x.atan2(y),
         16 => x.powf(y),
         17 => x.min(y),
         18 => x.max(y),
+        19 => x.log2(),
+        20 => x.sinh(),
+        21 => x.cosh(),
+        22 => x.tanh(),
+        23 => x.asinh(),
+        24 => x.acosh(),
+        25 => x.atanh(),
+        26 => x.cbrt(),
+        27 => x.hypot(y),
+        28 => x.trunc(),
+        29 => x % y,
         _ => f64::NAN,
     }
+}
+
+fn math_gcd_u128(a: i64, b: i64) -> u128 {
+    let mut a = (a as i128).unsigned_abs();
+    let mut b = (b as i128).unsigned_abs();
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    a
+}
+
+fn math_gcd_i64(a: i64, b: i64) -> i64 {
+    math_gcd_u128(a, b).min(i64::MAX as u128) as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_math_gcd(a: i64, b: i64) -> i64 {
+    math_gcd_i64(a, b)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_math_lcm(a: i64, b: i64) -> i64 {
+    if a == 0 || b == 0 {
+        return 0;
+    }
+    let gcd = math_gcd_u128(a, b);
+    let lcm = ((a as i128).unsigned_abs() / gcd) * (b as i128).unsigned_abs();
+    lcm.min(i64::MAX as u128) as i64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_math_factorial(n: i64) -> i64 {
+    if n < 0 {
+        return 0;
+    }
+    let mut res = 1i64;
+    let mut i = 1i64;
+    while i <= n {
+        res = res.saturating_mul(i);
+        if res == i64::MAX {
+            return res;
+        }
+        i += 1;
+    }
+    res
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_math_isqrt(n: i64) -> i64 {
+    if n <= 0 {
+        return 0;
+    }
+    (n as f64).sqrt() as i64
 }
 
 // ============================================================================
@@ -130,6 +199,10 @@ fn map_key(handle: u64) -> String {
         }
         _ => value_as_string(handle),
     }
+}
+
+fn fs_path_text(handle: u64) -> Option<String> {
+    crate::fs_path_arg(handle)
 }
 
 pub(crate) fn value_as_string(handle: u64) -> String {
@@ -1001,6 +1074,9 @@ pub fn call_callable(fp: usize, args: &[i64]) -> u64 {
 /// [`call_callable`] for a caller that knows whether `fp` is a closure.
 pub(crate) fn call_known(fp: usize, is_closure: bool, args: &[i64]) -> u64 {
     if let Some(ret) = crate::interp_callbacks::try_invoke(fp, args) {
+        return ret;
+    }
+    if let Some(ret) = crate::jit_callbacks::try_invoke(fp, args) {
         return ret;
     }
     let mut a = [0u64; 4];
@@ -2137,8 +2213,8 @@ pub extern "C" fn aot_col_set_remove(set_handle: u64, item_handle: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_path_join2(a_val: u64, b_val: u64) -> u64 {
     crate::ffi_guard(|| {
-        let a = value_as_string(a_val);
-        let b = value_as_string(b_val);
+        let a = fs_path_text(a_val).unwrap_or_default();
+        let b = fs_path_text(b_val).unwrap_or_default();
         let mut p = std::path::PathBuf::from(a);
         p.push(b);
         aot_store_value(RuntimeValue::String(p.to_string_lossy().into_owned()))
@@ -2149,7 +2225,7 @@ pub extern "C" fn aot_fs_path_join2(a_val: u64, b_val: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_path_normalize(path_val: u64) -> u64 {
     crate::ffi_guard(|| {
-        let raw = value_as_string(path_val);
+        let raw = fs_path_text(path_val).unwrap_or_default();
         let mut out = std::path::PathBuf::new();
         for comp in std::path::Path::new(&raw).components() {
             match comp {
@@ -2175,7 +2251,9 @@ pub extern "C" fn aot_fs_path_normalize(path_val: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_readdir(path_val: u64) -> u64 {
     crate::ffi_guard(|| {
-        let path = value_as_string(path_val);
+        let Some(path) = fs_path_text(path_val) else {
+            return aot_store_value(RuntimeValue::Null);
+        };
         match std::fs::read_dir(&path) {
             Ok(rd) => {
                 let mut names: Vec<String> = rd
@@ -2195,7 +2273,9 @@ pub extern "C" fn aot_fs_readdir(path_val: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_metadata_size(path_val: u64) -> i64 {
     crate::ffi_guard(|| {
-        let path = value_as_string(path_val);
+        let Some(path) = fs_path_text(path_val) else {
+            return -1;
+        };
         match std::fs::metadata(&path) {
             Ok(meta) => i64::try_from(meta.len()).unwrap_or(i64::MAX),
             Err(_) => -1,
@@ -2207,7 +2287,9 @@ pub extern "C" fn aot_fs_metadata_size(path_val: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_write_bool(path_val: u64, content_val: u64) -> i64 {
     crate::ffi_guard(|| {
-        let path = value_as_string(path_val);
+        let Some(path) = fs_path_text(path_val) else {
+            return 0;
+        };
         let content = value_as_string(content_val);
         if std::fs::write(&path, content).is_ok() {
             1
@@ -2220,7 +2302,9 @@ pub extern "C" fn aot_fs_write_bool(path_val: u64, content_val: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_exists_bool(path_val: u64) -> i64 {
     crate::ffi_guard(|| {
-        let path = value_as_string(path_val);
+        let Some(path) = fs_path_text(path_val) else {
+            return 0;
+        };
         if std::path::Path::new(&path).exists() {
             1
         } else {
@@ -2232,7 +2316,9 @@ pub extern "C" fn aot_fs_exists_bool(path_val: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_is_file_bool(path_val: u64) -> i64 {
     crate::ffi_guard(|| {
-        let path = value_as_string(path_val);
+        let Some(path) = fs_path_text(path_val) else {
+            return 0;
+        };
         if std::path::Path::new(&path).is_file() {
             1
         } else {
@@ -2244,7 +2330,9 @@ pub extern "C" fn aot_fs_is_file_bool(path_val: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_is_dir_bool(path_val: u64) -> i64 {
     crate::ffi_guard(|| {
-        let path = value_as_string(path_val);
+        let Some(path) = fs_path_text(path_val) else {
+            return 0;
+        };
         if std::path::Path::new(&path).is_dir() {
             1
         } else {
@@ -2256,7 +2344,9 @@ pub extern "C" fn aot_fs_is_dir_bool(path_val: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_mkdir_bool(path_val: u64) -> i64 {
     crate::ffi_guard(|| {
-        let path = value_as_string(path_val);
+        let Some(path) = fs_path_text(path_val) else {
+            return 0;
+        };
         if std::fs::create_dir_all(&path).is_ok() {
             1
         } else {
@@ -2268,7 +2358,9 @@ pub extern "C" fn aot_fs_mkdir_bool(path_val: u64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_delete_bool(path_val: u64) -> i64 {
     crate::ffi_guard(|| {
-        let path = value_as_string(path_val);
+        let Some(path) = fs_path_text(path_val) else {
+            return 0;
+        };
         let p = std::path::Path::new(&path);
         let ok = if p.is_dir() {
             std::fs::remove_dir_all(p).is_ok()

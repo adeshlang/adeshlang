@@ -18,6 +18,23 @@ use super::functions::{
 };
 use super::statements::lower_stmt;
 
+/// Helpers the shipped class stdlibs call by bare name (`path_current`,
+/// `envGet`, `io_stdout_write`). Cranelift lowers those calls through
+/// `jit_call_builtin`, which already resolves the stdlib registry.
+fn registered_stdlib_helper(name: &str) -> bool {
+    use std::sync::OnceLock;
+    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            crate::stdlib::create_stdlib()
+                .all_names()
+                .into_iter()
+                .map(str::to_string)
+                .collect()
+        })
+        .contains(name)
+}
+
 /// Global counter for generating unique lambda names
 static LAMBDA_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -56,7 +73,7 @@ fn seed_class_metadata(lir: &mut LirModule, class: &HirClass) {
     let methods = methods.map(|method| method.name.clone()).collect();
     lir.class_methods.insert(class.name.clone(), methods);
     for method in &class.static_methods {
-        let symbol = format!("{}_{}", class.name, method.name);
+        let symbol = format!("{}__static_{}", class.name, method.name);
         lir.static_methods.insert(symbol);
     }
     note_float_fields(lir, &class.name, &class.field_types);
@@ -686,7 +703,7 @@ pub fn hir_to_lir(hir: &HirModule) -> Result<LirModule, String> {
 fn static_method_function(class: &HirClass, method: &HirMethod) -> HirFunction {
     let params = method.params.iter();
     HirFunction {
-        name: format!("{}_{}", class.name, method.name),
+        name: format!("{}__static_{}", class.name, method.name),
         params: params
             .map(|(name, ty)| (name.clone(), ty.clone(), None))
             .collect(),
@@ -891,6 +908,9 @@ pub(super) fn untrack_drop_var(ctx: &mut LowerCtx, name: &str) {
 
 pub(super) fn is_builtin(name: &str) -> bool {
     let name = name.strip_prefix("std:").unwrap_or(name);
+    if registered_stdlib_helper(name) {
+        return true;
+    }
     if name.starts_with("fs.")
         || name.starts_with("FS.")
         || name.starts_with("input.")
@@ -956,6 +976,11 @@ pub(super) fn is_namespace(name: &str) -> bool {
             | "Thread"
             | "Mutex"
             | "Channel"
+            | "channel"
+            | "Async"
+            | "async"
+            | "Sync"
+            | "sync"
             | "ThreadPool"
             | "Random"
             | "random"

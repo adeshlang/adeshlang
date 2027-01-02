@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 thread_local! {
     static FUNCTIONS: RefCell<FastMap<String, Function>> = RefCell::new(FastMap::default());
     static PARENTS: RefCell<FastMap<String, String>> = RefCell::new(FastMap::default());
-    static ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
 pub(super) fn register(stmts: &[Stmt]) {
@@ -29,7 +29,7 @@ pub(super) fn register(stmts: &[Stmt]) {
                                 .insert(class.name.clone(), parent.clone());
                         });
                     }
-                    for f in &class.methods {
+                    for f in class.methods.iter().chain(&class.static_methods) {
                         functions.insert(format!("{}.{}", class.name, f.name), f.clone());
                     }
                 }
@@ -161,21 +161,40 @@ pub(super) fn call(
     args: &[Expr],
     caller: &FastMap<String, Value>,
 ) -> Option<(Value, Vec<Stmt>)> {
-    if ACTIVE.with(|active| active.get()) {
+    if DEPTH.with(|depth| depth.get()) >= 32 {
         return None;
     }
     let (key, receiver) = match &callee.kind {
         ExprKind::Variable(name) => (name.clone(), None),
         ExprKind::Get(target, method) => {
-            let value = expr_to_value_env(target, caller)?;
-            let Value::Object(fields) = &value else {
-                return None;
-            };
-            let class = match fields.get("__class").or_else(|| fields.get("__struct")) {
-                Some(Value::Str(name)) => name.clone(),
-                _ => return None,
-            };
-            (format!("{class}.{method}"), Some(value))
+            if let ExprKind::Variable(class) = &target.kind {
+                let key = format!("{class}.{method}");
+                let is_static = FUNCTIONS.with(|functions| functions.borrow().contains_key(&key))
+                    && !caller.contains_key(class);
+                if is_static {
+                    (key, None)
+                } else {
+                    let value = expr_to_value_env(target, caller)?;
+                    let Value::Object(fields) = &value else {
+                        return None;
+                    };
+                    let class = match fields.get("__class").or_else(|| fields.get("__struct")) {
+                        Some(Value::Str(name)) => name.clone(),
+                        _ => return None,
+                    };
+                    (format!("{class}.{method}"), Some(value))
+                }
+            } else {
+                let value = expr_to_value_env(target, caller)?;
+                let Value::Object(fields) = &value else {
+                    return None;
+                };
+                let class = match fields.get("__class").or_else(|| fields.get("__struct")) {
+                    Some(Value::Str(name)) => name.clone(),
+                    _ => return None,
+                };
+                (format!("{class}.{method}"), Some(value))
+            }
         }
         _ => return None,
     };
@@ -209,7 +228,8 @@ fn fold_registered_call(
     // to the caller's globals or execute host operations during compilation.
     let mut env = FastMap::default();
     if let Some(receiver) = receiver {
-        env.insert("this".into(), receiver);
+        env.insert("this".into(), receiver.clone());
+        env.insert("self".into(), receiver);
     }
     let mut index = 0;
     for (name, default, _) in &function.params {
@@ -241,7 +261,8 @@ fn call_exact(key: &str, receiver: Value, args: &[Expr]) -> Option<(Value, Vec<S
         values.push(expr_to_value_env(arg, &FastMap::default())?);
     }
     let mut env = FastMap::default();
-    env.insert("this".into(), receiver);
+    env.insert("this".into(), receiver.clone());
+    env.insert("self".into(), receiver);
     let mut index = 0;
     for (name, default, _) in &function.params {
         if name == "this" {
@@ -263,13 +284,16 @@ fn invoke(
     mut env: FastMap<String, Value>,
     return_this: bool,
 ) -> Option<(Value, Vec<Stmt>)> {
-    ACTIVE.with(|active| active.set(true));
+    DEPTH.with(|depth| depth.set(depth.get() + 1));
     let mut prints = Vec::new();
     let result = run(&function.body, &mut env, &mut prints, &mut 10_000);
-    ACTIVE.with(|active| active.set(false));
+    DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
     let value = result?.unwrap_or_else(|| {
         if return_this || function.is_constructor {
-            env.get("this").cloned().unwrap_or(Value::Null)
+            env.get("self")
+                .or_else(|| env.get("this"))
+                .cloned()
+                .unwrap_or(Value::Null)
         } else {
             Value::Null
         }
@@ -370,6 +394,11 @@ fn run(
                                 return None;
                             };
                             std::sync::Arc::make_mut(fields).insert(field.clone(), value);
+                            if name == "self" || name == "this" {
+                                let updated = env.get(name).cloned()?;
+                                env.insert("self".into(), updated.clone());
+                                env.insert("this".into(), updated);
+                            }
                         }
                         ExprKind::Index(target, idx) => {
                             let ExprKind::Variable(name) = &target.kind else {

@@ -228,6 +228,15 @@ pub fn value_to_adesh_rv(v: &Value) -> adesh_runtime::RuntimeValue {
             }
             adesh_runtime::RuntimeValue::Object(out.into())
         }
+        Value::Instance(inst) => {
+            let mut out = std::collections::BTreeMap::new();
+            if let Ok(fields) = inst.fields.read() {
+                for (k, val) in fields.iter() {
+                    out.insert(k.clone(), value_to_adesh_rv(val));
+                }
+            }
+            adesh_runtime::RuntimeValue::Object(out.into())
+        }
         Value::Function(_) | Value::UserFunction(_) => {
             let id = register_callback(v.clone());
             adesh_runtime::RuntimeValue::Function(adesh_runtime::interp_callbacks::encode(id))

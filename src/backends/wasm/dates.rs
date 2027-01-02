@@ -29,7 +29,11 @@ fn expr_uses_dates(expr: &Expr) -> bool {
         ExprKind::Call(target, args, _)
         | ExprKind::OptCall(target, args, _)
         | ExprKind::New(target, args) => {
-            expr_uses_dates(target) || args.iter().any(expr_uses_dates)
+            let epoch = matches!(
+                &target.kind,
+                ExprKind::Get(_, method) if method == "epoch"
+            );
+            epoch || expr_uses_dates(target) || args.iter().any(expr_uses_dates)
         }
         ExprKind::Binary(l, _, r)
         | ExprKind::Logical(l, _, r)

@@ -546,6 +546,93 @@ pub extern "C" fn adesh_thread_join(handle_id: u64) -> u64 {
     }
 }
 
+struct WatchdogState {
+    deadline: Option<std::time::Instant>,
+    generation: u64,
+    running: bool,
+}
+
+fn watchdog_state() -> &'static StdMutex<WatchdogState> {
+    static STATE: OnceLock<StdMutex<WatchdogState>> = OnceLock::new();
+    STATE.get_or_init(|| {
+        StdMutex::new(WatchdogState {
+            deadline: None,
+            generation: 0,
+            running: false,
+        })
+    })
+}
+
+fn watchdog_millis(raw: u64) -> u64 {
+    match crate::unpack_aot_arg(raw) {
+        crate::RuntimeValue::Int(n) | crate::RuntimeValue::I64(n) if n > 0 => n as u64,
+        crate::RuntimeValue::U64(n) => n,
+        _ if raw > 0 && raw < (1 << 48) => raw,
+        _ => 0,
+    }
+}
+
+/// Install a process watchdog. A later call keeps the earlier deadline.
+/// The interpreter returns a disarm handle; compiled programs that only
+/// install the deadline can ignore the result.
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_thread_watchdog(timeout_ms: u64) -> u64 {
+    crate::ffi_guard(|| {
+        let millis = watchdog_millis(timeout_ms);
+        if millis == 0 {
+            return 0;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(millis);
+        let mut state = watchdog_state().lock().unwrap_or_else(|e| e.into_inner());
+        state.deadline = Some(match state.deadline {
+            Some(existing) if existing < deadline => existing,
+            _ => deadline,
+        });
+        let generation = state.generation;
+        let start = !state.running;
+        state.running = true;
+        drop(state);
+        if start {
+            let _ = std::thread::Builder::new()
+                .name("adesh-watchdog".into())
+                .spawn(move || watchdog_loop(generation));
+        }
+        0
+    })
+}
+
+fn watchdog_loop(generation: u64) {
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let state = watchdog_state().lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation != generation {
+            return;
+        }
+        let Some(deadline) = state.deadline else {
+            return;
+        };
+        if std::time::Instant::now() >= deadline {
+            drop(state);
+            eprintln!(
+                "[adeshlang] watchdog: process exceeded deadline; killing hung threads (exit 124)"
+            );
+            std::process::exit(124);
+        }
+    }
+}
+
+/// Cancel the process watchdog installed by [`adesh_thread_watchdog`].
+#[unsafe(no_mangle)]
+pub extern "C" fn adesh_thread_disarm_watchdog() -> u64 {
+    crate::ffi_guard(|| {
+        let mut state = watchdog_state().lock().unwrap_or_else(|e| e.into_inner());
+        state.deadline = None;
+        state.generation = state.generation.wrapping_add(1);
+        state.running = false;
+        0
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{AdeshThreadPool, Job};

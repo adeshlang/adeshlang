@@ -1166,6 +1166,36 @@ impl Interpreter {
     fn native_side_effects_handle(&self) -> Option<Arc<Mutex<Vec<NativeEffect>>>> {
         Some(self.native_side_effects.clone())
     }
+
+    /// Registry entries bind `fs` as the factory function. Path methods call
+    /// `fs.exists`, so stdlib module scopes need the filesystem namespace object.
+    fn bind_stdlib_fs_namespace(&mut self, env: usize) {
+        let registry = crate::stdlib::create_stdlib();
+        if let Some(func) = registry.get("fs") {
+            if let Ok(fs_val) = func(self, vec![]) {
+                self.define_at(env, "fs".to_string(), fs_val.clone(), None);
+                self.define_at(env, "FS".to_string(), fs_val, None);
+            }
+        }
+    }
+
+    /// Env methods call `Path.new`. The registry binds `Path` as the native
+    /// namespace function, which hides the Path class loaded for Env.
+    fn bind_path_class_if_present(&mut self, env: usize) {
+        if let Some(path_val) = self.envs[self.global].values.get("Path").cloned() {
+            if matches!(path_val, Value::Class(_)) {
+                self.define_at(env, "Path".to_string(), path_val, None);
+            }
+        }
+    }
+
+    fn bind_class_if_present(&mut self, env: usize, name: &str) {
+        if let Some(val) = self.envs[self.global].values.get(name).cloned() {
+            if matches!(val, Value::Class(_)) {
+                self.define_at(env, name.to_string(), val, None);
+            }
+        }
+    }
 }
 
 /// Helper function to coerce a value to match a target type (e.g., i32, u8, f64)
@@ -14700,6 +14730,7 @@ impl Interpreter {
                                     }
                                 }
                             }
+                            self.bind_stdlib_fs_namespace(path_mod_env);
                             for s in &prog_path {
                                 let _ = self.exec_stmt(s, path_mod_env, loader, &path_full);
                             }
@@ -14750,6 +14781,10 @@ impl Interpreter {
                         );
                     }
                 }
+            }
+            self.bind_stdlib_fs_namespace(mod_env);
+            if is_env {
+                self.bind_path_class_if_present(mod_env);
             }
             for s in &prog {
                 let mut execute = false;
@@ -14974,6 +15009,8 @@ impl Interpreter {
                     }
                 }
             }
+            self.bind_stdlib_fs_namespace(mod_env);
+            self.bind_class_if_present(mod_env, "Env");
             for s in &prog {
                 let mut execute = false;
                 match &s.kind {
@@ -15392,6 +15429,7 @@ impl Interpreter {
                                     }
                                 }
                             }
+                            self.bind_stdlib_fs_namespace(path_mod_env);
                             for s in &prog_path {
                                 let _ = self.exec_stmt(s, path_mod_env, loader, &path_full);
                             }
@@ -15442,6 +15480,10 @@ impl Interpreter {
                         );
                     }
                 }
+            }
+            self.bind_stdlib_fs_namespace(mod_env);
+            if is_env {
+                self.bind_path_class_if_present(mod_env);
             }
             for s in &prog {
                 let mut execute = false;
@@ -15666,6 +15708,8 @@ impl Interpreter {
                     }
                 }
             }
+            self.bind_stdlib_fs_namespace(mod_env);
+            self.bind_class_if_present(mod_env, "Env");
             for s in &prog {
                 let mut execute = false;
                 match &s.kind {
@@ -16292,6 +16336,7 @@ impl Interpreter {
                                         }
                                     }
                                 }
+                                self.bind_stdlib_fs_namespace(path_mod_env);
                                 for s in &prog_path {
                                     let _ = self.exec_stmt(s, path_mod_env, loader, &path_full);
                                 }
@@ -16342,6 +16387,10 @@ impl Interpreter {
                             );
                         }
                     }
+                }
+                self.bind_stdlib_fs_namespace(mod_env);
+                if is_env {
+                    self.bind_path_class_if_present(mod_env);
                 }
                 for s in &prog {
                     let mut execute = false;

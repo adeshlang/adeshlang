@@ -709,7 +709,7 @@ export class Process {
     }
 
     static fn shell(commandString: string) {
-        let isWin = Env.isWindows();
+        let isWin = envPlatformInfo().os == "windows";
         let shellCmd = isWin ? "cmd.exe" : "sh";
         let flag = isWin ? "/C" : "-c";
         return Process.run(shellCmd, [flag, commandString]);

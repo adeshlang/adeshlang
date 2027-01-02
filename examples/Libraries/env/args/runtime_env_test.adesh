@@ -9,7 +9,7 @@ print("  env(API_KEY):", Env.env("API_KEY"));
 print("");
 
 // Load the .env file
-let de = Env.envFromFile("examples/args/.env");
+let de = Env.envFromFile("examples/Libraries/env/args/sample.env");
 print("Loaded .env file as object:");
 print("  de.API_KEY:", de.API_KEY);
 print("  de.DB_HOST:", de.DB_HOST);

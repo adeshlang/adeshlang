@@ -145,6 +145,9 @@ pub fn run_with_native_jit(path: &PathBuf, src: &str, parsed: &ParsedArgs) -> Re
         parsed.program_args.clone(),
         Some(path.to_string_lossy().to_string()),
     );
+    let mut runtime_argv = vec![path.to_string_lossy().to_string()];
+    runtime_argv.extend(parsed.program_args.iter().cloned());
+    adesh_runtime::set_program_argv(runtime_argv);
 
     // Handle VIR/LIR backend selection
     if parsed.config.use_lir {

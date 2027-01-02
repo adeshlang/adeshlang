@@ -31,10 +31,7 @@ fn print_live(label) {
     let nm = "";
     while r < listed.len() {
         row = listed[r];
-        nm = row.name;
-        if (nm == null) {
-            nm = "(unnamed)";
-        }
+        nm = row.name ?? "(unnamed)";
         print(`    ${nm}  id=${row.id}`);
         r = r + 1;
     }
@@ -109,10 +106,7 @@ while clock() < deadline {
     r = 0;
     while r < listed.len() {
         row = listed[r];
-        nm = row.name;
-        if (nm == null) {
-            nm = "(unnamed)";
-        }
+        nm = row.name ?? "(unnamed)";
         print(`    ${nm}  id=${row.id}`);
         r = r + 1;
     }
