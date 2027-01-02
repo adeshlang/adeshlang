@@ -1683,6 +1683,63 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// The type of `target.pop()`, if `target` is declared to hold 64-bit
+    /// numbers. The elements of other arrays may have any type.
+    pub(super) fn popped_number(&self, target: &HirExpr) -> Option<HirType> {
+        match self.infer_expr_type(target)? {
+            HirType::Array(element, _) if matches!(*element, HirType::I64 | HirType::F64) => {
+                Some(*element)
+            }
+            _ => None,
+        }
+    }
+
+    /// The register that holds a number of the kind `number` with these bits.
+    fn word_as_number(&mut self, number: u64, word: VirtualRegister) -> VirtualRegister {
+        if number == kind::F64 {
+            self.bitcast_gpr_bits_to_fp(word)
+        } else {
+            word
+        }
+    }
+
+    /// `target.pop()` of an array in a variable.
+    fn try_lower_pop(&mut self, target: &HirExpr) -> Option<VirtualRegister> {
+        if !matches!(target, HirExpr::LoadVar(_))
+            || !matches!(self.infer_expr_type(target), Some(HirType::Array(..)))
+        {
+            return None;
+        }
+        let (root, steps) = self.place(target)?;
+        if !steps.is_empty() {
+            return None;
+        }
+        let number = self.popped_number(target).as_ref().and_then(number_kind);
+        let load_form = match number {
+            Some(kind::F64) => form::F64_BITS,
+            Some(_) => form::INT,
+            None => form::UNTYPED,
+        };
+        let variable = number.and_then(|_| self.typed_variable(root));
+        let mut guards = Vec::new();
+        let root = self.lower_root(root, &[], &mut guards);
+        let general = |ctx: &mut Self| {
+            let load_form = ctx.emit_imm_vreg(load_form as i64);
+            let word = ctx.call_for_word("aot_array_pop", &[root, load_form]);
+            ctx.emit_index_error_check_of(word);
+            word
+        };
+        let word = match variable {
+            Some(variable) => self.pop_typed_element(variable, root, general),
+            None => general(self),
+        };
+        self.end_guards(guards);
+        Some(match number {
+            Some(number) => self.word_as_number(number, word),
+            None => word,
+        })
+    }
+
     /// A method of a string or container that the runtime implements.
     pub(super) fn try_lower_container_method(
         &mut self,
@@ -1716,6 +1773,12 @@ impl<'a> FunctionLoweringContext<'a> {
             && let Some(len) = self.try_lower_typed_len(target)
         {
             return Some(len);
+        }
+        if method == "pop"
+            && args.is_empty()
+            && let Some(last) = self.try_lower_pop(target)
+        {
+            return Some(last);
         }
         // Methods that call back must see the container in its place.
         let runs_no_code = method != "sort"
@@ -1771,6 +1834,15 @@ impl<'a> FunctionLoweringContext<'a> {
         self.end_held(held);
         self.emit_index_error_check_of(boxed);
         let call = HirExpr::MethodCall(Box::new(target.clone()), method.into(), args.to_vec());
+        if method == "pop"
+            && let Some(number) = self.popped_number(target).as_ref().and_then(number_kind)
+        {
+            let number_word = self.emit_imm_vreg(number as i64);
+            let owned = self.emit_imm_vreg(1);
+            let word = self.call_for_word("aot_declared_word", &[boxed, number_word, owned]);
+            self.emit_index_error_check_of(word);
+            return Some(self.word_as_number(number, word));
+        }
         let unbox = unbox_symbol(self.infer_expr_type(&call).as_ref());
         let word = self.call_for_word(unbox, &[boxed]);
         self.emit_call_with_args("aot_release_replaced", &[boxed, word]);

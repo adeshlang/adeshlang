@@ -4287,6 +4287,7 @@ pub const INDEX_ERROR_WORD: u64 = -0x5AD0_1DE1_i64 as u64;
 /// Error texts shared with the interpreter.
 pub const ERR_DIVISION_BY_ZERO: &str = "Division by zero";
 pub const ERR_INDEX_OUT_OF_BOUNDS: &str = "index out of bounds";
+pub(crate) const ERR_POP_FROM_EMPTY: &str = "Cannot pop from empty array";
 pub const ERR_INDEX_NOT_INTEGER: &str = "index must be integer";
 pub const ERR_NEGATIVE_INDEX_WRITE: &str = "negative index not supported";
 pub const ERR_ELEMENT_NOT_NUMERIC: &str = "array element is not a number";
@@ -7165,7 +7166,7 @@ fn method_in_place(
                 }
                 "pop" => {
                     let Some(last) = arr.len().checked_sub(1) else {
-                        return Some(Fail("Cannot pop from empty array"));
+                        return Some(Fail(ERR_POP_FROM_EMPTY));
                     };
                     let index = match args.first() {
                         None => Some(last),
@@ -7531,7 +7532,7 @@ fn call_array_method(
             });
             Some(match outcome.flatten()? {
                 Some(last) => aot_store_value(last),
-                None => fail_invalid_index("Cannot pop from empty array"),
+                None => fail_invalid_index(ERR_POP_FROM_EMPTY),
             })
         }
         _ => None,

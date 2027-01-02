@@ -9974,6 +9974,14 @@ impl<'a> FunctionLoweringContext<'a> {
                     _ => None,
                 }
             }
+            HirExpr::MethodCall(target, method, args)
+                if self.counts_owners()
+                    && method == "pop"
+                    && args.is_empty()
+                    && self.popped_number(target).is_some() =>
+            {
+                self.popped_number(target)
+            }
             HirExpr::MethodCall(target, method, _)
                 if method == "is_alive"
                     && (!self.scope.method_owners.contains_key(method)

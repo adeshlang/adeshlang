@@ -474,6 +474,19 @@ impl TypedArray {
         Some(element.value(unsafe { element.read(array.data.cast(), position) }))
     }
 
+    /// Take the last number out. `None`, and nothing happened, for rows, for
+    /// characters, and if there is none.
+    pub(crate) fn pop(&mut self) -> Option<RuntimeValue> {
+        if self.is_text() {
+            return None;
+        }
+        let last = self.len().checked_sub(1)?;
+        let value = self.get(last)?;
+        // SAFETY: as in `header`. Numbers need no destructor.
+        unsafe { self.0.as_mut().array.len = last };
+        Some(value)
+    }
+
     /// Whether the elements are of the kind `code`.
     pub(crate) fn holds(&self, code: u64) -> bool {
         self.header().element.code() == code

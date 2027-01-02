@@ -520,8 +520,9 @@ static uint32_t shortest_digits(uint32_t hi_bits, uint32_t lo_bits, char *digits
         if (high && low) {
             big_assign(&t, &r);
             big_shl(&t, 1);
-            const int order = big_cmp(&t, &s);
-            if (order > 0 || (order == 0 && (digit & 1) != 0)) {
+            /* The middle goes up, as in the texts that the rest of the runtime
+             * makes. */
+            if (big_cmp(&t, &s) >= 0) {
                 ++digit;
             }
         } else if (high) {
@@ -534,7 +535,8 @@ static uint32_t shortest_digits(uint32_t hi_bits, uint32_t lo_bits, char *digits
     return count;
 }
 
-uint64_t aot_print_f64_narrow(double value, int32_t newline) {
+/* The text of a number, in `text` with room for 400 characters, and its length. */
+uint32_t adesh_native_float_text(double value, char *text) {
     union {
         double number;
         uint32_t word[2];
@@ -546,7 +548,6 @@ uint64_t aot_print_f64_narrow(double value, int32_t newline) {
     const uint32_t biased = (hi >> 20) & 0x7FF;
     const uint32_t frac_hi = hi & 0xFFFFF;
 
-    char text[400];
     uint32_t length = 0;
     if (biased == 0x7FF) {
         if (frac_hi != 0 || lo != 0) {
@@ -604,6 +605,12 @@ uint64_t aot_print_f64_narrow(double value, int32_t newline) {
         }
     }
     text[length] = '\0';
+    return length;
+}
+
+uint64_t aot_print_f64_narrow(double value, int32_t newline) {
+    char text[400];
+    adesh_native_float_text(value, text);
     return adesh_native_print_cstr(text, (int64_t)newline);
 }
 

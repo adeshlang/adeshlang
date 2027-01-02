@@ -1242,6 +1242,17 @@ impl FunctionLoweringContext<'_> {
         self.current_block_id = self.func.create_block(&done_lbl);
     }
 
+    /// Whether `value`, which `expr` was lowered to, is a 64-bit signed integer
+    /// and never the handle of one.
+    fn is_int_word_of(&self, expr: &HirExpr, value: VirtualRegister) -> bool {
+        self.func.vreg_class(value) != adesh_codegen::machine_ir::RegisterClass::Float
+            && !self.is_bigint_expr(expr)
+            && matches!(
+                self.infer_expr_type(expr),
+                Some(HirType::Int | HirType::I64)
+            )
+    }
+
     /// `out = lhs == rhs` or `lhs != rhs` for values that may be handles. An
     /// integer is compared inline with a value that turns out to be one too.
     pub fn emit_dynamic_equality(
@@ -1260,6 +1271,24 @@ impl FunctionLoweringContext<'_> {
             [l, r] if is_integer(r) && is_untyped(l) => Some(lhs.1),
             _ => None,
         };
+        if [lhs, rhs]
+            .iter()
+            .all(|&(e, value)| self.is_int_word_of(e, value))
+        {
+            self.emit(MachineInstruction::Compare {
+                lhs: reg(lhs.1),
+                rhs: reg(rhs.1),
+            });
+            self.emit(MachineInstruction::SetCc {
+                dst: reg(out),
+                cc: if is_ne {
+                    ConditionCode::NotEqual
+                } else {
+                    ConditionCode::Equal
+                },
+            });
+            return;
+        }
         let dynamic_lbl = self.fresh_label("eq_dynamic");
         let done_lbl = self.fresh_label("eq_done");
         if let Some(untyped) = untyped {

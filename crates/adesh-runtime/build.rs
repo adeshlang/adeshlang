@@ -12,6 +12,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/native_output.c");
     let mut build = cc::Build::new();
     build.file("src/native_output.c").warnings(true);
+    println!("cargo:rerun-if-changed=src/native_arrays.c");
+    build.file("src/native_arrays.c");
     if build.get_compiler().is_like_msvc() {
         // This standalone runtime object is linked without the MSVC CRT that
         // normally supplies __security_cookie and __security_check_cookie.

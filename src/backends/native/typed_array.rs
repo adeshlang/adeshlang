@@ -546,6 +546,52 @@ impl<'a> FunctionLoweringContext<'a> {
         self.current_block_id = self.func.create_block(&done);
     }
 
+    /// `array.pop()`; `general` does it any other way, and raises the error if
+    /// there is no element. Returns the word of the element.
+    pub(super) fn pop_typed_element(
+        &mut self,
+        variable: TypedVariable,
+        array: VirtualRegister,
+        general: impl FnOnce(&mut Self) -> VirtualRegister,
+    ) -> VirtualRegister {
+        let (slow, done) = (
+            self.fresh_label("typed_slow"),
+            self.fresh_label("typed_done"),
+        );
+        let header = self.current_header(variable, array);
+        let len = self.load_word(field(header, LEN));
+        self.compare(reg(len), MachineOperand::Immediate(0));
+        self.unless(ConditionCode::Equal, &slow);
+        self.emit(MachineInstruction::Sub {
+            dst: reg(len),
+            src: MachineOperand::Immediate(1),
+        });
+        let element = self.element(header, len, variable.size());
+        let word = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Load {
+            dst: reg(word),
+            src: element,
+            size: variable.size(),
+        });
+        self.emit(MachineInstruction::Store {
+            dst: field(header, LEN),
+            src: reg(len),
+            size: 8,
+        });
+        self.go_to(&done);
+        self.start_cold_block(&slow);
+        let first = self.func.blocks.len();
+        let other = general(self);
+        self.mark_cold_from(first);
+        self.emit(MachineInstruction::Move {
+            dst: reg(word),
+            src: reg(other),
+        });
+        self.go_to(&done);
+        self.current_block_id = self.func.create_block(&done);
+        word
+    }
+
     /// `array[rows].push(word)`; `general` also makes room for more.
     pub(super) fn push_to_row(
         &mut self,

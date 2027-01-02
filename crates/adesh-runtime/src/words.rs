@@ -728,6 +728,25 @@ pub unsafe extern "C" fn aot_array_push(root: u64, word: u64, kind: u64) -> u64 
     unsafe { aot_place_push(root, std::ptr::null(), 0, word, kind) }
 }
 
+/// `root.pop()` of an array, in the form that [`aot_index_load`] gives.
+#[unsafe(no_mangle)]
+pub extern "C" fn aot_array_pop(root: u64, form: u64) -> u64 {
+    if let Some(Some(last)) = crate::if_typed(root, typed_array::TypedArray::pop) {
+        return loaded(last, form);
+    }
+    ffi_guard(|| {
+        let last = with_value_mut(root, |value| match value {
+            RuntimeValue::Array(items) => Some(items.pop()),
+            _ => None,
+        });
+        match last.flatten() {
+            Some(Some(last)) => loaded(last, form),
+            Some(None) => fail_invalid_index(crate::ERR_POP_FROM_EMPTY),
+            None => fail_invalid_index("'pop' is not a method of this value"),
+        }
+    })
+}
+
 /// Append `value` if `root` is an array of any values, else give it back.
 fn push_to_array(root: u64, value: RuntimeValue) -> Result<(), RuntimeValue> {
     match crate::lock_shard(root).get_mut(&root) {
