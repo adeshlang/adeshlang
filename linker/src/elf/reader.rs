@@ -1,5 +1,6 @@
 //! ELF Object File Reader.
 
+use crate::debug::DebugProcessor;
 use crate::elf::header::*;
 use crate::error::{ErrorCode, LinkError, LinkResult};
 use crate::object::ObjectFile;
@@ -113,6 +114,15 @@ pub struct ElfReader;
 
 impl ElfReader {
     pub fn read(bytes: &[u8], path: &Path, file_index: usize) -> LinkResult<ObjectFile> {
+        Self::read_impl(bytes, path, file_index, false)
+    }
+
+    pub(crate) fn read_impl(
+        bytes: &[u8],
+        path: &Path,
+        file_index: usize,
+        strip_debug: bool,
+    ) -> LinkResult<ObjectFile> {
         if bytes.len() < 16 {
             return Err(LinkError::new(
                 ErrorCode::InvalidObject,
@@ -717,6 +727,11 @@ impl ElfReader {
                     0
                 };
 
+                // Only skip independent fields. Paired relocations must
+                // remain in order for whole-object validation.
+                let discard = strip_debug
+                    && matches!(arch, Arch::X86 | Arch::X86_64 | Arch::AArch64)
+                    && DebugProcessor::is_debug_section(&obj.sections[target_obj_sec]);
                 let mut pending_uleb_offset = None;
                 for r_i in 0..num_relocs {
                     let off = start + r_i * r_entsize;
@@ -813,21 +828,6 @@ impl ElfReader {
                             pending_uleb_offset = Some(r_offset);
                         }
                     }
-
-                    let sym_name = if sym_idx < obj.symbols.len() {
-                        let s = &obj.symbols[sym_idx];
-                        if s.sym_type == SymbolType::Section {
-                            if let Some(sec_idx) = s.section_index {
-                                obj.sections[sec_idx].name.clone()
-                            } else {
-                                s.name.clone()
-                            }
-                        } else {
-                            s.name.clone()
-                        }
-                    } else {
-                        String::new()
-                    };
 
                     let kind = match (arch, reloc_type) {
                         (Arch::X86, R_386_NONE) => continue,
@@ -1020,6 +1020,26 @@ impl ElfReader {
                                 RelocationKind::Absolute32
                             }
                         }
+                    };
+
+                    if discard {
+                        obj.validate_field(&obj.sections[target_obj_sec], r_offset, kind)?;
+                        continue;
+                    }
+
+                    let sym_name = if sym_idx < obj.symbols.len() {
+                        let s = &obj.symbols[sym_idx];
+                        if s.sym_type == SymbolType::Section {
+                            if let Some(sec_idx) = s.section_index {
+                                obj.sections[sec_idx].name.clone()
+                            } else {
+                                s.name.clone()
+                            }
+                        } else {
+                            s.name.clone()
+                        }
+                    } else {
+                        String::new()
                     };
 
                     let mut reloc_rec = Relocation::new(r_offset, sym_name, kind, r_addend);

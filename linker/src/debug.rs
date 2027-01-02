@@ -6,6 +6,10 @@ use crate::section::Section;
 pub struct DebugProcessor;
 
 impl DebugProcessor {
+    pub(crate) fn is_debug_section(sec: &Section) -> bool {
+        !sec.is_alloc() && sec.name.starts_with(".debug")
+    }
+
     pub fn strip_debug_sections(objects: &mut [ObjectFile], strip_all: bool, strip_debug: bool) {
         if !strip_all && !strip_debug {
             return;
@@ -13,9 +17,8 @@ impl DebugProcessor {
 
         for obj in objects.iter_mut() {
             let discard = |sec: &Section| {
-                !sec.is_alloc()
-                    && (sec.name.starts_with(".debug")
-                        || (strip_all && sec.name.starts_with(".comment")))
+                Self::is_debug_section(sec)
+                    || (strip_all && !sec.is_alloc() && sec.name.starts_with(".comment"))
             };
             if !obj.sections.iter().any(discard) {
                 continue;

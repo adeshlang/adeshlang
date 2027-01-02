@@ -98,6 +98,32 @@ impl ObjectFile {
         self.symbols.iter().find(|s| s.name == name)
     }
 
+    pub(crate) fn validate_field(
+        &self,
+        sec: &Section,
+        offset: u64,
+        kind: crate::relocation::RelocationKind,
+    ) -> LinkResult<()> {
+        let size = kind.size_in_bytes();
+        if sec.kind != crate::section::SectionKind::Bss
+            && offset
+                .checked_add(size as u64)
+                .is_none_or(|end| end > sec.data.len() as u64)
+        {
+            return Err(LinkError::new(
+                ErrorCode::InvalidObject,
+                format!(
+                    "object `{}` section `{}` relocation at 0x{:x} exceeds section size 0x{:x}",
+                    self.display_name(),
+                    sec.name,
+                    offset,
+                    sec.data.len()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Perform defensive validation on sections, symbols, and relocations.
     pub fn validate(&self) -> LinkResult<()> {
         for sec in &self.sections {
@@ -151,24 +177,7 @@ impl ObjectFile {
                     })?;
                     validate_diff_pair(set, sub)?;
                 }
-                let size = reloc.kind.size_in_bytes();
-                if sec.kind != crate::section::SectionKind::Bss
-                    && reloc
-                        .offset
-                        .checked_add(size as u64)
-                        .is_none_or(|end| end > sec.data.len() as u64)
-                {
-                    return Err(LinkError::new(
-                        ErrorCode::InvalidObject,
-                        format!(
-                            "object `{}` section `{}` relocation at 0x{:x} exceeds section size 0x{:x}",
-                            self.display_name(),
-                            sec.name,
-                            reloc.offset,
-                            sec.data.len()
-                        ),
-                    ));
-                }
+                self.validate_field(sec, reloc.offset, reloc.kind)?;
             }
 
             if sec.alignment == 0 || (sec.alignment & (sec.alignment - 1)) != 0 {
