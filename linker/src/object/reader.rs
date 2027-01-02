@@ -42,6 +42,20 @@ impl ObjectReader {
         Ok(object)
     }
 
+    /// Validate the original layout even when debug fields are discarded.
+    pub(crate) fn read_stripped_elf(bytes: &[u8], path: &Path) -> LinkResult<ObjectFile> {
+        use crate::debug::DebugProcessor;
+        let mut object = ElfReader::read_impl(bytes, path, 0, true)?;
+        Self::check_layout(&object)?;
+        DebugProcessor::strip_debug_sections(std::slice::from_mut(&mut object), false, true);
+        if object.sections.iter().any(DebugProcessor::is_debug_section) {
+            // A retained section references debug data. Restore every
+            // relocation, including those within the debug data itself.
+            return ElfReader::read(bytes, path, 0);
+        }
+        Ok(object)
+    }
+
     /// Reject numbers that no real program has, so that the layout can add
     /// sizes and addresses without overflow and the output stays small.
     fn check_layout(object: &ObjectFile) -> LinkResult<()> {
@@ -301,5 +315,48 @@ impl ObjectReader {
 
         obj.validate()?;
         Ok(obj)
+    }
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stripped_elf_validates_fields_and_restores_referenced_debug_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("input.s");
+        let path = dir.path().join("input.o");
+        let read = |data: &str, debug: &str| {
+            fs::write(
+                &source,
+                format!(".text\nentry: ret\n.data\n{data}\n.section .debug_info,\"\"\n{debug}\n"),
+            )
+            .unwrap();
+            assert!(
+                std::process::Command::new("cc")
+                    .arg("-c")
+                    .arg(&source)
+                    .arg("-o")
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            ObjectReader::read_stripped_elf(&fs::read(&path).unwrap(), &path)
+        };
+        let stripped = read(".quad entry", ".quad entry").unwrap();
+        assert!(stripped.find_section(".debug_info").is_none());
+        let retained = read(".quad .debug_info", ".quad entry").unwrap();
+        assert_eq!(
+            retained
+                .find_section(".debug_info")
+                .unwrap()
+                .relocations
+                .len(),
+            1
+        );
+        let bad = read(".quad entry", ".quad 0\n.reloc ., R_X86_64_64, entry").unwrap_err();
+        assert!(bad.to_string().contains("exceeds section size"));
     }
 }

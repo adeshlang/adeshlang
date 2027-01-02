@@ -106,7 +106,7 @@ fn linker_digest() -> Option<[u8; 32]> {
 impl OutputCache {
     pub(crate) fn new(
         config: &LinkConfig,
-        inputs: &[(&Path, Vec<u8>)],
+        inputs: &[(&Path, &[u8])],
         dynamic_if_needed: bool,
     ) -> Option<Self> {
         let supported = matches!(

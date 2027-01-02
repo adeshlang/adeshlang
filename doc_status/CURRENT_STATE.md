@@ -1,3 +1,34 @@
+## Sequence calls and ELF archive stripping
+
+On Linux x86-64 at b353214, the 500,000-row access report at -O2 shrank
+from 1,124,712 to 894,872 bytes versus 1ec2356. Median runtime RSS fell
+from 18,284 to 17,884 KiB, but compiler RSS rose from 292,296 to 303,084
+KiB over three builds. Times varied by level. A million short split fields
+took 106 ms versus 158 ms over seven runs (medians). All eight native
+core instruction gates passed with unchanged counts at displayed precision.
+
+For an isolated archive with 500,000 discarded debug relocations, median
+peak linker RSS fell from 79,092 to 24,564 KiB. All five pairs produced
+identical bytes. This synthetic case isolates the savings from validating
+fields without storing discarded records.
+
+## Native array loops and linker memory
+
+On Linux x86-64, the compact array ABI selected before optimization had
+stopped the array header and range passes from recognizing array access.
+Both passes now recognize the compact and full ABI. Growth stays in the
+loop. All eight native core gates passed with unchanged thresholds.
+The measured instruction counts for fill and sum, bubble sort, matrix
+multiplication and N-body fell from 36.28, 55.08, 25.15 and 42.41 million
+to 21.07, 18.22, 9.21 and 15.09 million respectively.
+
+At 448fb5e, large archive members are read on demand in non-incremental
+links. Compared with 5e14850, median peak build RSS for the access report
+at -O2 fell from 426 to 293 MiB. For calls it fell from 223 to 95 MiB.
+Three builds per version and configuration produced identical binaries
+before the separate array code generation change. Times varied. Native
+Windows and macOS execution and release certification remain open.
+
 ## Pending after the type and size change
 
 PR #122 landed the narrow integer widths, `typeof`, `sizeof`, and wrapping

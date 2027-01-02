@@ -147,6 +147,10 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
 6. Cross-shard text operations reuse up to 4 KiB per thread. ARC field stores
    move the incoming value. Array and tuple reads handle negative indices in
    the fast path. Independently owned long strings can still require a copy.
+   Short split fields go straight into immediate words when representable.
+   Keep the compiler's sequence method list restricted to read-only names
+   and check stored callables before falling back to built-ins. Profile
+   per-row array allocations and source snapshots in the access report.
    The empty delimiter regression covers both boundary parts and Unicode scalars.
 7. AArch64 encodes integer remainders and constant bit operations. RV64
    expands distant conditional edges to an inverted branch over JAL. The
@@ -163,9 +167,14 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
    sections. Static x86-64 ELF sections with at least 1,024 ordered disjoint
    PC32 relocations can patch fields concurrently. TLS, overlapping writes,
    paired relocations and loader metadata retain their required order.
+   Ordinary links read large archive members on demand. Incremental links
+   still snapshot every byte to validate the cache. Measure symbol lookup
+   and peak memory for the access report before changing resolution.
 10. Dictionaries with text keys take about 3.7 times as long as in Rust, and a
-   loop such as Collatz 1.7 times, for want of conditional moves. A program that
-   uses arrays, texts or `catch` still contains 600 to 830 KB of the runtime.
+   loop such as Collatz 1.7 times, for want of conditional moves. Plain numeric
+   arrays can use the compact runtime on Linux x86-64. Keep array view and growth
+   names in sync with the header and range passes. Programs using text
+   processing and exception handling still need more runtime code.
 11. Not planned until a measurement asks for it: SSA form, splitting of live
    ranges, unrolling of short loops, a section for cold code.
 

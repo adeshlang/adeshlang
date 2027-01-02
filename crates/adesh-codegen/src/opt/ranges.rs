@@ -37,8 +37,6 @@ type Reg = VirtualRegister;
 
 /// The length in `adesh_runtime::typed_array::ArrayHeader`.
 pub(super) const LEN: i32 = 8;
-/// Runtime functions whose result is the header of an array.
-const HEADER_SOURCES: [&str; 2] = ["adesh_rt_array_view", "adesh_rt_array_grow"];
 /// The register with the result of a call.
 const RESULT: PhysicalRegister = PhysicalRegister(0);
 /// Changes of a block's facts after which they are only made weaker in large
@@ -814,7 +812,7 @@ enum Source {
 fn headers(func: &MachineFunction, frame_pointer: PhysicalRegister) -> HashSet<Reg> {
     let physical = |reg| Op::Register(MachineRegister::Physical(reg));
     let (frame, result) = (physical(frame_pointer), physical(RESULT));
-    let is_source = |inst: &Inst| matches!(inst, Inst::Call { target: Op::Symbol(name), .. } if HEADER_SOURCES.contains(&name.as_str()));
+    let is_source = |inst: &Inst| matches!(inst, Inst::Call { target: Op::Symbol(name), .. } if super::array_headers::returns_array_header(name));
     // `None` if there is any other kind of source.
     let mut sources: HashMap<Reg, Option<Vec<Source>>> = HashMap::default();
     for block in &func.blocks {
@@ -1436,6 +1434,27 @@ mod tests {
         let mut insts: Vec<Inst> = insts.into_iter().flatten().collect();
         insts.push(Inst::Return);
         left(vec![("body", insts)])
+    }
+
+    #[test]
+    fn plain_array_sources_identify_headers_but_not_ordinary_calls() {
+        for (name, expected) in [
+            ("aot_plain_array_view", true),
+            ("aot_plain_array_grow", true),
+            ("aot_plain_array_push", false),
+        ] {
+            let mut func = MachineFunction::new("f");
+            let header = func.alloc_vreg();
+            func.blocks[0].instructions = vec![
+                Inst::Call {
+                    target: Op::Symbol(name.into()),
+                    num_args: 2,
+                },
+                mov(header.0, Op::Register(MachineRegister::Physical(RESULT))),
+                Inst::Return,
+            ];
+            assert_eq!(headers(&func, FRAME).contains(&header), expected, "{name}");
+        }
     }
 
     #[test]

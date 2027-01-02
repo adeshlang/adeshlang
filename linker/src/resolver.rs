@@ -1,6 +1,7 @@
 //! Global Symbol Resolution, Weak/Strong precedence, Duplicate detection, and Archive extraction.
 
 use crate::archive::Archive;
+use crate::archive::source::MemberData;
 use crate::error::{LinkError, LinkResult};
 use crate::names::{HashMap, HashSet};
 use crate::object::ObjectFile;
@@ -159,17 +160,18 @@ fn archive_candidates<'a, D>(
     }
 }
 
-fn read_member<D: AsRef<[u8]>>(
+fn read_member<D: MemberData>(
     member: &crate::archive::ar::ArchiveMember<D>,
     strip_debug: bool,
     target: &crate::target::Target,
 ) -> LinkResult<ObjectFile> {
-    let object = crate::object::reader::ObjectReader::read_from_memory(
-        member.data.as_ref(),
-        std::path::Path::new(&member.name),
-        target,
-        0,
-    )?;
+    use crate::object::ObjectReader;
+    let bytes = member.data.bytes()?;
+    let path = std::path::Path::new(&member.name);
+    if strip_debug && bytes.starts_with(b"\x7fELF") {
+        return ObjectReader::read_stripped_elf(&bytes, path);
+    }
+    let object = ObjectReader::read_from_memory(&bytes, path, target, 0)?;
     Ok(prepare_member(object, strip_debug))
 }
 
@@ -243,7 +245,7 @@ impl SymbolResolver {
         self.resolve_members(objects, archives, target, false)
     }
 
-    pub(crate) fn resolve_members<D: AsRef<[u8]> + Sync>(
+    pub(crate) fn resolve_members<D: MemberData + Sync>(
         &mut self,
         objects: &mut Vec<ObjectFile>,
         archives: &[Archive<D>],

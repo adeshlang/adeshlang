@@ -1,5 +1,6 @@
 //! UNIX `.ar` static archive parser and member extraction.
 
+use super::source::{MemberData, Source};
 use crate::error::{ErrorCode, LinkError, LinkResult};
 use crate::names::HashMap;
 use std::path::{Path, PathBuf};
@@ -33,18 +34,21 @@ impl Archive {
         path: &Path,
         target: &crate::target::Target,
     ) -> LinkResult<Self> {
-        Self::parse_members(bytes, path, target, <[u8]>::to_vec)
+        Self::parse_members(Source::Bytes(bytes), path, target, |start, len| {
+            bytes[start..start + len].to_vec()
+        })
     }
 
     /// Keep the public owned representation for archive editing. During linking
     /// members can instead borrow slices of the already loaded input file.
-    pub(crate) fn parse_members<'a, D: AsRef<[u8]> + Sync>(
-        bytes: &'a [u8],
+    pub(crate) fn parse_members<D: MemberData + Sync>(
+        source: Source<'_>,
         path: &Path,
         target: &crate::target::Target,
-        store: impl Fn(&'a [u8]) -> D,
+        store: impl Fn(usize, usize) -> D,
     ) -> LinkResult<Archive<D>> {
-        if bytes.len() < 8 || bytes[0..8] != AR_MAGIC {
+        let length = source.len();
+        if length < 8 || source.read(0, 8)?.as_ref() != AR_MAGIC {
             return Err(LinkError::new(
                 ErrorCode::InvalidArchive,
                 format!(
@@ -56,14 +60,14 @@ impl Archive {
 
         let mut offset = 8;
         let mut members = Vec::new();
-        let mut string_table: &[u8] = &[];
+        let mut string_table: std::borrow::Cow<'_, [u8]> = std::borrow::Cow::default();
         let mut symbol_index = HashMap::default();
         let mut member_header_offsets = Vec::new();
-        let mut archive_symbol_tables: Vec<(String, &[u8])> = Vec::new();
+        let mut archive_symbol_tables = Vec::new();
 
-        while offset + 60 <= bytes.len() {
+        while length - offset >= 60 {
             let header_offset = offset;
-            let header = &bytes[offset..offset + 60];
+            let header = source.read(offset, 60)?;
             let name_raw = std::str::from_utf8(&header[0..16]).unwrap_or("").trim_end();
             let size = std::str::from_utf8(&header[48..58]).ok();
             let size = size.and_then(|size| size.trim().parse::<usize>().ok());
@@ -78,7 +82,7 @@ impl Archive {
             })?;
 
             offset += 60;
-            if size > bytes.len() - offset {
+            if size > length - offset {
                 return Err(LinkError::new(
                     ErrorCode::InvalidArchive,
                     format!(
@@ -89,13 +93,12 @@ impl Archive {
                 ));
             }
 
-            let member_data = &bytes[offset..offset + size];
+            let mut start = offset;
             offset += size;
-            if (size & 1) != 0 && offset < bytes.len() {
+            if (size & 1) != 0 && offset < length {
                 offset += 1; // 2-byte alignment padding
             }
 
-            let mut member_data = member_data;
             let mut member_size = size;
             let name = if name_raw.starts_with('/') && !string_table.is_empty() {
                 // GNU extended filename: /123
@@ -116,12 +119,12 @@ impl Archive {
             } else if let Some(len_str) = name_raw.strip_prefix("#1/") {
                 // BSD extended filename: #1/len
                 if let Ok(len) = len_str.parse::<usize>() {
-                    if len <= member_data.len() {
-                        let parsed_name = String::from_utf8_lossy(&member_data[0..len])
+                    if len <= size {
+                        let parsed_name = String::from_utf8_lossy(&source.read(start, len)?)
                             .trim_matches('\0')
                             .trim()
                             .to_string();
-                        member_data = &member_data[len..];
+                        start += len;
                         member_size = member_size.saturating_sub(len);
                         parsed_name
                     } else {
@@ -136,7 +139,7 @@ impl Archive {
 
             if name_raw == "//" {
                 // GNU string table
-                string_table = member_data;
+                string_table = source.read(start, member_size)?;
             } else if name == "/"
                 || name == "/SYM64/"
                 || name_raw == "/"
@@ -151,22 +154,21 @@ impl Archive {
                 // Keep archive linker indexes for a cheap symbol scan. The
                 // member payloads are decoded only if the resolver extracts
                 // them, rather than eagerly parsing every object at startup.
-                archive_symbol_tables.push((name, member_data));
+                archive_symbol_tables.push((name, source.read(start, member_size)?));
             } else {
-                member_header_offsets.push((header_offset as u64, members.len()));
+                if !is_coff_import_object(&source.read(start, member_size.min(4))?) {
+                    member_header_offsets.push((header_offset as u64, members.len()));
+                }
                 members.push(ArchiveMember {
                     name,
                     size: member_size,
-                    data: store(member_data),
+                    data: store(start, member_size),
                     obj: None,
                 });
             }
         }
 
-        let offset_to_member: HashMap<u64, usize> = member_header_offsets
-            .into_iter()
-            .filter(|&(_, member_idx)| !is_coff_import_object(members[member_idx].data.as_ref()))
-            .collect();
+        let offset_to_member: HashMap<u64, usize> = member_header_offsets.into_iter().collect();
         let mut has_usable_index = false;
         for (table_name, table_data) in &archive_symbol_tables {
             has_usable_index |= parse_archive_symbol_index(
@@ -181,16 +183,20 @@ impl Archive {
         // Preserve support by scanning those members as a fallback; normal
         // GNU/COFF archives remain lazy and parse only selected members.
         if !has_usable_index {
-            let read = crate::parallel::map(&members, |m| {
-                crate::object::reader::ObjectReader::read_from_memory(
-                    m.data.as_ref(),
+            let read = crate::parallel::map(&members, |m| -> LinkResult<_> {
+                // Unrecognized objects may be skipped in an unindexed archive,
+                // but an I/O failure must never look like an absent definition.
+                let bytes = m.data.bytes()?;
+                Ok(crate::object::reader::ObjectReader::read_from_memory(
+                    &bytes,
                     std::path::Path::new(&m.name),
                     target,
                     0,
                 )
+                .ok())
             });
             for ((m_idx, m), obj) in members.iter_mut().enumerate().zip(read) {
-                if let Ok(obj) = obj {
+                if let Some(obj) = obj? {
                     for sym in &obj.symbols {
                         if sym.is_defined && !sym.is_local() {
                             let candidates: &mut Vec<usize> =

@@ -190,11 +190,14 @@ Mixed, overlapping, dynamic and relaxation-sensitive streams stay ordered.
 B7. Verify compact output on Windows and measure Mach-O on both Mac architectures.
 Keep signing, page alignment and dynamic linking intact. Measure runtime archive
 contributions for programs beyond literal output before further pruning.
-Programs that only compute and print whole numbers no longer link the runtime on
-Linux x86-64 (`src/backends/native/uncaught.rs`); next are floats in `print`,
-arrays and texts, which bring 600 to 830 KB. In a link with the debug compiler,
-a fifth of the instructions still hash symbol names: numbers for names, given
-once while reading, would save most of it.
+Simple numeric output and plain numeric arrays use compact helpers on
+Linux x86-64. The header and range passes recognize both runtime ABIs.
+Large non-incremental links now read archive members on demand. The ELF
+reader avoids building discarded debug relocations for x86 and AArch64.
+Keep validation and the full read for references to debug sections. Profile
+symbol lookup and the remaining retained sections in the access report
+before further changes. Check that any new compact helpers preserve the
+existing array, overflow and error semantics and the native core gate.
 Release builds on Windows and macOS were never tested. Someone has to run them
 there; exceptions are the risk, see 1.4 of the guide.
 

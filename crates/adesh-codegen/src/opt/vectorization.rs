@@ -1195,6 +1195,411 @@ impl MachinePass for AutoVectorizePass {
     }
 }
 
+/// Arithmetic semantics classification used to gate SIMD legality explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArithmeticSemantics {
+    /// Two's-complement wrapping integer ops (`+`, `-`, `*`, `&`, `|`, `^`).
+    WrappingInt,
+    /// Checked integer arithmetic (may trap on overflow) — must remain scalar.
+    CheckedInt,
+    /// Saturating integer arithmetic without target packed ops — must remain scalar.
+    SaturatingInt,
+    /// Strict IEEE-754 float (preserves NaN, signed zero, and reduction order).
+    StrictIeeeFloat,
+    /// Relaxed float (allows reassociation when explicitly permitted).
+    FastFloat,
+}
+
+/// Check whether an operation under `semantics` is legal to vectorize.
+pub fn is_arithmetic_vector_legal(semantics: ArithmeticSemantics, is_reduction: bool) -> bool {
+    match semantics {
+        ArithmeticSemantics::WrappingInt => true,
+        ArithmeticSemantics::CheckedInt | ArithmeticSemantics::SaturatingInt => false,
+        ArithmeticSemantics::StrictIeeeFloat => !is_reduction,
+        ArithmeticSemantics::FastFloat => true,
+    }
+}
+
+/// Emit branchless masked SIMD select for a proven-pure diamond `if`/`else` pair:
+///   `mask = cmp(lhs, rhs, cc)`
+///   `then_v = then_op(dst)`
+///   `else_v = else_op(dst)`
+///   `dst = mask ? then_v : else_v`
+#[allow(clippy::too_many_arguments)]
+pub fn emit_masked_diamond_select(
+    func: &mut MachineFunction,
+    block_idx: usize,
+    lhs: VirtualRegister,
+    rhs: VirtualRegister,
+    cc: ConditionCode,
+    dst: VirtualRegister,
+    then_op: &MachineInstruction,
+    else_op: Option<&MachineInstruction>,
+    vec_type: VectorType,
+) {
+    let mask_vreg = func.alloc_fp_vreg();
+    let then_vreg = func.alloc_fp_vreg();
+    let else_vreg = func.alloc_fp_vreg();
+    func.set_vreg_vector_type(mask_vreg, vec_type);
+    func.set_vreg_vector_type(then_vreg, vec_type);
+    func.set_vreg_vector_type(else_vreg, vec_type);
+    func.set_vreg_vector_type(dst, vec_type);
+
+    let rewrite_dst = |inst: &MachineInstruction, new_dst: VirtualRegister| {
+        let mut v = lower_to_vector_inst(inst, vec_type);
+        match &mut v {
+            MachineInstruction::VectorAdd { dst: d, .. }
+            | MachineInstruction::VectorSub { dst: d, .. }
+            | MachineInstruction::VectorMul { dst: d, .. }
+            | MachineInstruction::VectorAnd { dst: d, .. }
+            | MachineInstruction::VectorOr { dst: d, .. }
+            | MachineInstruction::VectorXor { dst: d, .. } => {
+                *d = MachineOperand::Register(MachineRegister::Virtual(new_dst));
+            }
+            _ => {}
+        }
+        v
+    };
+
+    let blk = &mut func.blocks[block_idx];
+    blk.push(MachineInstruction::Move {
+        dst: MachineOperand::Register(MachineRegister::Virtual(mask_vreg)),
+        src: MachineOperand::Register(MachineRegister::Virtual(lhs)),
+    });
+    blk.push(MachineInstruction::VectorCmp {
+        dst: MachineOperand::Register(MachineRegister::Virtual(mask_vreg)),
+        src: MachineOperand::Register(MachineRegister::Virtual(rhs)),
+        cc,
+        vec_type,
+    });
+    blk.push(MachineInstruction::Move {
+        dst: MachineOperand::Register(MachineRegister::Virtual(then_vreg)),
+        src: MachineOperand::Register(MachineRegister::Virtual(dst)),
+    });
+    blk.push(rewrite_dst(then_op, then_vreg));
+    blk.push(MachineInstruction::Move {
+        dst: MachineOperand::Register(MachineRegister::Virtual(else_vreg)),
+        src: MachineOperand::Register(MachineRegister::Virtual(dst)),
+    });
+    if let Some(op) = else_op {
+        blk.push(rewrite_dst(op, else_vreg));
+    }
+    blk.push(MachineInstruction::VectorSelect {
+        dst: MachineOperand::Register(MachineRegister::Virtual(then_vreg)),
+        src: MachineOperand::Register(MachineRegister::Virtual(else_vreg)),
+        mask: MachineOperand::Register(MachineRegister::Virtual(mask_vreg)),
+        vec_type,
+    });
+    blk.push(MachineInstruction::Move {
+        dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
+        src: MachineOperand::Register(MachineRegister::Virtual(then_vreg)),
+    });
+}
+
+/// Attempt to if-convert a pure 3- or 4-block diamond/triangle loop into
+/// branchless masked SIMD (`VectorCmp` + `VectorSelect`) when both arms are
+/// single side-effect-free arithmetic updates on the same accumulator register.
+fn try_vectorize_if_convertible_loop(
+    func: &mut MachineFunction,
+    header_block_id: u32,
+    vec_type: VectorType,
+) -> bool {
+    let dom = DominatorTree::compute(func);
+    let loop_info = LoopInfo::analyze(func, &dom);
+    let Some(nat_loop) = loop_info.loops.get(&header_block_id) else {
+        return false;
+    };
+    let mut block_ids: Vec<u32> = nat_loop.block_ids.iter().copied().collect();
+    block_ids.sort_unstable();
+    let Some(plan) = analyze_if_convertible_branch(func, &block_ids, header_block_id) else {
+        return false;
+    };
+
+    let Some(header_idx) = func
+        .blocks
+        .iter()
+        .position(|b| b.id == plan.header_block_id)
+    else {
+        return false;
+    };
+    let Some(then_idx) = func.blocks.iter().position(|b| b.id == plan.then_block_id) else {
+        return false;
+    };
+    let else_idx = plan
+        .else_block_id
+        .and_then(|id| func.blocks.iter().position(|b| b.id == id));
+
+    let h_insts = &func.blocks[header_idx].instructions;
+    if h_insts.len() < 3 {
+        return false;
+    }
+    let (lhs, rhs, cc) = match (&h_insts[h_insts.len() - 3], &h_insts[h_insts.len() - 2]) {
+        (
+            MachineInstruction::Compare {
+                lhs: MachineOperand::Register(MachineRegister::Virtual(lhs)),
+                rhs: MachineOperand::Register(MachineRegister::Virtual(rhs)),
+            },
+            MachineInstruction::BranchCc { cc, .. },
+        ) => (*lhs, *rhs, *cc),
+        _ => return false,
+    };
+
+    let t_insts = &func.blocks[then_idx].instructions;
+    if t_insts.len() != 2 {
+        return false;
+    }
+    let then_op = t_insts[0].clone();
+    let then_dst = match &then_op {
+        MachineInstruction::Add {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        }
+        | MachineInstruction::Sub {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        }
+        | MachineInstruction::Mul {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        }
+        | MachineInstruction::And {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        }
+        | MachineInstruction::Or {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        }
+        | MachineInstruction::Xor {
+            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+            ..
+        } => *d,
+        _ => return false,
+    };
+    if func.vreg_class(lhs) != RegisterClass::Float
+        || func.vreg_class(rhs) != RegisterClass::Float
+        || func.vreg_class(then_dst) != RegisterClass::Float
+    {
+        return false;
+    }
+
+    let else_op = if let Some(ei) = else_idx {
+        let e_insts = &func.blocks[ei].instructions;
+        if e_insts.len() != 2 {
+            return false;
+        }
+        let op = e_insts[0].clone();
+        let edst = match &op {
+            MachineInstruction::Add {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            }
+            | MachineInstruction::Sub {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            }
+            | MachineInstruction::Mul {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            }
+            | MachineInstruction::And {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            }
+            | MachineInstruction::Or {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            }
+            | MachineInstruction::Xor {
+                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
+                ..
+            } => *d,
+            _ => return false,
+        };
+        if edst != then_dst {
+            return false;
+        }
+        Some(op)
+    } else {
+        None
+    };
+
+    let Some(merge_idx) = func.blocks.iter().position(|b| b.id == plan.merge_block_id) else {
+        return false;
+    };
+    let merge_lbl = func.blocks[merge_idx].label.clone();
+
+    // Flatten header -> masked select -> merge.
+    let h_len = func.blocks[header_idx].instructions.len();
+    func.blocks[header_idx].instructions.truncate(h_len - 3);
+    emit_masked_diamond_select(
+        func,
+        header_idx,
+        lhs,
+        rhs,
+        cc,
+        then_dst,
+        &then_op,
+        else_op.as_ref(),
+        vec_type,
+    );
+    func.blocks[header_idx]
+        .instructions
+        .push(MachineInstruction::Branch { target: merge_lbl });
+    func.blocks[then_idx].instructions.clear();
+    if let Some(ei) = else_idx {
+        func.blocks[ei].instructions.clear();
+    }
+    func.blocks.retain(|b| !b.instructions.is_empty());
+    func.rebuild_cfg();
+    true
+}
+
+/// Summary of a simple multi-block loop body analyzed for masked if-conversion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IfConversionPlan {
+    pub header_block_id: u32,
+    pub then_block_id: u32,
+    pub else_block_id: Option<u32>,
+    pub merge_block_id: u32,
+    pub requires_vector_mask: bool,
+}
+
+/// Analyze a multi-block natural loop for simple diamond/triangle `if`/`else`
+/// control flow eligible for masked vectorization (`VectorCmp` + `VectorBlend`).
+/// Returns `None` if any branch contains calls, memory writes, or nested flow.
+pub fn analyze_if_convertible_branch(
+    func: &MachineFunction,
+    block_ids: &[u32],
+    header_id: u32,
+) -> Option<IfConversionPlan> {
+    if !(block_ids.len() == 3 || block_ids.len() == 4) {
+        return None;
+    }
+    let header = func.blocks.iter().find(|b| b.id == header_id)?;
+    let has_cond_branch = header
+        .instructions
+        .iter()
+        .any(|i| matches!(i, MachineInstruction::BranchCc { .. }));
+    if !has_cond_branch {
+        return None;
+    }
+    let arm_ids: Vec<u32> = block_ids
+        .iter()
+        .copied()
+        .filter(|&id| id != header_id)
+        .collect();
+    // Every block in the candidate diamond/triangle must be side-effect-free.
+    for &id in &arm_ids {
+        let blk = func.blocks.iter().find(|b| b.id == id)?;
+        for inst in &blk.instructions {
+            match inst {
+                MachineInstruction::Call { .. }
+                | MachineInstruction::Store { .. }
+                | MachineInstruction::Load { .. }
+                | MachineInstruction::AtomicLoad { .. }
+                | MachineInstruction::AtomicStore { .. } => return None,
+                _ => {}
+            }
+        }
+    }
+    let merge_block_id = *arm_ids.last()?;
+    let then_block_id = arm_ids[0];
+    let else_block_id = if arm_ids.len() == 3 {
+        Some(arm_ids[1])
+    } else {
+        None
+    };
+    Some(IfConversionPlan {
+        header_block_id: header_id,
+        then_block_id,
+        else_block_id,
+        merge_block_id,
+        requires_vector_mask: true,
+    })
+}
+
+/// Pair of adjacent, independent, same-opcode instructions eligible for SLP packing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlpPair {
+    pub first_idx: usize,
+    pub second_idx: usize,
+    pub vec_type: VectorType,
+}
+
+impl VectorType {
+    /// Two-lane `f32` pair used by SLP packing before widening to `v4f32`.
+    pub const fn v2f32_pair() -> Self {
+        Self {
+            element_type: crate::opt::VectorElementType::F32,
+            lanes: 2,
+        }
+    }
+}
+
+/// Discover adjacent independent isomorphic arithmetic pairs eligible for SLP packing.
+pub fn analyze_slp_pairs(instructions: &[MachineInstruction]) -> Vec<SlpPair> {
+    let mut pairs = Vec::new();
+    let mut i = 0usize;
+    while i + 1 < instructions.len() {
+        let a = &instructions[i];
+        let b = &instructions[i + 1];
+        let vec_type = match (a, b) {
+            (
+                MachineInstruction::FAdd { size: 4, .. },
+                MachineInstruction::FAdd { size: 4, .. },
+            )
+            | (
+                MachineInstruction::FSub { size: 4, .. },
+                MachineInstruction::FSub { size: 4, .. },
+            )
+            | (
+                MachineInstruction::FMul { size: 4, .. },
+                MachineInstruction::FMul { size: 4, .. },
+            ) => Some(VectorType::v2f32_pair()),
+            (
+                MachineInstruction::FAdd { size: 8, .. },
+                MachineInstruction::FAdd { size: 8, .. },
+            )
+            | (
+                MachineInstruction::FSub { size: 8, .. },
+                MachineInstruction::FSub { size: 8, .. },
+            )
+            | (
+                MachineInstruction::FMul { size: 8, .. },
+                MachineInstruction::FMul { size: 8, .. },
+            ) => Some(VectorType::v2f64()),
+            (MachineInstruction::Add { .. }, MachineInstruction::Add { .. })
+            | (MachineInstruction::Sub { .. }, MachineInstruction::Sub { .. })
+            | (MachineInstruction::Mul { .. }, MachineInstruction::Mul { .. }) => {
+                Some(VectorType::v2i64())
+            }
+            _ => None,
+        };
+        if let Some(vt) = vec_type {
+            let a_defs = a.defs();
+            let b_defs = b.defs();
+            let b_uses = b.uses();
+            let a_uses = a.uses();
+            let independent = a_defs
+                .iter()
+                .all(|d| !b_uses.contains(d) && !b_defs.contains(d))
+                && b_defs.iter().all(|d| !a_uses.contains(d));
+            if independent {
+                pairs.push(SlpPair {
+                    first_idx: i,
+                    second_idx: i + 1,
+                    vec_type: vt,
+                });
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    pairs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1830,409 +2235,4 @@ mod tests {
             "masked select must be completely branchless"
         );
     }
-}
-
-/// Arithmetic semantics classification used to gate SIMD legality explicitly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArithmeticSemantics {
-    /// Two's-complement wrapping integer ops (`+`, `-`, `*`, `&`, `|`, `^`).
-    WrappingInt,
-    /// Checked integer arithmetic (may trap on overflow) — must remain scalar.
-    CheckedInt,
-    /// Saturating integer arithmetic without target packed ops — must remain scalar.
-    SaturatingInt,
-    /// Strict IEEE-754 float (preserves NaN, signed zero, and reduction order).
-    StrictIeeeFloat,
-    /// Relaxed float (allows reassociation when explicitly permitted).
-    FastFloat,
-}
-
-/// Check whether an operation under `semantics` is legal to vectorize.
-pub fn is_arithmetic_vector_legal(semantics: ArithmeticSemantics, is_reduction: bool) -> bool {
-    match semantics {
-        ArithmeticSemantics::WrappingInt => true,
-        ArithmeticSemantics::CheckedInt | ArithmeticSemantics::SaturatingInt => false,
-        ArithmeticSemantics::StrictIeeeFloat => !is_reduction,
-        ArithmeticSemantics::FastFloat => true,
-    }
-}
-
-/// Emit branchless masked SIMD select for a proven-pure diamond `if`/`else` pair:
-///   `mask = cmp(lhs, rhs, cc)`
-///   `then_v = then_op(dst)`
-///   `else_v = else_op(dst)`
-///   `dst = mask ? then_v : else_v`
-#[allow(clippy::too_many_arguments)]
-pub fn emit_masked_diamond_select(
-    func: &mut MachineFunction,
-    block_idx: usize,
-    lhs: VirtualRegister,
-    rhs: VirtualRegister,
-    cc: ConditionCode,
-    dst: VirtualRegister,
-    then_op: &MachineInstruction,
-    else_op: Option<&MachineInstruction>,
-    vec_type: VectorType,
-) {
-    let mask_vreg = func.alloc_fp_vreg();
-    let then_vreg = func.alloc_fp_vreg();
-    let else_vreg = func.alloc_fp_vreg();
-    func.set_vreg_vector_type(mask_vreg, vec_type);
-    func.set_vreg_vector_type(then_vreg, vec_type);
-    func.set_vreg_vector_type(else_vreg, vec_type);
-    func.set_vreg_vector_type(dst, vec_type);
-
-    let rewrite_dst = |inst: &MachineInstruction, new_dst: VirtualRegister| {
-        let mut v = lower_to_vector_inst(inst, vec_type);
-        match &mut v {
-            MachineInstruction::VectorAdd { dst: d, .. }
-            | MachineInstruction::VectorSub { dst: d, .. }
-            | MachineInstruction::VectorMul { dst: d, .. }
-            | MachineInstruction::VectorAnd { dst: d, .. }
-            | MachineInstruction::VectorOr { dst: d, .. }
-            | MachineInstruction::VectorXor { dst: d, .. } => {
-                *d = MachineOperand::Register(MachineRegister::Virtual(new_dst));
-            }
-            _ => {}
-        }
-        v
-    };
-
-    let blk = &mut func.blocks[block_idx];
-    blk.push(MachineInstruction::Move {
-        dst: MachineOperand::Register(MachineRegister::Virtual(mask_vreg)),
-        src: MachineOperand::Register(MachineRegister::Virtual(lhs)),
-    });
-    blk.push(MachineInstruction::VectorCmp {
-        dst: MachineOperand::Register(MachineRegister::Virtual(mask_vreg)),
-        src: MachineOperand::Register(MachineRegister::Virtual(rhs)),
-        cc,
-        vec_type,
-    });
-    blk.push(MachineInstruction::Move {
-        dst: MachineOperand::Register(MachineRegister::Virtual(then_vreg)),
-        src: MachineOperand::Register(MachineRegister::Virtual(dst)),
-    });
-    blk.push(rewrite_dst(then_op, then_vreg));
-    blk.push(MachineInstruction::Move {
-        dst: MachineOperand::Register(MachineRegister::Virtual(else_vreg)),
-        src: MachineOperand::Register(MachineRegister::Virtual(dst)),
-    });
-    if let Some(op) = else_op {
-        blk.push(rewrite_dst(op, else_vreg));
-    }
-    blk.push(MachineInstruction::VectorSelect {
-        dst: MachineOperand::Register(MachineRegister::Virtual(then_vreg)),
-        src: MachineOperand::Register(MachineRegister::Virtual(else_vreg)),
-        mask: MachineOperand::Register(MachineRegister::Virtual(mask_vreg)),
-        vec_type,
-    });
-    blk.push(MachineInstruction::Move {
-        dst: MachineOperand::Register(MachineRegister::Virtual(dst)),
-        src: MachineOperand::Register(MachineRegister::Virtual(then_vreg)),
-    });
-}
-
-/// Attempt to if-convert a pure 3- or 4-block diamond/triangle loop into
-/// branchless masked SIMD (`VectorCmp` + `VectorSelect`) when both arms are
-/// single side-effect-free arithmetic updates on the same accumulator register.
-fn try_vectorize_if_convertible_loop(
-    func: &mut MachineFunction,
-    header_block_id: u32,
-    vec_type: VectorType,
-) -> bool {
-    let dom = DominatorTree::compute(func);
-    let loop_info = LoopInfo::analyze(func, &dom);
-    let Some(nat_loop) = loop_info.loops.get(&header_block_id) else {
-        return false;
-    };
-    let mut block_ids: Vec<u32> = nat_loop.block_ids.iter().copied().collect();
-    block_ids.sort_unstable();
-    let Some(plan) = analyze_if_convertible_branch(func, &block_ids, header_block_id) else {
-        return false;
-    };
-
-    let Some(header_idx) = func
-        .blocks
-        .iter()
-        .position(|b| b.id == plan.header_block_id)
-    else {
-        return false;
-    };
-    let Some(then_idx) = func.blocks.iter().position(|b| b.id == plan.then_block_id) else {
-        return false;
-    };
-    let else_idx = plan
-        .else_block_id
-        .and_then(|id| func.blocks.iter().position(|b| b.id == id));
-
-    let h_insts = &func.blocks[header_idx].instructions;
-    if h_insts.len() < 3 {
-        return false;
-    }
-    let (lhs, rhs, cc) = match (&h_insts[h_insts.len() - 3], &h_insts[h_insts.len() - 2]) {
-        (
-            MachineInstruction::Compare {
-                lhs: MachineOperand::Register(MachineRegister::Virtual(lhs)),
-                rhs: MachineOperand::Register(MachineRegister::Virtual(rhs)),
-            },
-            MachineInstruction::BranchCc { cc, .. },
-        ) => (*lhs, *rhs, *cc),
-        _ => return false,
-    };
-
-    let t_insts = &func.blocks[then_idx].instructions;
-    if t_insts.len() != 2 {
-        return false;
-    }
-    let then_op = t_insts[0].clone();
-    let then_dst = match &then_op {
-        MachineInstruction::Add {
-            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-            ..
-        }
-        | MachineInstruction::Sub {
-            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-            ..
-        }
-        | MachineInstruction::Mul {
-            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-            ..
-        }
-        | MachineInstruction::And {
-            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-            ..
-        }
-        | MachineInstruction::Or {
-            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-            ..
-        }
-        | MachineInstruction::Xor {
-            dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-            ..
-        } => *d,
-        _ => return false,
-    };
-    if func.vreg_class(lhs) != RegisterClass::Float
-        || func.vreg_class(rhs) != RegisterClass::Float
-        || func.vreg_class(then_dst) != RegisterClass::Float
-    {
-        return false;
-    }
-
-    let else_op = if let Some(ei) = else_idx {
-        let e_insts = &func.blocks[ei].instructions;
-        if e_insts.len() != 2 {
-            return false;
-        }
-        let op = e_insts[0].clone();
-        let edst = match &op {
-            MachineInstruction::Add {
-                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-                ..
-            }
-            | MachineInstruction::Sub {
-                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-                ..
-            }
-            | MachineInstruction::Mul {
-                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-                ..
-            }
-            | MachineInstruction::And {
-                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-                ..
-            }
-            | MachineInstruction::Or {
-                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-                ..
-            }
-            | MachineInstruction::Xor {
-                dst: MachineOperand::Register(MachineRegister::Virtual(d)),
-                ..
-            } => *d,
-            _ => return false,
-        };
-        if edst != then_dst {
-            return false;
-        }
-        Some(op)
-    } else {
-        None
-    };
-
-    let Some(merge_idx) = func.blocks.iter().position(|b| b.id == plan.merge_block_id) else {
-        return false;
-    };
-    let merge_lbl = func.blocks[merge_idx].label.clone();
-
-    // Flatten header -> masked select -> merge.
-    let h_len = func.blocks[header_idx].instructions.len();
-    func.blocks[header_idx].instructions.truncate(h_len - 3);
-    emit_masked_diamond_select(
-        func,
-        header_idx,
-        lhs,
-        rhs,
-        cc,
-        then_dst,
-        &then_op,
-        else_op.as_ref(),
-        vec_type,
-    );
-    func.blocks[header_idx]
-        .instructions
-        .push(MachineInstruction::Branch { target: merge_lbl });
-    func.blocks[then_idx].instructions.clear();
-    if let Some(ei) = else_idx {
-        func.blocks[ei].instructions.clear();
-    }
-    func.blocks.retain(|b| !b.instructions.is_empty());
-    func.rebuild_cfg();
-    true
-}
-
-/// Summary of a simple multi-block loop body analyzed for masked if-conversion.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IfConversionPlan {
-    pub header_block_id: u32,
-    pub then_block_id: u32,
-    pub else_block_id: Option<u32>,
-    pub merge_block_id: u32,
-    pub requires_vector_mask: bool,
-}
-
-/// Analyze a multi-block natural loop for simple diamond/triangle `if`/`else`
-/// control flow eligible for masked vectorization (`VectorCmp` + `VectorBlend`).
-/// Returns `None` if any branch contains calls, memory writes, or nested flow.
-pub fn analyze_if_convertible_branch(
-    func: &MachineFunction,
-    block_ids: &[u32],
-    header_id: u32,
-) -> Option<IfConversionPlan> {
-    if !(block_ids.len() == 3 || block_ids.len() == 4) {
-        return None;
-    }
-    let header = func.blocks.iter().find(|b| b.id == header_id)?;
-    let has_cond_branch = header
-        .instructions
-        .iter()
-        .any(|i| matches!(i, MachineInstruction::BranchCc { .. }));
-    if !has_cond_branch {
-        return None;
-    }
-    let arm_ids: Vec<u32> = block_ids
-        .iter()
-        .copied()
-        .filter(|&id| id != header_id)
-        .collect();
-    // Every block in the candidate diamond/triangle must be side-effect-free.
-    for &id in &arm_ids {
-        let blk = func.blocks.iter().find(|b| b.id == id)?;
-        for inst in &blk.instructions {
-            match inst {
-                MachineInstruction::Call { .. }
-                | MachineInstruction::Store { .. }
-                | MachineInstruction::Load { .. }
-                | MachineInstruction::AtomicLoad { .. }
-                | MachineInstruction::AtomicStore { .. } => return None,
-                _ => {}
-            }
-        }
-    }
-    let merge_block_id = *arm_ids.last()?;
-    let then_block_id = arm_ids[0];
-    let else_block_id = if arm_ids.len() == 3 {
-        Some(arm_ids[1])
-    } else {
-        None
-    };
-    Some(IfConversionPlan {
-        header_block_id: header_id,
-        then_block_id,
-        else_block_id,
-        merge_block_id,
-        requires_vector_mask: true,
-    })
-}
-
-/// Pair of adjacent, independent, same-opcode instructions eligible for SLP packing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SlpPair {
-    pub first_idx: usize,
-    pub second_idx: usize,
-    pub vec_type: VectorType,
-}
-
-impl VectorType {
-    /// Two-lane `f32` pair used by SLP packing before widening to `v4f32`.
-    pub const fn v2f32_pair() -> Self {
-        Self {
-            element_type: crate::opt::VectorElementType::F32,
-            lanes: 2,
-        }
-    }
-}
-
-/// Discover adjacent independent isomorphic arithmetic pairs eligible for SLP packing.
-pub fn analyze_slp_pairs(instructions: &[MachineInstruction]) -> Vec<SlpPair> {
-    let mut pairs = Vec::new();
-    let mut i = 0usize;
-    while i + 1 < instructions.len() {
-        let a = &instructions[i];
-        let b = &instructions[i + 1];
-        let vec_type = match (a, b) {
-            (
-                MachineInstruction::FAdd { size: 4, .. },
-                MachineInstruction::FAdd { size: 4, .. },
-            )
-            | (
-                MachineInstruction::FSub { size: 4, .. },
-                MachineInstruction::FSub { size: 4, .. },
-            )
-            | (
-                MachineInstruction::FMul { size: 4, .. },
-                MachineInstruction::FMul { size: 4, .. },
-            ) => Some(VectorType::v2f32_pair()),
-            (
-                MachineInstruction::FAdd { size: 8, .. },
-                MachineInstruction::FAdd { size: 8, .. },
-            )
-            | (
-                MachineInstruction::FSub { size: 8, .. },
-                MachineInstruction::FSub { size: 8, .. },
-            )
-            | (
-                MachineInstruction::FMul { size: 8, .. },
-                MachineInstruction::FMul { size: 8, .. },
-            ) => Some(VectorType::v2f64()),
-            (MachineInstruction::Add { .. }, MachineInstruction::Add { .. })
-            | (MachineInstruction::Sub { .. }, MachineInstruction::Sub { .. })
-            | (MachineInstruction::Mul { .. }, MachineInstruction::Mul { .. }) => {
-                Some(VectorType::v2i64())
-            }
-            _ => None,
-        };
-        if let Some(vt) = vec_type {
-            let a_defs = a.defs();
-            let b_defs = b.defs();
-            let b_uses = b.uses();
-            let a_uses = a.uses();
-            let independent = a_defs
-                .iter()
-                .all(|d| !b_uses.contains(d) && !b_defs.contains(d))
-                && b_defs.iter().all(|d| !a_uses.contains(d));
-            if independent {
-                pairs.push(SlpPair {
-                    first_idx: i,
-                    second_idx: i + 1,
-                    vec_type: vt,
-                });
-                i += 2;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    pairs
 }
