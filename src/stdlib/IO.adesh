@@ -523,7 +523,8 @@ export class BufferedWriter extends Writer {
 // ---- BinaryReader ----
 export class BinaryReader {
     BinaryReader(reader, endian) {
-        if (typeof(reader) == "array") {
+        let kind = typeof(reader);
+        if (kind == "array" || kind == "[u8]" || kind == "[number]" || kind == "bytes") {
             self._bytes = reader;
         } else {
             self._bytes = slurpReader(reader);

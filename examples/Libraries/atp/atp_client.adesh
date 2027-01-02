@@ -58,7 +58,7 @@ let conn = ATP.connect("127.0.0.1", testPort);
 print("[Client] Connecting to 127.0.0.1:" + testPort + "...");
 
 let established: bool = false;
-let serverConn: ATP.Connection = null;
+let serverConn = null;
 
 for (let attempt = 0; attempt < 50; attempt = attempt + 1) {
     if (serverConn == null) {

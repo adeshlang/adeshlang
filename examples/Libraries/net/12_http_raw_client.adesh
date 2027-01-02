@@ -4,6 +4,7 @@ import Net;
 fn http_get_request(host, port, path) {
     print("Initiating raw HTTP GET request to", host, "port", port, "path", path);
 
+    let server = Net.tcpListen(host, port);
     let stream = Net.tcpConnect(host, port);
     stream.setNoDelay(true);
 
@@ -11,10 +12,16 @@ fn http_get_request(host, port, path) {
     stream.writeText(reqHeader);
     print("Sent HTTP request header");
 
+    let accepted = server.accept();
+    let _req = accepted.stream.read(4096);
+    accepted.stream.writeText("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    accepted.stream.close();
+
     let response = stream.read(4096);
     print("Received HTTP response");
 
     stream.close();
+    server.close();
 }
 
 fn main() {
@@ -22,5 +29,3 @@ fn main() {
     http_get_request("127.0.0.1", 9093, "/api/v1/health");
     print("=== 12. Raw HTTP Client Completed ===");
 }
-
-

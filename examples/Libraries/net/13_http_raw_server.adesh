@@ -7,6 +7,10 @@ fn start_rest_api_server() {
     let server = Net.tcpListen("127.0.0.1", 9094);
     print("REST API Server listening on:", server.localAddress());
 
+    // Standalone run: connect a local client before accept.
+    let clientStream = Net.tcpConnect("127.0.0.1", 9094);
+    clientStream.writeText("GET / HTTP/1.1\r\nHost: 127.0.0.1:9094\r\nConnection: close\r\n\r\n");
+
     // Accept single request demonstration
     let client = server.accept();
     let stream = client.stream;
@@ -22,6 +26,8 @@ fn start_rest_api_server() {
     stream.writeText(respHeader);
     print("Sent JSON HTTP/1.1 200 OK response");
 
+    let _resp = clientStream.read(2048);
+    clientStream.close();
     stream.close();
     server.close();
     print("=== 13. Raw HTTP REST API Server Completed ===");

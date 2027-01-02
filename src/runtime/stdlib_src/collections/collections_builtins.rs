@@ -32,6 +32,10 @@ pub fn register(registry: &mut BuiltinRegistry) {
                 Value::Function(NativeFn(Arc::new(collections_hashmap_new))),
             );
             methods.insert(
+                "map".to_string(),
+                Value::Function(NativeFn(Arc::new(collections_hashmap_new))),
+            );
+            methods.insert(
                 "HashSet".to_string(),
                 Value::Function(NativeFn(Arc::new(collections_hashset_new))),
             );

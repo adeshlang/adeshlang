@@ -7,6 +7,10 @@ fn start_tcp_chat_server() {
     let server = Net.tcpListen("127.0.0.1", 9093);
     print("TCP Server listening on:", server.localAddress());
 
+    // Standalone run: connect a local client before accept.
+    let clientStream = Net.tcpConnect("127.0.0.1", 9093);
+    clientStream.writeText("GET / HTTP/1.1\r\nHost: 127.0.0.1:9093\r\n\r\n");
+
     // Accept Client 1
     print("Waiting for Client 1 connection...");
     let client1 = server.accept();
@@ -21,6 +25,8 @@ fn start_tcp_chat_server() {
     stream1.writeText("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello Client!");
     print("Sent HTTP response to Client 1");
 
+    let _resp = clientStream.read(1024);
+    clientStream.close();
     stream1.close();
     server.close();
     print("=== 10. TCP Chat Server Completed ===");

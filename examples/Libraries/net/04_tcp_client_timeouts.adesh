@@ -4,7 +4,8 @@ import Net;
 fn main() {
     print("=== 04. TCP Client Socket Options & Timeouts ===");
 
-    // Connect to echo server or remote host
+    // Standalone run: bind a local echo peer, then connect to it.
+    let server = Net.tcpListen("127.0.0.1", 9092);
     let stream = Net.tcpConnect("127.0.0.1", 9092);
     print("Connected to server! Local:", stream.localAddress(), "Remote:", stream.remoteAddress());
 
@@ -19,10 +20,16 @@ fn main() {
     stream.writeText("High performance networking in AdeshLang!");
     print("Sent text payload to server");
 
+    let accepted = server.accept();
+    let payload = accepted.stream.read(2048);
+    accepted.stream.writeText(payload);
+    accepted.stream.close();
+
     let response = stream.read(2048);
     print("Received response from server");
 
     stream.close();
+    server.close();
     print("=== 04. TCP Client Timeouts Completed ===");
 }
 

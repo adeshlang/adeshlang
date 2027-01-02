@@ -427,6 +427,9 @@ fn builtin_env_get(_env: &mut dyn BuiltinEnv, args: Vec<Value>) -> Result<Value,
         Value::Str(s) => s.clone(),
         _ => return Err("name must be string".to_string()),
     };
+    if let Some(v) = crate::execution::runtime::runtime_env_get(&key) {
+        return Ok(Value::Str(v));
+    }
     match std::env::var(&key) {
         Ok(v) => Ok(Value::Str(v)),
         Err(_) => Ok(args.get(1).cloned().unwrap_or(Value::Null)),

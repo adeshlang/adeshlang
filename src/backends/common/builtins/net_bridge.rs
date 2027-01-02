@@ -78,6 +78,16 @@ pub fn core_rv_to_adesh_rv(v: &RuntimeValue) -> adesh_runtime::RuntimeValue {
             }
             adesh_runtime::RuntimeValue::Object(out.into())
         }
+        RuntimeValue::Instance(inst) => match inst.read() {
+            RuntimeValue::Object(map) => {
+                let mut out = std::collections::BTreeMap::new();
+                for (k, val) in map {
+                    out.insert(k.clone(), core_rv_to_adesh_rv(&val));
+                }
+                adesh_runtime::RuntimeValue::Object(out.into())
+            }
+            other => core_rv_to_adesh_rv(&other),
+        },
         RuntimeValue::U8(n) => adesh_runtime::RuntimeValue::U8(*n),
         RuntimeValue::U16(n) => adesh_runtime::RuntimeValue::U16(*n),
         RuntimeValue::U32(n) => adesh_runtime::RuntimeValue::U32(*n),

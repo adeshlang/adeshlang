@@ -616,7 +616,15 @@ fn register_stdlib_import_types(
             "Measurement",
             "Timer",
         ],
-        "atp" => &["ATP", "DeliveryType", "Priority"],
+        "atp" => &[
+            "ATP",
+            "DeliveryType",
+            "Priority",
+            "Connection",
+            "AtpConnection",
+            "Server",
+            "AtpServer",
+        ],
         _ => &[],
     };
     for &t in types {
@@ -627,5 +635,9 @@ fn register_stdlib_import_types(
         && a.chars().next().is_some_and(|c| c.is_ascii_uppercase())
     {
         aliases.entry(a.to_string()).or_insert(Ty::Any);
+        // `import ATP` then `ATP.Connection` is a module-qualified type name.
+        for &t in types {
+            aliases.entry(format!("{a}.{t}")).or_insert(Ty::Any);
+        }
     }
 }

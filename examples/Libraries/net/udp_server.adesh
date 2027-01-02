@@ -6,12 +6,17 @@ fn start_udp_server() {
     let socket = Net.udpBind("127.0.0.1", 9091);
     print("UDP socket bound on:", socket.localAddress());
 
+    // Standalone run: send one local datagram so receiveFrom can complete.
+    let client = Net.udpBind("127.0.0.1", 0);
+    client.sendTo("ping", "127.0.0.1", 9091);
+
     let packet = socket.receiveFrom(1024);
     print("Received UDP datagram from:", packet.remoteAddress, "port:", packet.remotePort);
 
     socket.sendTo("ACK from UDP Server", packet.remoteAddress, packet.remotePort);
     print("Sent ACK response");
 
+    client.close();
     socket.close();
     print("UDP Server closed");
 }
