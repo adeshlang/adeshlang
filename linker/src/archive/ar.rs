@@ -8,18 +8,18 @@ pub const AR_MAGIC: [u8; 8] = *b"!<arch>\n";
 
 /// An entry in a static archive (`.a` / `.lib`).
 #[derive(Debug, Clone)]
-pub struct ArchiveMember {
+pub struct ArchiveMember<D = Vec<u8>> {
     pub name: String,
     pub size: usize,
-    pub data: Vec<u8>,
+    pub data: D,
     pub obj: Option<crate::object::ObjectFile>,
 }
 
 /// Static Archive reader.
 #[derive(Debug, Clone, Default)]
-pub struct Archive {
+pub struct Archive<D = Vec<u8>> {
     pub path: PathBuf,
-    pub members: Vec<ArchiveMember>,
+    pub members: Vec<ArchiveMember<D>>,
     pub symbol_index: HashMap<String, Vec<usize>>, // symbol_name -> defining member indices
 }
 
@@ -33,6 +33,17 @@ impl Archive {
         path: &Path,
         target: &crate::target::Target,
     ) -> LinkResult<Self> {
+        Self::parse_members(bytes, path, target, <[u8]>::to_vec)
+    }
+
+    /// Keep the public owned representation for archive editing. During linking
+    /// members can instead borrow slices of the already loaded input file.
+    pub(crate) fn parse_members<'a, D: AsRef<[u8]> + Sync>(
+        bytes: &'a [u8],
+        path: &Path,
+        target: &crate::target::Target,
+        store: impl Fn(&'a [u8]) -> D,
+    ) -> LinkResult<Archive<D>> {
         if bytes.len() < 8 || bytes[0..8] != AR_MAGIC {
             return Err(LinkError::new(
                 ErrorCode::InvalidArchive,
@@ -45,10 +56,10 @@ impl Archive {
 
         let mut offset = 8;
         let mut members = Vec::new();
-        let mut string_table = Vec::new();
+        let mut string_table: &[u8] = &[];
         let mut symbol_index = HashMap::default();
         let mut member_header_offsets = Vec::new();
-        let mut archive_symbol_tables: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut archive_symbol_tables: Vec<(String, &[u8])> = Vec::new();
 
         while offset + 60 <= bytes.len() {
             let header_offset = offset;
@@ -125,7 +136,7 @@ impl Archive {
 
             if name_raw == "//" {
                 // GNU string table
-                string_table = member_data.to_vec();
+                string_table = member_data;
             } else if name == "/"
                 || name == "/SYM64/"
                 || name_raw == "/"
@@ -140,13 +151,13 @@ impl Archive {
                 // Keep archive linker indexes for a cheap symbol scan. The
                 // member payloads are decoded only if the resolver extracts
                 // them, rather than eagerly parsing every object at startup.
-                archive_symbol_tables.push((name, member_data.to_vec()));
+                archive_symbol_tables.push((name, member_data));
             } else {
                 member_header_offsets.push((header_offset as u64, members.len()));
                 members.push(ArchiveMember {
                     name,
                     size: member_size,
-                    data: member_data.to_vec(),
+                    data: store(member_data),
                     obj: None,
                 });
             }
@@ -154,7 +165,7 @@ impl Archive {
 
         let offset_to_member: HashMap<u64, usize> = member_header_offsets
             .into_iter()
-            .filter(|&(_, member_idx)| !is_coff_import_object(&members[member_idx].data))
+            .filter(|&(_, member_idx)| !is_coff_import_object(members[member_idx].data.as_ref()))
             .collect();
         let mut has_usable_index = false;
         for (table_name, table_data) in &archive_symbol_tables {
@@ -172,7 +183,7 @@ impl Archive {
         if !has_usable_index {
             let read = crate::parallel::map(&members, |m| {
                 crate::object::reader::ObjectReader::read_from_memory(
-                    &m.data,
+                    m.data.as_ref(),
                     std::path::Path::new(&m.name),
                     target,
                     0,
@@ -194,7 +205,7 @@ impl Archive {
             }
         }
 
-        Ok(Self {
+        Ok(Archive {
             path: path.to_path_buf(),
             members,
             symbol_index,

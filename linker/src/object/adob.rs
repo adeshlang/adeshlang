@@ -527,7 +527,8 @@ impl AdobV2 {
         };
         let mut obj = ObjectFile::new(path.to_path_buf(), target, file_index);
 
-        for sec in &native_adob.sections {
+        obj.sections.reserve(native_adob.sections.len());
+        for sec in native_adob.sections {
             let kind = match sec.kind {
                 adesh_object::SectionKind::Text => SectionKind::Text,
                 adesh_object::SectionKind::Rodata => SectionKind::Rodata,
@@ -544,8 +545,8 @@ impl AdobV2 {
                 _ => SectionKind::Custom,
             };
 
-            let mut relocations = Vec::new();
-            for r in &sec.relocations {
+            let mut relocations = Vec::with_capacity(sec.relocations.len());
+            for r in sec.relocations {
                 let r_kind = match r.kind {
                     adesh_object::RelocationKind::Absolute64 => RelocationKind::Absolute64,
                     adesh_object::RelocationKind::Absolute32 => RelocationKind::Absolute32,
@@ -625,25 +626,20 @@ impl AdobV2 {
                     // Custom / unknown: best-effort absolute
                     adesh_object::RelocationKind::Custom(_v) => RelocationKind::Absolute64,
                 };
-                relocations.push(Relocation::new(
-                    r.offset,
-                    r.symbol_name.clone(),
-                    r_kind,
-                    r.addend,
-                ));
+                relocations.push(Relocation::new(r.offset, r.symbol_name, r_kind, r.addend));
             }
 
             let section = Section {
-                name: sec.name.clone(),
+                name: sec.name,
                 kind,
                 flags: sec.flags,
                 alignment: sec.alignment,
                 virtual_address: 0,
                 file_offset: 0,
                 size: sec.data.len() as u64,
-                data: sec.data.clone(),
+                data: sec.data,
                 relocations,
-                comdat_group: sec.comdat_group.clone(),
+                comdat_group: sec.comdat_group,
                 file_index: Some(file_index),
                 is_live: true,
                 is_folded: false,
@@ -652,7 +648,10 @@ impl AdobV2 {
             obj.add_section(section);
         }
 
-        for sym in &native_adob.symbols {
+        let exports: crate::names::HashSet<_> =
+            native_adob.exports.iter().map(String::as_str).collect();
+        obj.symbols.reserve(native_adob.symbols.len());
+        for sym in native_adob.symbols {
             let binding = match sym.binding {
                 adesh_object::SymbolBinding::Local => SymbolBinding::Local,
                 adesh_object::SymbolBinding::Global => SymbolBinding::Global,
@@ -673,8 +672,10 @@ impl AdobV2 {
                 _ => SymbolType::Unknown,
             };
 
+            let is_exported =
+                sym.kind == adesh_object::SymbolKind::Export || exports.contains(sym.name.as_str());
             let symbol = Symbol {
-                name: sym.name.clone(),
+                name: sym.name,
                 binding,
                 visibility,
                 sym_type,
@@ -683,12 +684,11 @@ impl AdobV2 {
                 size: sym.size,
                 is_defined: sym.is_defined,
                 is_imported: sym.kind == adesh_object::SymbolKind::Import,
-                is_exported: sym.kind == adesh_object::SymbolKind::Export
-                    || native_adob.exports.contains(&sym.name),
+                is_exported,
                 file_index: Some(file_index),
-                alias_of: sym.alias_target.clone(),
+                alias_of: sym.alias_target,
                 comdat_group: None,
-                version: sym.version.clone(),
+                version: sym.version,
             };
             obj.add_symbol(symbol);
         }

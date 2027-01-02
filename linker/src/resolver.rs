@@ -122,8 +122,8 @@ fn find_rust_mangled_candidate<'a>(
 
 /// The members of `ar` that define `undef_sym`, and the name under which it
 /// was found if that is another spelling of a Rust name.
-fn archive_candidates<'a>(
-    ar: &'a Archive,
+fn archive_candidates<'a, D>(
+    ar: &'a Archive<D>,
     undef_sym: &str,
     target: &crate::target::Target,
     sorted: &mut Option<Vec<&'a String>>,
@@ -159,12 +159,12 @@ fn archive_candidates<'a>(
     }
 }
 
-fn read_member(
-    member: &crate::archive::ar::ArchiveMember,
+fn read_member<D: AsRef<[u8]>>(
+    member: &crate::archive::ar::ArchiveMember<D>,
     target: &crate::target::Target,
 ) -> LinkResult<ObjectFile> {
     crate::object::reader::ObjectReader::read_from_memory(
-        &member.data,
+        member.data.as_ref(),
         std::path::Path::new(&member.name),
         target,
         0,
@@ -224,6 +224,16 @@ impl SymbolResolver {
         objects: &mut Vec<ObjectFile>,
         archives: &[Archive],
         target: &crate::target::Target,
+    ) -> LinkResult<()> {
+        self.resolve_members(objects, archives, target, false)
+    }
+
+    pub(crate) fn resolve_members<D: AsRef<[u8]> + Sync>(
+        &mut self,
+        objects: &mut Vec<ObjectFile>,
+        archives: &[Archive<D>],
+        target: &crate::target::Target,
+        strip_debug: bool,
     ) -> LinkResult<()> {
         // 1. Initial pass: Ingest all explicitly provided object files
         for obj in objects.iter() {
@@ -330,6 +340,18 @@ impl SymbolResolver {
                             // (file, index) pair must be re-stamped to the
                             // slot this member now occupies, or precise
                             // relocation resolution consults the wrong object.
+                            // ELF archive objects are extracted after the initial strip
+                            // pass. Discard their validated DWARF before retaining
+                            // the object and walking relocations during layout.
+                            if strip_debug
+                                && member_obj.target.format == crate::target::ObjectFormat::Elf
+                            {
+                                crate::debug::DebugProcessor::strip_debug_sections(
+                                    std::slice::from_mut(&mut member_obj),
+                                    false,
+                                    true,
+                                );
+                            }
                             member_obj.reassign_file_index(objects.len());
                             member_obj.is_archive_member = true;
                             member_obj.archive_name = Some(ar.path.display().to_string());

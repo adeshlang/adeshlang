@@ -948,3 +948,34 @@ fn discarded_archive_functions_do_not_become_absolute_symbols() {
     assert!(layout.resolved_symbols.iter().any(|s| s.name == "main"));
     assert!(!layout.resolved_symbols.iter().any(|s| s.name == "unused"));
 }
+
+#[test]
+fn stripping_debug_preserves_relocation_and_section_indices() {
+    use adesh_linker::debug::DebugProcessor;
+    let target = Target::from_triple("x86_64-unknown-linux-gnu").unwrap();
+    let mut obj = ObjectFile::new("mixed.o".into(), target, 0);
+    obj.add_section(Section::new_debug(".debug_info", vec![1], 1));
+    let mut text = Section::new_code(".text", vec![0; 8], 8);
+    let mut reloc = Relocation::new(0, "value", RelocationKind::Absolute64, 0);
+    reloc.symbol_index = Some(1);
+    text.relocations.push(reloc);
+    obj.add_section(text);
+    obj.add_section(Section::new_data(".data", vec![42], true, 1));
+    for (name, section) in [("debug", 0), ("value", 2)] {
+        obj.add_symbol(Symbol::new_defined(
+            name,
+            SymbolBinding::Local,
+            SymbolType::Object,
+            section,
+            0,
+            1,
+            0,
+        ));
+    }
+    DebugProcessor::strip_debug_sections(std::slice::from_mut(&mut obj), false, true);
+    assert_eq!(obj.sections.len(), 2);
+    let symbol = &obj.symbols[obj.sections[0].relocations[0].symbol_index.unwrap()];
+    assert_eq!(symbol.name, "value");
+    assert_eq!(symbol.section_index, Some(1));
+    obj.validate().unwrap();
+}

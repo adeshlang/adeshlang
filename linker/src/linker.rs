@@ -15,6 +15,7 @@ use crate::object::ObjectReader;
 use crate::pe::writer::PeWriter;
 use crate::target::ObjectFormat;
 use crate::wasm::WasmWriter;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -51,9 +52,9 @@ fn hashed_library_candidates(search_dir: &Path, lib_name: &str) -> Vec<PathBuf> 
 pub(crate) const NEEDS_C_LIBRARY: &str = "undefined symbol(s) in static link";
 
 /// An input file after it was read.
-enum Input {
+enum Input<'a> {
     Object(Box<crate::object::ObjectFile>),
-    Archive(Archive),
+    Archive(Archive<Cow<'a, [u8]>>),
 }
 
 fn read_input(path: &Path) -> LinkResult<Vec<u8>> {
@@ -65,14 +66,14 @@ fn read_input(path: &Path) -> LinkResult<Vec<u8>> {
     })
 }
 
-fn parse_input(
+fn parse_input<'a>(
     path: &Path,
-    bytes: &[u8],
+    bytes: &'a [u8],
     target: &crate::target::Target,
     file_index: usize,
-) -> LinkResult<Input> {
+) -> LinkResult<Input<'a>> {
     if bytes.starts_with(b"!<arch>\n") {
-        return Archive::parse_with_target(bytes, path, target).map(Input::Archive);
+        return Archive::parse_members(bytes, path, target, Cow::Borrowed).map(Input::Archive);
     }
     if bytes.starts_with(adesh_object::bundle::BUNDLE_MAGIC) {
         let bundle = adesh_object::bundle::AdobBundle::read(bytes).map_err(|e| {
@@ -244,10 +245,10 @@ impl Linker {
         let parsed = crate::parallel::map(&numbered, |&(path, bytes, index)| {
             parse_input(path, bytes, target, index)
         });
-        drop(inputs);
+        let mut archives = Vec::new();
         for input in parsed {
             match input? {
-                Input::Archive(archive) => ctx.archives.push(archive),
+                Input::Archive(archive) => archives.push(archive),
                 Input::Object(obj) => ctx.objects.push(*obj),
             }
         }
@@ -291,7 +292,7 @@ impl Linker {
             }
         }
 
-        let runtime_provided = ctx.archives.iter().any(|archive| {
+        let runtime_provided = archives.iter().any(|archive| {
             let stem = archive
                 .path
                 .file_stem()
@@ -357,12 +358,15 @@ impl Linker {
                 }
                 if let Ok(bytes) = std::fs::read(&p)
                     && bytes.starts_with(b"!<arch>\n")
-                    && let Ok(archive) = Archive::parse_with_target(&bytes, &p, &ctx.config.target)
+                    && let Ok(archive) =
+                        Archive::parse_members(&bytes, &p, &ctx.config.target, |data| {
+                            Cow::Owned(data.to_vec())
+                        })
                 {
                     if let Some(cache) = &mut cache {
                         cache.add_library(&p, &bytes);
                     }
-                    ctx.archives.push(archive);
+                    archives.push(archive);
                     found = true;
                     break;
                 }
@@ -426,8 +430,15 @@ impl Linker {
         );
 
         // 4. Symbol Resolution and Archive Extraction (Target-Aware)
-        ctx.resolver
-            .resolve_with_target(&mut ctx.objects, &ctx.archives, &ctx.config.target)?;
+        ctx.resolver.resolve_members(
+            &mut ctx.objects,
+            &archives,
+            &ctx.config.target,
+            ctx.config.strip || ctx.config.strip_debug,
+        )?;
+        // Extraction is complete. Release runtime and index storage before layout.
+        drop(archives);
+        drop(inputs);
 
         // Surface non-fatal resolution diagnostics (e.g. undefined weak symbols
         // bound to NULL, which is legal but worth reporting).

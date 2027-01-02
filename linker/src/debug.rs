@@ -12,15 +12,62 @@ impl DebugProcessor {
         }
 
         for obj in objects.iter_mut() {
+            let discard = |sec: &Section| {
+                !sec.is_alloc()
+                    && (sec.name.starts_with(".debug")
+                        || (strip_all && sec.name.starts_with(".comment")))
+            };
+            if !obj.sections.iter().any(discard) {
+                continue;
+            }
+            // Do not rebind a retained relocation by name if it explicitly
+            // targets a symbol in a candidate section.
+            if obj.sections.iter().filter(|s| !discard(s)).any(|s| {
+                s.relocations.iter().any(|r| {
+                    r.symbol_index
+                        .and_then(|i| obj.symbols.get(i))
+                        .and_then(|sym| sym.section_index)
+                        .and_then(|i| obj.sections.get(i))
+                        .is_some_and(discard)
+                })
+            }) {
+                continue;
+            }
+            // Compact both tables in order. A relocation can distinguish
+            // same-named local definitions only by its original symbol index.
+            let mut sections = Vec::with_capacity(obj.sections.len());
+            let mut next = 0;
             obj.sections.retain(|sec| {
-                if strip_all {
-                    !sec.name.starts_with(".debug") && !sec.name.starts_with(".comment")
-                } else if strip_debug {
-                    !sec.name.starts_with(".debug")
-                } else {
-                    true
-                }
+                let keep = !discard(sec);
+                sections.push(keep.then_some(next));
+                next += usize::from(keep);
+                keep
             });
+            let mut symbols = Vec::with_capacity(obj.symbols.len());
+            next = 0;
+            obj.symbols.retain_mut(|sym| {
+                if let Some(old) = sym.section_index
+                    && let Some(mapped) = sections.get(old)
+                {
+                    let Some(index) = mapped else {
+                        symbols.push(None);
+                        return false;
+                    };
+                    sym.section_index = Some(*index);
+                }
+                symbols.push(Some(next));
+                next += 1;
+                true
+            });
+            for section in &mut obj.sections {
+                for reloc in &mut section.relocations {
+                    if let Some(old) = reloc.symbol_index
+                        && let Some(mapped) = symbols.get(old)
+                    {
+                        reloc.symbol_index = *mapped;
+                    }
+                }
+            }
         }
     }
 }
