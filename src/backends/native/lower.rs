@@ -1300,6 +1300,16 @@ fn stdlib_call_spec(
             args: &[Int, Int],
             ret: R::FutureInt,
         }),
+        (NativeStdlibModule::Thread, "watchdog") => Some(StdlibCallSpec {
+            symbol: "adesh_thread_watchdog",
+            args: &[Int],
+            ret: R::Int,
+        }),
+        (NativeStdlibModule::Thread, "disarm_watchdog" | "disarmWatchdog") => Some(StdlibCallSpec {
+            symbol: "adesh_thread_disarm_watchdog",
+            args: &[],
+            ret: R::Int,
+        }),
         // Phase 20: std::async
         (NativeStdlibModule::Async, "sleep_ms" | "sleepMs" | "sleep") => Some(StdlibCallSpec {
             symbol: "adesh_std_async_sleep_ms",
@@ -5321,6 +5331,95 @@ impl<'a> FunctionLoweringContext<'a> {
         thread
     }
 
+    /// Save `argc` and `argv` from the executable entry registers before any
+    /// call overwrites them. The runtime uses that vector for `args`, `argc`,
+    /// and `execName`.
+    pub(crate) fn capture_process_args(&mut self) {
+        let (argc_reg, argv_reg) = match self.target.architecture {
+            Architecture::X86_64 | Architecture::X86 => {
+                if self.target.operating_system == OperatingSystem::Windows {
+                    (PhysicalRegister(1), PhysicalRegister(2))
+                } else {
+                    (PhysicalRegister(7), PhysicalRegister(6))
+                }
+            }
+            Architecture::AArch64 => (PhysicalRegister(0), PhysicalRegister(1)),
+            Architecture::RiscV64 | Architecture::RiscV32 => {
+                (PhysicalRegister(10), PhysicalRegister(11))
+            }
+            _ => return,
+        };
+        let argc = self.func.alloc_vreg();
+        let argv = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(argc)),
+            src: MachineOperand::Register(MachineRegister::Physical(argc_reg)),
+        });
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(argv)),
+            src: MachineOperand::Register(MachineRegister::Physical(argv_reg)),
+        });
+        self.emit_call_with_args("adesh_init_args", &[argc, argv]);
+    }
+
+    /// `thread.Channel.bounded(...)` and `thread.Mutex.new(...)` name a nested
+    /// namespace on the thread module. The JIT calls that object. A native
+    /// executable has no thread module object, so the call is rejected by name.
+    fn lower_thread_nested_call(
+        &mut self,
+        target: &HirExpr,
+        method_name: &str,
+        args: &[HirExpr],
+    ) -> Option<VirtualRegister> {
+        let HirExpr::MemberAccess(base, nested) = target else {
+            return None;
+        };
+        let HirExpr::LoadVar(name) = &**base else {
+            return None;
+        };
+        if self.local_vars.contains_key(name)
+            || self.captured_vars.contains_key(name)
+            || self.param_names.contains(name)
+        {
+            return None;
+        }
+        if self.scope.stdlib_aliases.get(name) != Some(&NativeStdlibModule::Thread) {
+            return None;
+        }
+        if self.scope.enable_native_unwind {
+            self.unsupported(format!(
+                "thread.{nested}.{method_name} is not available in native executables"
+            ));
+            let zero = self.func.alloc_vreg();
+            self.emit(MachineInstruction::Move {
+                dst: MachineOperand::Register(MachineRegister::Virtual(zero)),
+                src: MachineOperand::Immediate(0),
+            });
+            return Some(zero);
+        }
+        self.emit_call_with_args("adesh_std_thread_module", &[]);
+        let module = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(module)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        let field = self.module.add_string(nested);
+        let field_sym = format!("__str_{field}");
+        let field_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(field_reg)),
+            src: MachineOperand::Symbol(field_sym),
+        });
+        self.emit_call_with_args("aot_get_field_str", &[module, field_reg]);
+        let nested_reg = self.func.alloc_vreg();
+        self.emit(MachineInstruction::Move {
+            dst: MachineOperand::Register(MachineRegister::Virtual(nested_reg)),
+            src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
+        });
+        let handles: Vec<_> = args.iter().map(|arg| self.lower_to_handle(arg)).collect();
+        Some(self.emit_runtime_method_call_ex(nested_reg, method_name, &handles, false))
+    }
+
     /// `IO.MemoryWriter` → `MemoryWriter` when the bare class is what HIR owns.
     fn resolve_instance_class_name(&self, cls_name: &str) -> String {
         let known = |name: &str| {
@@ -7527,9 +7626,21 @@ impl<'a> FunctionLoweringContext<'a> {
                 | "io_stdin_readchar"
                 | "io_pack_number"
                 | "io_unpack_number"
+                | "io_bytes_concat"
+                | "io_slice_bytes"
+                | "io_utf8_encode"
+                | "io_utf8_decode"
                 | "path_sep"
+                | "path_is_windows"
+                | "path_current"
+                | "path_home"
+                | "path_temp"
+                | "path_executable"
+                | "path_canonicalize"
                 | "envGet"
+                | "envHas"
                 | "envSet"
+                | "envRemove"
                 | "envUnset"
                 | "envKeys"
                 | "args"
@@ -13933,7 +14044,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
                 for m in &cls.static_methods {
                     let func = HirFunction {
-                        name: format!("{}_{}", cls.name, m.name),
+                        name: format!("{}__static_{}", cls.name, m.name),
                         params: m
                             .params
                             .iter()
@@ -16053,6 +16164,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 if let Some(spec) = self.float_method(target, method_name, args) {
                     return self.emit_stdlib_call(spec, std::slice::from_ref(target));
                 }
+                if let Some(reg) = self.lower_thread_nested_call(target, method_name, args) {
+                    return reg;
+                }
                 let out_reg = self.func.alloc_vreg();
                 if Self::is_super_expr(target) {
                     if let Some(reg) = self.lower_super_call(method_name, args) {
@@ -16327,7 +16441,12 @@ impl<'a> FunctionLoweringContext<'a> {
                             .map(|owners| owners.iter().any(|o| o == name))
                             .unwrap_or(false);
                     if is_class_ns {
-                        let symbol = format!("{name}_{method_name}");
+                        let static_symbol = format!("{name}__static_{method_name}");
+                        let symbol = if self.fn_signatures.contains_key(&static_symbol) {
+                            static_symbol
+                        } else {
+                            format!("{name}_{method_name}")
+                        };
                         let mut guards = Vec::new();
                         let arg_regs = if self.fn_signatures.contains_key(&symbol) {
                             let values = self.lower_arguments(args, &mut guards);
@@ -18627,6 +18746,9 @@ impl<'a> FunctionLoweringContext<'a> {
                 }
 
                 if let HirExpr::MemberAccess(target, method_name) = &**callee {
+                    if let Some(reg) = self.lower_thread_nested_call(target, method_name, args) {
+                        return reg;
+                    }
                     if let HirExpr::LoadVar(name) = &**target {
                         let stdlib_alias_live = !self.local_vars.contains_key(name)
                             && !self.captured_vars.contains_key(name)
@@ -22513,6 +22635,9 @@ fn lower_async_hir_function(
             ctx.pod_layouts = pod_layouts.clone();
             ctx.scope = scope.clone();
 
+            if !ctx.uses_jit_values() {
+                ctx.capture_process_args();
+            }
             ctx.declare_words();
             ctx.set_up_enum_words();
             for stmt in top_level_init_stmts {
@@ -23160,11 +23285,19 @@ fn collect_stmt_signatures(
                 }
             }
             HirStmt::ClassDef(cls) => {
-                for m in cls.methods.iter().chain(cls.static_methods.iter()) {
+                for m in &cls.methods {
                     let param_tys: Vec<HirType> =
                         m.params.iter().map(|(_, ty)| signature_type(ty)).collect();
                     sigs.insert(
                         format!("{}_{}", cls.name, m.name),
+                        (param_tys, sig_ret_type(&m.ret_type, &m.body)),
+                    );
+                }
+                for m in &cls.static_methods {
+                    let param_tys: Vec<HirType> =
+                        m.params.iter().map(|(_, ty)| signature_type(ty)).collect();
+                    sigs.insert(
+                        format!("{}__static_{}", cls.name, m.name),
                         (param_tys, sig_ret_type(&m.ret_type, &m.body)),
                     );
                 }
@@ -24327,11 +24460,21 @@ fn collect_stmt_rest_functions(stmts: &[HirStmt], rest: &mut HashMap<String, usi
                 }
             }
             HirStmt::ClassDef(cls) => {
-                for m in cls.methods.iter().chain(cls.static_methods.iter()) {
+                for m in &cls.methods {
                     if let Some((last, _)) = m.params.last()
                         && last.starts_with("...")
                     {
                         rest.insert(format!("{}_{}", cls.name, m.name), m.params.len() - 1);
+                    }
+                }
+                for m in &cls.static_methods {
+                    if let Some((last, _)) = m.params.last()
+                        && last.starts_with("...")
+                    {
+                        rest.insert(
+                            format!("{}__static_{}", cls.name, m.name),
+                            m.params.len() - 1,
+                        );
                     }
                 }
             }
@@ -24975,11 +25118,19 @@ fn lower_hir_module_internal(
     // Class methods lower as `Class_method` module functions: register their
     // signatures up front so sibling method calls resolve float args/returns.
     for cls in &hir.classes {
-        for m in cls.methods.iter().chain(cls.static_methods.iter()) {
+        for m in &cls.methods {
             let param_tys: Vec<HirType> =
                 m.params.iter().map(|(_, ty)| signature_type(ty)).collect();
             fn_signatures.insert(
                 format!("{}_{}", cls.name, m.name),
+                (param_tys, sig_ret_type(&m.ret_type, &m.body)),
+            );
+        }
+        for m in &cls.static_methods {
+            let param_tys: Vec<HirType> =
+                m.params.iter().map(|(_, ty)| signature_type(ty)).collect();
+            fn_signatures.insert(
+                format!("{}__static_{}", cls.name, m.name),
                 (param_tys, sig_ret_type(&m.ret_type, &m.body)),
             );
         }
@@ -25000,11 +25151,21 @@ fn lower_hir_module_internal(
         }
     }
     for cls in &hir.classes {
-        for m in cls.methods.iter().chain(cls.static_methods.iter()) {
+        for m in &cls.methods {
             if let Some((last, _)) = m.params.last()
                 && last.starts_with("...")
             {
                 rest_functions.insert(format!("{}_{}", cls.name, m.name), m.params.len() - 1);
+            }
+        }
+        for m in &cls.static_methods {
+            if let Some((last, _)) = m.params.last()
+                && last.starts_with("...")
+            {
+                rest_functions.insert(
+                    format!("{}__static_{}", cls.name, m.name),
+                    m.params.len() - 1,
+                );
             }
         }
     }

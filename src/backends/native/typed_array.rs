@@ -146,6 +146,9 @@ impl<'a> FunctionLoweringContext<'a> {
     /// The parameters are in their slots and the body follows.
     pub(super) fn mark_body_start(&mut self) {
         if self.func.name == "main" {
+            if !self.uses_jit_values() {
+                self.capture_process_args();
+            }
             self.declare_words();
         }
         if self.counts_owners() && self.coro_frame_slot.is_none() {

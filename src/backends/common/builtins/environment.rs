@@ -38,29 +38,24 @@ use super::RuntimeValue;
 pub(crate) fn runtime_argc(_args: &[RuntimeValue]) -> RuntimeValue {
     let args = crate::execution::runtime::get_program_args();
 
-    RuntimeValue::Int((args.len() + 1) as i64)
+    RuntimeValue::Int(args.len() as i64)
 }
 
-/// argv() - Returns all command-line arguments as an array
+/// argv() - Returns the program arguments, without the script name.
+/// The interpreter's `argv` / `args` do the same.
 pub(crate) fn runtime_argv(_args: &[RuntimeValue]) -> RuntimeValue {
     let args = crate::execution::runtime::get_program_args();
-    let name = crate::execution::runtime::get_program_name();
-
-    let mut clean_args = Vec::with_capacity(args.len() + 1);
-    clean_args.push(RuntimeValue::String(name));
-    clean_args.extend(args.into_iter().map(RuntimeValue::String));
-    RuntimeValue::Array(clean_args)
+    RuntimeValue::Array(args.into_iter().map(RuntimeValue::String).collect())
 }
 
-/// arg(index) - Returns a specific argument by index
+/// arg(index) - Returns a program argument. Index 0 is the first user argument.
 pub(crate) fn runtime_arg(args: &[RuntimeValue]) -> RuntimeValue {
-    let idx = args.first().and_then(|v| v.as_int()).unwrap_or(0) as usize;
-    if idx == 0 {
-        return RuntimeValue::String(crate::execution::runtime::get_program_name());
+    let idx = args.first().and_then(|v| v.as_int()).unwrap_or(0);
+    if idx < 0 {
+        return RuntimeValue::Null;
     }
-    let program_args = crate::execution::runtime::get_program_args();
-    program_args
-        .get(idx - 1)
+    crate::execution::runtime::get_program_args()
+        .get(idx as usize)
         .map(|s: &String| RuntimeValue::String(s.clone()))
         .unwrap_or(RuntimeValue::Null)
 }
@@ -73,32 +68,23 @@ pub(crate) fn runtime_exec_name(_args: &[RuntimeValue]) -> RuntimeValue {
 /// argsCount() - Returns the number of arguments
 pub(crate) fn runtime_args_count(_args: &[RuntimeValue]) -> RuntimeValue {
     let args = crate::execution::runtime::get_program_args();
-    RuntimeValue::Int((args.len() + 1) as i64)
+    RuntimeValue::Int(args.len() as i64)
 }
 
-/// argsSlice(start) - Returns arguments from start index
+/// argsSlice(start) - Returns program arguments from start index
 pub(crate) fn runtime_args_slice(args: &[RuntimeValue]) -> RuntimeValue {
     let start = args.first().and_then(|v| v.as_int()).unwrap_or(0).max(0) as usize;
     let program_args = crate::execution::runtime::get_program_args();
-    let name = crate::execution::runtime::get_program_name();
-
-    let mut result = Vec::new();
-    if start == 0 {
-        result.push(RuntimeValue::String(name));
-    }
-
-    let skip_count = if start > 0 { start - 1 } else { 0 };
-    result.extend(
+    RuntimeValue::Array(
         program_args
             .into_iter()
-            .skip(skip_count)
-            .map(RuntimeValue::String),
-    );
-
-    RuntimeValue::Array(result)
+            .skip(start)
+            .map(RuntimeValue::String)
+            .collect(),
+    )
 }
 
-/// argsJoin(sep) - Joins arguments with separator
+/// argsJoin(sep) - Joins program arguments with separator
 pub(crate) fn runtime_args_join(args: &[RuntimeValue]) -> RuntimeValue {
     let sep = args
         .first()
@@ -107,32 +93,23 @@ pub(crate) fn runtime_args_join(args: &[RuntimeValue]) -> RuntimeValue {
             _ => None,
         })
         .unwrap_or_else(|| " ".to_string());
-    let program_args = crate::execution::runtime::get_program_args();
-    let name = crate::execution::runtime::get_program_name();
-
-    let mut parts = Vec::with_capacity(program_args.len() + 1);
-    parts.push(name);
-    parts.extend(program_args);
-
-    RuntimeValue::String(parts.join(&sep))
+    RuntimeValue::String(
+        crate::execution::runtime::get_program_args().join(&sep),
+    )
 }
 
-/// argsIndexOf(value) - Finds index of argument
+/// argsIndexOf(value) - Finds index of a program argument
 pub(crate) fn runtime_args_index_of(args: &[RuntimeValue]) -> RuntimeValue {
     let val = match args.first() {
         Some(RuntimeValue::String(s)) => s.clone(),
         _ => return RuntimeValue::Int(-1),
     };
-
-    let name = crate::execution::runtime::get_program_name();
-    if val == name {
-        return RuntimeValue::Int(0);
-    }
-
-    let program_args = crate::execution::runtime::get_program_args();
-    for (i, s) in program_args.iter().enumerate() {
+    for (i, s) in crate::execution::runtime::get_program_args()
+        .iter()
+        .enumerate()
+    {
         if s == &val {
-            return RuntimeValue::Int((i + 1) as i64);
+            return RuntimeValue::Int(i as i64);
         }
     }
     RuntimeValue::Int(-1)

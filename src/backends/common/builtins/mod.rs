@@ -1005,7 +1005,7 @@ impl BuiltinRegistry {
         self.register("argc", runtime_argc);
         self.register("argv", runtime_argv);
         self.register("arg", runtime_arg);
-        self.register("args", runtime_argv); // Alias
+        self.register("args", runtime_argv);
         self.register("execName", runtime_exec_name);
         self.register("argsCount", runtime_args_count);
         self.register("argsSlice", runtime_args_slice);

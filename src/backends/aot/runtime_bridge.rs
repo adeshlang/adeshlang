@@ -4187,6 +4187,11 @@ fn aot_value_to_bigint(val: RuntimeValue) -> num_bigint::BigInt {
         RuntimeValue::U64(n) => BigInt::from(n),
         RuntimeValue::U128(n) => BigInt::from(n),
         RuntimeValue::Bool(b) => BigInt::from(if b { 1i64 } else { 0i64 }),
+        // An integral float mixes with BigInt the way the interpreter does.
+        RuntimeValue::Float(n) | RuntimeValue::F64(n) if n.fract() == 0.0 => {
+            BigInt::from(n as i128)
+        }
+        RuntimeValue::F32(n) if n.fract() == 0.0 => BigInt::from(n as i64),
         _ => BigInt::from(0i64),
     }
 }

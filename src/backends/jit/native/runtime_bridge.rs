@@ -268,6 +268,12 @@ fn with_stdlib_registry<R>(f: impl FnOnce(&crate::stdlib::registry::BuiltinRegis
 fn build_stdlib_namespace_value(name: &str) -> Option<crate::parsing::ast::Value> {
     // Prefer the same module object builders the interpreter uses so
     // NativeFn identities stay shared across engines.
+    if let Some(module) =
+        crate::backends::common::builtins::stdlib_bridge::resolve_stdlib_namespace(name)
+    {
+        return Some(module);
+    }
+
     match name {
         "std" | "Std" | "STD" => {
             // Bit-manipulation intrinsics (`std.bit_count`, `std.rotate_left`, …).
@@ -630,6 +636,47 @@ impl JitCallback {
 }
 
 /// The function that `raw` is: a closure, or the address of a function's name.
+thread_local! {
+    static JIT_CALLBACK_TABLE: RefCell<FastMap<u32, u64>> = RefCell::new(FastMap::default());
+    static JIT_CALLBACK_NEXT: RefCell<u32> = const { RefCell::new(1) };
+}
+
+fn register_jit_callback(raw: u64) -> usize {
+    adesh_runtime::jit_callbacks::set_handler(jit_callback_handler);
+    let id = JIT_CALLBACK_NEXT.with(|next| {
+        let mut next = next.borrow_mut();
+        let id = *next;
+        *next = next.saturating_add(1);
+        id
+    });
+    JIT_CALLBACK_TABLE.with(|table| {
+        table.borrow_mut().insert(id, raw);
+    });
+    adesh_runtime::jit_callbacks::encode(id)
+}
+
+fn jit_callback_handler(id: u32, args: &[i64]) -> u64 {
+    let Some(raw) = JIT_CALLBACK_TABLE.with(|table| table.borrow().get(&id).copied()) else {
+        return 0;
+    };
+    // Router dispatch stores request and response objects in the AOT handle
+    // table. The compiled handler expects Cranelift runtime handles.
+    let words: Vec<u64> = args
+        .iter()
+        .map(|arg| {
+            let value = adesh_runtime::unpack_aot_arg(*arg as u64);
+            let core = crate::backends::common::builtins::net_bridge::adesh_rv_to_core_rv(&value);
+            store_value(core)
+        })
+        .collect();
+    // SAFETY: `words` stays alive for the call, and each word is a handle
+    // owned by this thread's Cranelift runtime table.
+    let result = jit_call_closure(raw, words.as_ptr(), words.len());
+    let core = unpack_jit_arg(result);
+    let runtime = crate::backends::common::builtins::net_bridge::core_rv_to_adesh_rv(&core);
+    adesh_runtime::aot_store_value(runtime)
+}
+
 fn jit_callback(raw: u64) -> Option<JitCallback> {
     let (name, captures) = if adesh_runtime::is_handle_tagged(raw) {
         JIT_CLOSURES.with(|closures| closures.borrow().get(&raw).cloned())?
@@ -5034,6 +5081,7 @@ pub fn ast_value_to_runtime_value(v: &crate::parsing::ast::Value) -> RuntimeValu
             ty.clone(),
             a.iter().map(ast_value_to_runtime_value).collect(),
         ),
+        Value::Promise(id) => RuntimeValue::Promise(*id),
         // Functions/closures/enums stay Null at the RV layer; callers that need
         // NativeFn identity must use store_prebound_value / JIT_NATIVE_MODULES.
         _ => RuntimeValue::Null,
@@ -6363,7 +6411,12 @@ fn call_method(obj_handle: u64, method_name_ptr_or_handle: u64, args: &[u64]) ->
     method_args.push(obj);
     method_args.push(RuntimeValue::String(method_name.clone()));
     for i in 0..count {
-        method_args.push(element_word(raw_args[i]));
+        let raw = raw_args[i];
+        if jit_callback(raw).is_some() {
+            method_args.push(RuntimeValue::Int(register_jit_callback(raw) as i64));
+        } else {
+            method_args.push(element_word(raw));
+        }
     }
 
     let res = crate::backends::common::builtins::objects::runtime_call_method(&method_args);
@@ -6829,7 +6882,7 @@ pub extern "C" fn jit_call_builtin(
                 // `pushBack`) is retained in `JIT_NATIVE_MODULES` for later
                 // `jit_call_method` lookup.
                 if name.contains('.') {
-                    let (ns, method) = name.split_once('.').unwrap_or((name.as_str(), ""));
+                    let (ns, method) = name.rsplit_once('.').unwrap_or((name.as_str(), ""));
                     let mut env = crate::parsing::ast::NoopEnv;
                     let factory = with_stdlib_registry(|reg| reg.get(ns));
                     if let Some(init) = factory {
@@ -6856,6 +6909,19 @@ pub extern "C" fn jit_call_builtin(
                             }
                             Ok(_) | Err(_) => {}
                         }
+                    }
+                    if let Some(result) =
+                        crate::backends::common::builtins::stdlib_bridge::call_stdlib_namespace_method(
+                            ns, method, &args,
+                        )
+                    {
+                        return match result {
+                            Ok(ret_val) => store_prebound_value(&ret_val),
+                            Err(e) => {
+                                set_pending_exception(e);
+                                store_value(RuntimeValue::Null)
+                            }
+                        };
                     }
                     set_pending_exception(format!("unsupported stdlib builtin '{name}'"));
                     return store_value(RuntimeValue::Null);

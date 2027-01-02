@@ -24,6 +24,10 @@ struct Module {
     declarations: BTreeMap<String, Stmt>,
     exports: BTreeMap<String, String>,
     imports: HashMap<String, Binding>,
+    /// Class whose static methods the interpreter also exposes on this module
+    /// (`Env.get`, `Path.basename`, `IO.println`).
+    facade_class: Option<String>,
+    static_methods: HashMap<String, HashSet<String>>,
 }
 
 #[derive(Default)]
@@ -38,6 +42,50 @@ struct Linker {
     /// Standard modules that linked code uses, with the members of those that
     /// named imports were checked against.
     standard: BTreeMap<String, Option<BTreeSet<String>>>,
+    /// Path.adesh and Env.adesh call `fs.exists` with no import. The
+    /// interpreter injects the filesystem namespace into those modules.
+    needs_fs: bool,
+}
+
+/// Interpreter loads these imports from the shipped `.adesh` class modules.
+/// Lowercase `std:path`, `std:io`, and `std:time` stay on the C ABI modules
+/// that Phase 19.7 links. `time` / `std:time` are the native time namespace.
+fn class_stdlib(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    let raw = path
+        .strip_prefix("std:")
+        .or_else(|| path.strip_prefix("std::"))
+        .unwrap_or(path);
+    // Lowercase `std:` spellings are the Phase 19.7 C ABI modules.
+    if path.starts_with("std:") || path.starts_with("std::") {
+        return match raw {
+            "Path" => Some((
+                "Path",
+                include_str!("../stdlib/Path.adesh"),
+                "Path",
+            )),
+            "IO" => Some(("IO", include_str!("../stdlib/IO.adesh"), "IO")),
+            "Env" => Some(("Env", include_str!("../stdlib/Env.adesh"), "Env")),
+            "Time" => Some(("Time", include_str!("../stdlib/Time.adesh"), "Time")),
+            "Process" => Some((
+                "Process",
+                include_str!("../stdlib/Process.adesh"),
+                "Process",
+            )),
+            _ => None,
+        };
+    }
+    match raw {
+        "Path" | "path" => Some(("Path", include_str!("../stdlib/Path.adesh"), "Path")),
+        "IO" | "io" => Some(("IO", include_str!("../stdlib/IO.adesh"), "IO")),
+        "Env" | "env" => Some(("Env", include_str!("../stdlib/Env.adesh"), "Env")),
+        "Time" => Some(("Time", include_str!("../stdlib/Time.adesh"), "Time")),
+        "Process" | "process" => Some((
+            "Process",
+            include_str!("../stdlib/Process.adesh"),
+            "Process",
+        )),
+        _ => None,
+    }
 }
 
 /// The input must already have passed decorator/ownership/RAII checks.
@@ -64,7 +112,7 @@ pub fn link_ast(ast: Vec<Stmt>, base_dir: &Path) -> Result<Vec<Stmt>, String> {
     let mut root = ast;
     root.retain(|s| match &s.kind {
         StmtKind::Import { path, .. } | StmtKind::ImportDefault { path, .. } => {
-            is_virtual_module(path)
+            is_virtual_module(path) && class_stdlib(path).is_none()
         }
         // Their uses become members of the whole module.
         StmtKind::ImportNames { .. } => false,
@@ -86,6 +134,26 @@ pub fn link_ast(ast: Vec<Stmt>, base_dir: &Path) -> Result<Vec<Stmt>, String> {
     result.extend(linker.declarations);
     result.extend(linker.initializers);
     result.extend(root);
+    if linker.needs_fs
+        && !result.iter().any(|s| {
+            matches!(
+                &s.kind,
+                StmtKind::Import { path, .. } | StmtKind::ImportDefault { path, .. }
+                    if path == "fs" || path == "FS" || path == "std:fs"
+            )
+        })
+    {
+        result.insert(
+            0,
+            Stmt {
+                kind: StmtKind::Import {
+                    path: "fs".to_string(),
+                    alias: "fs".to_string(),
+                },
+                span: Default::default(),
+            },
+        );
+    }
     Ok(result)
 }
 
@@ -216,6 +284,12 @@ impl Linker {
                     module.exports.insert(name.to_owned(), name.to_owned());
                 }
             }
+            if let StmtKind::Class(c, _) | StmtKind::ExportDefaultClass(c) = &s.kind {
+                module.static_methods.insert(
+                    c.name.clone(),
+                    c.static_methods.iter().map(|m| m.name.clone()).collect(),
+                );
+            }
             let default = match &s.kind {
                 StmtKind::ExportDefaultFunction(f) => Some(&f.name),
                 StmtKind::ExportDefaultClass(c) => Some(&c.name),
@@ -233,6 +307,72 @@ impl Linker {
             }
         }
         Ok(())
+    }
+
+    fn load_class_stdlib(&mut self, path: &str) -> Result<usize, String> {
+        let (key, source, facade) = class_stdlib(path).ok_or_else(|| {
+            format!("'{path}' is not a class standard library module")
+        })?;
+        let file = PathBuf::from(format!("/__adesh_stdlib__/{key}.adesh"));
+        if let Some(id) = self.paths.get(&file) {
+            return Ok(*id);
+        }
+        if source.contains("fs.") {
+            self.needs_fs = true;
+        }
+        // The interpreter executes these shipped modules without the user-module
+        // type and ownership gates. Those gates reject long-standing `return null`
+        // signatures the class stdlibs already run.
+        let tokens = crate::parsing::lexer::Lexer::new(source)
+            .tokenize()
+            .map_err(|e| format!("import '{path}': {e}"))?;
+        let mut parser =
+            crate::parsing::parser::Parser::new(tokens, Some(file.to_string_lossy().into_owned()));
+        let mut ast = parser
+            .parse_program()
+            .map_err(|e| format!("import '{path}': {e:?}"))?;
+        crate::parsing::decorator_compile::execute_compile_time_phases(&mut ast)
+            .map_err(|e| format!("import '{path}': {e}"))?;
+        let id = self.modules.len();
+        self.paths.insert(file.clone(), id);
+        self.modules.push(Module {
+            facade_class: Some(facade.to_string()),
+            ..Module::default()
+        });
+        self.index(id, &ast)?;
+        self.imports(id, &ast, Path::new("/__adesh_stdlib__"))?;
+        // The interpreter injects these namespaces into the shipped modules.
+        // Path.adesh and Env.adesh call `fs`, and Time.adesh calls `time`,
+        // with no import of their own.
+        if source.contains("fs.") {
+            self.bind_injected_stdlib(id, "fs", "fs")?;
+            self.bind_injected_stdlib(id, "FS", "fs")?;
+        }
+        if key == "Time" {
+            self.bind_injected_stdlib(id, "time", "time")?;
+        }
+        for s in ast {
+            match &s.kind {
+                StmtKind::Let(name, Some(init), ..) if !potential_scalar_constant(init) => {
+                    return Err(format!(
+                        "module binding '{name}' requires runtime initialization, which static imports do not yet support"
+                    ));
+                }
+                StmtKind::ShareDeclaration(..)
+                | StmtKind::StrongDeclaration(..)
+                | StmtKind::WeakDeclaration(..) => {
+                    return Err(
+                        "managed module-level bindings are not yet supported by static imports"
+                            .into(),
+                    );
+                }
+                _ => {}
+            }
+            if declaration(&s).is_none() && !is_import(&s) {
+                self.pending_initializers.push((id, s));
+            }
+        }
+        Ok(id)
     }
 
     fn load(&mut self, path: &str, base: &Path) -> Result<usize, String> {
@@ -312,6 +452,19 @@ impl Linker {
             let mut bindings = Vec::new();
             match &s.kind {
                 StmtKind::Import { path, alias } | StmtKind::ImportDefault { path, alias }
+                    if class_stdlib(path).is_some() =>
+                {
+                    let target = self.load_class_stdlib(path)?;
+                    bindings.push((alias.clone(), Binding::Namespace(target)));
+                }
+                StmtKind::ImportNames { path, names } if class_stdlib(path).is_some() => {
+                    let target = self.load_class_stdlib(path)?;
+                    for name in names {
+                        let local = self.export_or_static(target, name)?;
+                        bindings.push((name.clone(), Binding::Symbol(target, local)));
+                    }
+                }
+                StmtKind::Import { path, alias } | StmtKind::ImportDefault { path, alias }
                     if is_virtual_module(path) =>
                 {
                     // `Math` means the same everywhere. Another name could be
@@ -373,6 +526,25 @@ impl Linker {
         Ok(())
     }
 
+    fn bind_injected_stdlib(&mut self, id: usize, local: &str, path: &str) -> Result<(), String> {
+        self.standard.entry(path.to_string()).or_default();
+        if self.modules[id].declarations.contains_key(local) {
+            return Ok(());
+        }
+        match self.modules[id].imports.get(local) {
+            Some(Binding::Standard(existing)) if existing == path => Ok(()),
+            Some(_) => Err(format!(
+                "standard library module cannot bind '{local}' over an existing import"
+            )),
+            None => {
+                self.modules[id]
+                    .imports
+                    .insert(local.to_string(), Binding::Standard(path.to_string()));
+                Ok(())
+            }
+        }
+    }
+
     /// What `import { name } from "path"` binds for a standard module.
     fn standard_member(&mut self, path: &str, name: &str) -> Result<Binding, String> {
         let members = self
@@ -399,6 +571,27 @@ impl Linker {
             .get(name)
             .cloned()
             .ok_or_else(|| format!("module does not export '{name}'"))
+    }
+
+    /// Named import of a facade static method (`get` from `Env`) binds the class,
+    /// and the caller rewrites the use to `Env.get`.
+    fn export_or_static(&self, id: usize, name: &str) -> Result<String, String> {
+        if let Ok(exported) = self.export(id, name) {
+            return Ok(exported);
+        }
+        if let Some(class) = self.facade_static(id, name) {
+            return Ok(class);
+        }
+        Err(format!("module does not export '{name}'"))
+    }
+
+    fn facade_static(&self, id: usize, name: &str) -> Option<String> {
+        let class = self.modules[id].facade_class.as_ref()?;
+        self.modules[id]
+            .static_methods
+            .get(class)
+            .is_some_and(|methods| methods.contains(name))
+            .then(|| class.clone())
     }
 
     /// Whether the type `name` of module `id` is linked under its own name, which
@@ -537,9 +730,16 @@ impl Linker {
                 ),
                 span: span.clone(),
             })),
-            Some(Binding::Namespace(_)) => Err(format!(
-                "module namespace '{name}' must be accessed through an exported member"
-            )),
+            Some(Binding::Namespace(target)) => {
+                // A type annotation `Path` names the facade class of that module.
+                if let Some(class) = self.modules[target].facade_class.clone() {
+                    Ok(Some(self.symbol(target, &class, span)?))
+                } else {
+                    Err(format!(
+                        "module namespace '{name}' must be accessed through an exported member"
+                    ))
+                }
+            }
             None if id != 0 && self.modules[id].declarations.contains_key(name) => {
                 Ok(Some(self.symbol(id, name, span)?))
             }
@@ -796,8 +996,17 @@ impl Linker {
                     if let Some(Binding::Namespace(target_id)) =
                         self.modules[id].imports.get(alias).cloned()
                     {
-                        let symbol = self.export(target_id, field)?;
-                        *e = self.symbol(target_id, &symbol, &e.span)?;
+                        if let Ok(symbol) = self.export(target_id, field) {
+                            *e = self.symbol(target_id, &symbol, &e.span)?;
+                        } else if let Some(class) = self.facade_static(target_id, field) {
+                            let class_expr = self.symbol(target_id, &class, &e.span)?;
+                            *e = Expr {
+                                kind: ExprKind::Get(Box::new(class_expr), field.clone()),
+                                span: e.span.clone(),
+                            };
+                        } else {
+                            return Err(format!("module does not export '{field}'"));
+                        }
                         return Self::is_visible(e, scopes);
                     }
                 }
@@ -833,9 +1042,24 @@ impl Linker {
                 }
                 self.expr(id, value, scopes)?;
             }
-            ExprKind::Call(callee, args, _)
-            | ExprKind::OptCall(callee, args, _)
-            | ExprKind::New(callee, args) => {
+            ExprKind::New(callee, args) => {
+                // `new Path(p)` inside Env.adesh names the imported module.
+                // The interpreter constructs the facade class of that module.
+                if let ExprKind::Variable(alias) = &callee.kind
+                    && !shadowed(alias, scopes)
+                    && let Some(Binding::Namespace(target_id)) =
+                        self.modules[id].imports.get(alias).cloned()
+                    && let Some(class) = self.modules[target_id].facade_class.clone()
+                {
+                    **callee = self.symbol(target_id, &class, &callee.span)?;
+                } else {
+                    self.expr(id, callee, scopes)?;
+                }
+                for arg in args {
+                    self.expr(id, arg, scopes)?;
+                }
+            }
+            ExprKind::Call(callee, args, _) | ExprKind::OptCall(callee, args, _) => {
                 self.expr(id, callee, scopes)?;
                 for arg in args {
                     self.expr(id, arg, scopes)?;

@@ -993,6 +993,10 @@ impl OsApiRouter {
             HashSet::from([
                 "cbrt",
                 "cbrtf",
+                "log1p",
+                "log1pf",
+                "expm1",
+                "expm1f",
                 "__acrt_iob_func",
                 "acrt_iob_func",
                 "__stdio_common_vfprintf",

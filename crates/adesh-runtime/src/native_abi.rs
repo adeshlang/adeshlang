@@ -1061,6 +1061,9 @@ pub(crate) fn call_known(fp: usize, is_closure: bool, args: &[i64]) -> u64 {
     if let Some(ret) = crate::interp_callbacks::try_invoke(fp, args) {
         return ret;
     }
+    if let Some(ret) = crate::jit_callbacks::try_invoke(fp, args) {
+        return ret;
+    }
     let mut a = [0u64; 4];
     for (slot, v) in a.iter_mut().zip(args) {
         *slot = *v as u64;

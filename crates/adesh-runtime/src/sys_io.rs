@@ -339,6 +339,40 @@ fn remember_exited_process(handle: u64, code: i64) {
     table.insert(handle, code);
 }
 
+fn captured_stdio() -> &'static RwLock<BTreeMap<u64, (String, String)>> {
+    static TABLE: std::sync::OnceLock<RwLock<BTreeMap<u64, (String, String)>>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+fn remember_captured_stdio(handle: u64, stdout: String, stderr: String) {
+    lock_rw_write(captured_stdio()).insert(handle, (stdout, stderr));
+}
+
+fn captured_stdout(handle: u64) -> Option<String> {
+    lock_rw_read(captured_stdio())
+        .get(&handle)
+        .map(|(out, _)| out.clone())
+}
+
+fn captured_stderr(handle: u64) -> Option<String> {
+    lock_rw_read(captured_stdio())
+        .get(&handle)
+        .map(|(_, err)| err.clone())
+}
+
+fn take_captured_stdio(handle: u64) {
+    lock_rw_write(captured_stdio()).remove(&handle);
+}
+
+fn read_child_pipe(pipe: &mut Option<impl Read>) -> String {
+    let mut buf = Vec::new();
+    if let Some(stream) = pipe.as_mut() {
+        let _ = stream.read_to_end(&mut buf);
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 fn take_exited_process(handle: u64) -> Option<i64> {
     let mut table = lock_rw_write(exited_process_table());
     table.remove(&handle)
@@ -996,6 +1030,11 @@ pub extern "C" fn processWait(handle_id: u64) -> u64 {
         };
         let code = if let Some(child_arc) = child_arc {
             let mut child = lock_mutex(&child_arc);
+            // Capture pipes before wait drops the child. `processReadStdout`
+            // runs after `wait`, matching the interpreter.
+            let stdout = read_child_pipe(&mut child.stdout);
+            let stderr = read_child_pipe(&mut child.stderr);
+            remember_captured_stdio(handle_id, stdout, stderr);
             let wait_result = child.wait();
             drop(child);
             match wait_result {
@@ -1126,6 +1165,9 @@ pub extern "C" fn processKill(handle_id: u64, _sig_code: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn processReadStdout(handle_id: u64) -> u64 {
     crate::ffi_guard(|| {
+        if let Some(text) = captured_stdout(handle_id) {
+            return make_string_handle(text);
+        }
         let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
@@ -1137,7 +1179,7 @@ pub extern "C" fn processReadStdout(handle_id: u64) -> u64 {
                 }
             }
         }
-        0
+        make_string_handle(String::new())
     })
 }
 
@@ -1145,6 +1187,9 @@ pub extern "C" fn processReadStdout(handle_id: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn processReadStderr(handle_id: u64) -> u64 {
     crate::ffi_guard(|| {
+        if let Some(text) = captured_stderr(handle_id) {
+            return make_string_handle(text);
+        }
         let child_arc = get_managed_process(handle_id);
 
         if let Some(child_arc) = child_arc {
@@ -1156,7 +1201,7 @@ pub extern "C" fn processReadStderr(handle_id: u64) -> u64 {
                 }
             }
         }
-        0
+        make_string_handle(String::new())
     })
 }
 

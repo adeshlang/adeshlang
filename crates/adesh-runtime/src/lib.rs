@@ -50,6 +50,7 @@ pub mod immediate;
 pub mod instance;
 pub mod instance_slots;
 pub mod interp_callbacks;
+pub mod jit_callbacks;
 pub mod native_abi;
 pub mod native_output;
 pub mod net;
@@ -64,6 +65,9 @@ pub mod sanitizer_rt;
 pub(crate) mod sequence_methods;
 pub mod shared;
 pub mod stack;
+pub mod env_builtins;
+pub mod path_builtins;
+pub mod stdlib_call;
 pub mod stream_io;
 pub mod sys_io;
 pub mod threading;
@@ -90,6 +94,9 @@ pub use platform::*;
 pub use plugin::*;
 pub use resource_trace::*;
 pub use sanitizer_rt::*;
+pub use env_builtins::*;
+pub use path_builtins::*;
+pub use stdlib_call::*;
 pub use stream_io::*;
 pub use sys_io::*;
 pub use threading::*;
@@ -6029,8 +6036,23 @@ pub extern "C" fn adesh_rt_validate_ptr(ptr: i64, _metadata_ptr: i64) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn adesh_init_args(_argc: i32, _argv: *const *const c_char) {
-    // Initialized command line args
+pub extern "C" fn adesh_init_args(argc: i32, argv: *const *const c_char) {
+    let mut args = Vec::new();
+    if argc > 0 && !argv.is_null() {
+        for index in 0..argc as isize {
+            // SAFETY: the executable entry passes the process `argc` and `argv`.
+            // Each slot below `argc` is a NUL-terminated argument string.
+            let ptr = unsafe { *argv.offset(index) };
+            if ptr.is_null() {
+                break;
+            }
+            let text = unsafe { CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned();
+            args.push(text);
+        }
+    }
+    stdlib_call::set_program_argv(args);
 }
 
 #[unsafe(no_mangle)]
