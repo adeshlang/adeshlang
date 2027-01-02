@@ -177,6 +177,7 @@ fn test_serialization_roundtrip_determinism() {
     obj.add_export("main");
 
     let bytes1 = AdobWriter::write(&obj).expect("First write");
+    assert_eq!(AdobWriter::encoded_len(&obj).unwrap(), bytes1.len());
     let decoded1 = AdobReader::read_object(&bytes1).expect("First decode");
     let bytes2 = AdobWriter::write(&decoded1).expect("Second write");
     let decoded2 = AdobReader::read_object(&bytes2).expect("Second decode");
@@ -187,4 +188,22 @@ fn test_serialization_roundtrip_determinism() {
     );
     assert_eq!(decoded1.sections.len(), decoded2.sections.len());
     assert_eq!(decoded1.symbols.len(), decoded2.symbols.len());
+}
+
+#[test]
+fn measured_size_validates_before_counting() {
+    let mut obj =
+        AdobObject::new(TargetDescriptor::from_triple("aarch64-unknown-linux-gnu").unwrap());
+    let mut section = AdobSection::new(".text", SectionKind::Text).with_data(vec![0; 65536]);
+    section.comdat_group = Some("group".into());
+    obj.add_section(section);
+    assert_eq!(
+        AdobWriter::encoded_len(&obj).unwrap(),
+        AdobWriter::write(&obj).unwrap().len()
+    );
+    obj.sections[0].alignment = 3;
+    assert_eq!(
+        AdobWriter::encoded_len(&obj).unwrap_err().code,
+        AdobWriter::write(&obj).unwrap_err().code
+    );
 }

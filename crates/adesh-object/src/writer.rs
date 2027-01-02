@@ -12,6 +12,33 @@ use crate::target::{
 };
 use crate::validator::AdobValidator;
 
+// Keep the size calculation and binary encoding on exactly the same path.
+// The driver needs the size for telemetry even when it returns an object.
+trait Sink {
+    fn push(&mut self, byte: u8);
+    fn extend_from_slice(&mut self, bytes: &[u8]);
+}
+
+impl Sink for Vec<u8> {
+    fn push(&mut self, byte: u8) {
+        Vec::push(self, byte);
+    }
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        Vec::extend_from_slice(self, bytes);
+    }
+}
+
+struct Count(u64);
+
+impl Sink for Count {
+    fn push(&mut self, _: u8) {
+        self.0 += 1;
+    }
+    fn extend_from_slice(&mut self, bytes: &[u8]) {
+        self.0 += bytes.len() as u64;
+    }
+}
+
 pub struct AdobWriter;
 
 impl AdobWriter {
@@ -26,6 +53,28 @@ impl AdobWriter {
 
         let mut buf = Vec::with_capacity(1024 + obj.total_section_size() as usize);
 
+        Self::encode_validated(obj, &mut buf);
+        Ok(buf)
+    }
+
+    /// Exact wire size, including all metadata, without allocating a payload buffer.
+    pub fn encoded_len(obj: &AdobObject) -> AdobResult<usize> {
+        AdobValidator::validate(obj)?;
+        let mut count = Count(0);
+        Self::encode_validated(obj, &mut count);
+        usize::try_from(count.0).map_err(|_| {
+            crate::error::AdobError::new(
+                crate::error::AdobErrorCode::IntegerOverflow,
+                "encoded ADOB size exceeds address space",
+            )
+        })
+    }
+
+    pub(crate) fn append_validated(obj: &AdobObject, buf: &mut Vec<u8>) {
+        Self::encode_validated(obj, buf);
+    }
+
+    fn encode_validated(obj: &AdobObject, buf: &mut impl Sink) {
         // 1. Header Magic & Version
         buf.extend_from_slice(ADOB_MAGIC);
         buf.extend_from_slice(&ADOB_VERSION_MAJOR.to_le_bytes());
@@ -70,10 +119,10 @@ impl AdobWriter {
             Architecture::Sparc64 => (16, None),
             Architecture::I8086 => (17, None),
             Architecture::Dsp56000 => (19, None),
-            Architecture::Custom(s) => (255, Some(s.clone())),
+            Architecture::Custom(s) => (255, Some(s.as_str())),
         };
         buf.extend_from_slice(&arch_id.to_le_bytes());
-        write_opt_string(&mut buf, arch_custom.as_deref());
+        write_opt_string(buf, arch_custom);
 
         let os_id: u8 = match obj.target.operating_system {
             OperatingSystem::None => 0,
@@ -139,7 +188,7 @@ impl AdobWriter {
         // Target Features
         buf.extend_from_slice(&(obj.target.features.features.len() as u32).to_le_bytes());
         for f in &obj.target.features.features {
-            write_string(&mut buf, &f.name);
+            write_string(buf, &f.name);
             buf.push(if f.enabled { 1 } else { 0 });
         }
 
@@ -153,7 +202,7 @@ impl AdobWriter {
 
         // 4. Sections
         for sec in &obj.sections {
-            write_string(&mut buf, &sec.name);
+            write_string(buf, &sec.name);
             let kind_id: u8 = match sec.kind {
                 SectionKind::Text => 0,
                 SectionKind::Rodata => 1,
@@ -170,8 +219,8 @@ impl AdobWriter {
             buf.push(kind_id);
             buf.extend_from_slice(&sec.flags.to_le_bytes());
             buf.extend_from_slice(&sec.alignment.to_le_bytes());
-            write_opt_string(&mut buf, sec.comdat_group.as_deref());
-            write_opt_string(&mut buf, sec.memory_region.as_deref());
+            write_opt_string(buf, sec.comdat_group.as_deref());
+            write_opt_string(buf, sec.memory_region.as_deref());
 
             // Payload
             buf.extend_from_slice(&(sec.data.len() as u64).to_le_bytes());
@@ -182,7 +231,7 @@ impl AdobWriter {
             for reloc in &sec.relocations {
                 buf.extend_from_slice(&reloc.offset.to_le_bytes());
                 buf.extend_from_slice(&reloc.symbol.to_le_bytes());
-                write_string(&mut buf, &reloc.symbol_name);
+                write_string(buf, &reloc.symbol_name);
                 let r_kind_id: u32 = match reloc.kind {
                     RelocationKind::Absolute64 => 0,
                     RelocationKind::Absolute32 => 1,
@@ -241,7 +290,7 @@ impl AdobWriter {
         // 5. Symbols
         for sym in &obj.symbols {
             buf.extend_from_slice(&sym.id.to_le_bytes());
-            write_string(&mut buf, &sym.name);
+            write_string(buf, &sym.name);
             let b_id: u8 = match sym.binding {
                 SymbolBinding::Local => 0,
                 SymbolBinding::Global => 1,
@@ -272,21 +321,21 @@ impl AdobWriter {
             buf.extend_from_slice(&sec_idx.to_le_bytes());
             buf.extend_from_slice(&sym.value.to_le_bytes());
             buf.extend_from_slice(&sym.size.to_le_bytes());
-            write_opt_string(&mut buf, sym.version.as_deref());
-            write_opt_string(&mut buf, sym.alias_target.as_deref());
+            write_opt_string(buf, sym.version.as_deref());
+            write_opt_string(buf, sym.alias_target.as_deref());
         }
 
         // 6. Imports & Exports
         for imp in &obj.imports {
-            write_string(&mut buf, imp);
+            write_string(buf, imp);
         }
         for exp in &obj.exports {
-            write_string(&mut buf, exp);
+            write_string(buf, exp);
         }
 
         // 7. Memory Regions
         for mr in &obj.memory_regions {
-            write_string(&mut buf, &mr.name);
+            write_string(buf, &mr.name);
             buf.extend_from_slice(&mr.address.to_le_bytes());
             buf.extend_from_slice(&mr.size.to_le_bytes());
             let perm_id: u8 = match mr.permissions {
@@ -303,14 +352,14 @@ impl AdobWriter {
             buf.extend_from_slice(&ext.uuid);
             buf.extend_from_slice(&ext.version.0.to_le_bytes());
             buf.extend_from_slice(&ext.version.1.to_le_bytes());
-            write_string(&mut buf, &ext.tag);
+            write_string(buf, &ext.tag);
             buf.extend_from_slice(&(ext.payload.len() as u32).to_le_bytes());
             buf.extend_from_slice(&ext.payload);
         }
 
         // 9. Build Metadata
-        write_string(&mut buf, &obj.build_metadata.compiler_version);
-        write_string(&mut buf, &obj.build_metadata.target_triple);
+        write_string(buf, &obj.build_metadata.compiler_version);
+        write_string(buf, &obj.build_metadata.target_triple);
         buf.push(obj.build_metadata.opt_level);
         buf.push(if obj.build_metadata.deterministic {
             1
@@ -386,18 +435,16 @@ impl AdobWriter {
             0
         });
         buf.push(if obj.optimization.vectorized { 1 } else { 0 });
-
-        Ok(buf)
     }
 }
 
-fn write_string(buf: &mut Vec<u8>, s: &str) {
+fn write_string(buf: &mut impl Sink, s: &str) {
     let bytes = s.as_bytes();
     buf.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
     buf.extend_from_slice(bytes);
 }
 
-fn write_opt_string(buf: &mut Vec<u8>, s: Option<&str>) {
+fn write_opt_string(buf: &mut impl Sink, s: Option<&str>) {
     if let Some(val) = s {
         buf.push(1);
         write_string(buf, val);

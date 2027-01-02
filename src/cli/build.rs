@@ -1283,32 +1283,6 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
             // LtoEngine (global dead-function elimination + cross-module
             // inlining) runs before the per-module optimization pipeline.
             // The linker still applies its section-level GC+ICF+strip on top.
-            let emit_adob_via_driver = |module: &adesh_codegen::machine_ir::NativeModule|
-             -> Result<adesh_object::AdobObject, String> {
-                let spec =
-                    adesh_codegen::target_spec::TargetSpec::for_descriptor(target.clone());
-                let driver_opt = match config.opt_level {
-                    0 => adesh_codegen::opt::OptLevel::O0,
-                    1 => adesh_codegen::opt::OptLevel::O1,
-                    2 => adesh_codegen::opt::OptLevel::O2,
-                    3 => adesh_codegen::opt::OptLevel::O3,
-                    4 => adesh_codegen::opt::OptLevel::Os,
-                    _ => adesh_codegen::opt::OptLevel::Oz,
-                };
-                let mut driver_cfg = adesh_codegen::driver::DriverConfig::new(spec)
-                    .with_opt_level(driver_opt)
-                    .with_lto(true);
-                driver_cfg.pgo = config.pgo.clone().map(|p| (p, profile.clone()));
-                let mut driver = adesh_codegen::driver::CompilerDriver::new(driver_cfg);
-                let objects = driver
-                    .compile_and_emit_adob(vec![module.clone()])
-                    .map_err(|e| format!("LTO driver error: {}", e))?;
-                objects
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| "LTO driver produced no object".to_string())
-            };
-
             if config.emit == EmitType::Assembly {
                 let asm = backend
                     .generate_assembly(&module)
@@ -1324,24 +1298,22 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                      facts (types, imports, body boundaries), so it cannot produce a module"
                         .to_string(),
                 )
-            } else if config.emit == EmitType::Adob || config.emit == EmitType::Object {
-                let adob = if config.lto {
-                    emit_adob_via_driver(&module)?
-                } else {
-                    let lowered = backend
-                        .lower_module(&module)
-                        .map_err(|e| format!("Codegen lower error: {}", e))?;
-                    backend
-                        .emit_object(&lowered)
-                        .map_err(|e| format!("ADOB emit error: {}", e))?
-                };
-                let bytes = AdobWriter::write(&adob)
-                    .map_err(|e| format!("Failed to encode ADOB: {}", e))?;
-                fs::write(&output, bytes).map_err(|e| format!("Failed to write ADOB file: {}", e))
             } else {
-                // EmitType::Executable (and other executable formats)
                 let mut adob = if config.lto {
-                    emit_adob_via_driver(&module)?
+                    let spec =
+                        adesh_codegen::target_spec::TargetSpec::for_descriptor(target.clone());
+                    let mut driver_cfg = adesh_codegen::driver::DriverConfig::new(spec)
+                        .with_opt_level(opt)
+                        .with_lto(true);
+                    driver_cfg.pgo = config.pgo.clone().map(|p| (p, profile.clone()));
+                    let mut driver = adesh_codegen::driver::CompilerDriver::new(driver_cfg);
+                    let objects = driver
+                        .compile_and_emit_adob(vec![module])
+                        .map_err(|e| format!("LTO driver error: {}", e))?;
+                    objects
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| "LTO driver produced no object".to_string())?
                 } else {
                     let lowered = backend
                         .lower_module(&module)
@@ -1356,10 +1328,15 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                 let bytes = AdobWriter::write(&adob)
                     .map_err(|e| format!("Failed to encode ADOB: {}", e))?;
 
-                let temp_dir = std::env::temp_dir();
-                let temp_adob = temp_dir.join(format!("{}_{}.adob", mod_name, std::process::id()));
-                fs::write(&temp_adob, bytes)
-                    .map_err(|e| format!("Failed to write temporary ADOB: {}", e))?;
+                if matches!(config.emit, EmitType::Adob | EmitType::Object) {
+                    return fs::write(&output, bytes)
+                        .map_err(|e| format!("Failed to write ADOB file: {e}"));
+                }
+                // The linker uses the paths for diagnostics and cache keys.
+                // Generated objects never need temporary files.
+                let module_path = PathBuf::from(format!("{mod_name}.adob"));
+                let mut link_inputs = vec![module_path.clone()];
+                let mut preloaded = vec![(module_path, bytes)];
 
                 let mut link_config = adesh_linker::config::LinkConfig::new(
                     output.clone(),
@@ -1428,12 +1405,10 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                 let sym_count = adob.symbols.len();
                 let sec_count = adob.sections.len();
                 let link_started = std::time::Instant::now();
-                let mut temp_stdlib: Option<PathBuf> = None;
-                let link_res = if target.arch_descriptor().runtime_profile
+                if target.arch_descriptor().runtime_profile
                     == adesh_object::RuntimeProfile::FullNative
                 {
                     if config.no_stdlib && config.stdlib_path.is_some() {
-                        let _ = fs::remove_file(&temp_adob);
                         return Err(
                             "cannot combine `--no-std` / `--no-stdlib` with `--stdlib <path>`"
                                 .to_string(),
@@ -1449,8 +1424,6 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                         crate::backends::aot::cranelift_impl::linking::get_static_runtime_lib(
                             &triple,
                         )?;
-                    let mut link_inputs = vec![temp_adob.clone()];
-                    let mut preloaded = Vec::new();
                     if !config.no_stdlib {
                         if let Some(ref std_path) = config.stdlib_path {
                             let std_bytes = fs::read(std_path).map_err(|e| {
@@ -1522,29 +1495,15 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                             .map_err(|e| format!("Stdlib ADOB emit error: {e}"))?;
                             let std_bytes = AdobWriter::write(&std_adob)
                                 .map_err(|e| format!("Failed to encode stdlib ADOB: {e}"))?;
-                            let std_path = temp_dir.join(format!(
-                                "libadesh_std_{}_{}.adob",
-                                mod_name,
-                                std::process::id()
-                            ));
-                            fs::write(&std_path, std_bytes).map_err(|e| {
-                                format!("Failed to write temporary stdlib ADOB: {e}")
-                            })?;
+                            let std_path = PathBuf::from(format!("libadesh_std_{mod_name}.adob"));
                             link_inputs.push(std_path.clone());
-                            temp_stdlib = Some(std_path);
+                            preloaded.push((std_path, std_bytes));
                         }
                     }
                     link_inputs.push(runtime);
-                    adesh_linker::Linker::link_preloaded(&link_inputs, preloaded, link_config)
-                } else {
-                    // Bare-metal / DOS / DSP runtime profiles do not link the desktop
-                    // host runtime archive; the target linker/backend supplies minimal
-                    // freestanding startup and runtime helpers.
-                    adesh_linker::Linker::link(&[temp_adob.clone()], link_config)
-                };
-                if let Some(ref p) = temp_stdlib {
-                    let _ = fs::remove_file(p);
                 }
+                let link_res =
+                    adesh_linker::Linker::link_preloaded(&link_inputs, preloaded, link_config);
                 #[cfg(feature = "monitor")]
                 if let Ok(session_id) = std::env::var("ADESH_OBSERVATORY_SESSION") {
                     let success = link_res.is_ok();
@@ -1571,7 +1530,6 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                         ),
                     );
                 }
-                let _ = fs::remove_file(&temp_adob);
                 link_res.map_err(|e| format!("Native link error: {}", e))
             }
         };

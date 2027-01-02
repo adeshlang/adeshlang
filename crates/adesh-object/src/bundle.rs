@@ -89,8 +89,9 @@ impl AdobBundle {
             ));
         }
 
-        // Encode entries first and sort deterministically by target triple / key.
-        let mut encoded_entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(self.entries.len());
+        // Sort references, then encode each validated object directly into
+        // the bundle. Only one copy of the serialized payload is needed.
+        let mut entries = std::collections::BTreeMap::new();
         for entry in &self.entries {
             AdobValidator::validate(&entry.object)?;
             let key = format!(
@@ -101,32 +102,30 @@ impl AdobBundle {
                 entry.target.abi,
                 entry.target.device
             );
-            if encoded_entries.iter().any(|(k, _)| k == &key) {
+            if entries.insert(key.clone(), &entry.object).is_some() {
                 return Err(AdobError::new(
                     AdobErrorCode::DuplicateSymbol,
                     format!("Duplicate bundle entry for target `{}`", key),
                 ));
             }
-            let obj_bytes = AdobWriter::write(&entry.object)?;
-            encoded_entries.push((key, obj_bytes));
         }
-        encoded_entries.sort_by(|a, b| a.0.cmp(&b.0));
-
         let mut buf = Vec::new();
         buf.extend_from_slice(BUNDLE_MAGIC);
         buf.extend_from_slice(&BUNDLE_VERSION.to_le_bytes());
         buf.extend_from_slice(&0u32.to_le_bytes()); // reserved flags
-        buf.extend_from_slice(&(encoded_entries.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(entries.len() as u32).to_le_bytes());
 
-        for (_, obj_bytes) in &encoded_entries {
-            let len_u32 = u32::try_from(obj_bytes.len()).map_err(|_| {
+        for object in entries.into_values() {
+            let offset = buf.len();
+            buf.extend_from_slice(&[0; 4]);
+            AdobWriter::append_validated(object, &mut buf);
+            let len_u32 = u32::try_from(buf.len() - offset - 4).map_err(|_| {
                 AdobError::new(
                     AdobErrorCode::IntegerOverflow,
                     "ADOB bundle entry size exceeds u32::MAX",
                 )
             })?;
-            buf.extend_from_slice(&len_u32.to_le_bytes());
-            buf.extend_from_slice(obj_bytes);
+            buf[offset..offset + 4].copy_from_slice(&len_u32.to_le_bytes());
         }
 
         let digest = fnv1a_64(&buf);

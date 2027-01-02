@@ -248,25 +248,21 @@ impl CompilerDriver {
                 Ok((object, instruction_count))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let objects: Vec<AdobObject> = compiled.iter().map(|(object, _)| object.clone()).collect();
         self.stats.functions_compiled += modules.iter().map(|m| m.functions.len()).sum::<usize>();
         self.stats.instructions_generated += compiled.iter().map(|(_, count)| count).sum::<usize>();
+        let objects: Vec<_> = compiled.into_iter().map(|(object, _)| object).collect();
         self.stats.objects_emitted += objects.len();
         self.stats.object_bytes += objects
             .iter()
             .map(|object| {
-                AdobWriter::write(object)
-                    .map(|bytes| bytes.len())
-                    .map_err(|error| {
-                        CodegenError::new(
-                            self.config.target_spec.descriptor.triple_string(),
-                            format!("ADOB telemetry serialization failed: {error}"),
-                        )
-                    })
+                AdobWriter::encoded_len(object).map_err(|error| {
+                    CodegenError::new(
+                        self.config.target_spec.descriptor.triple_string(),
+                        format!("ADOB size measurement failed: {error}"),
+                    )
+                })
             })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .sum::<usize>();
+            .sum::<Result<usize, _>>()?;
 
         let elapsed = start.elapsed();
         self.stats.compile_time_ms = elapsed.as_millis() as u64;

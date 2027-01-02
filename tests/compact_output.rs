@@ -93,3 +93,24 @@ fn native_levels_reach_the_linker() {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_link_needs_no_temporary_adob_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("input.adesh");
+    let output = dir.path().join("program");
+    std::fs::write(&source, "fn main() { let n = 42; print(n); }").unwrap();
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_adesh"))
+        .env("TMPDIR", dir.path().join("missing"))
+        .arg("build")
+        .arg(&source)
+        .args(["-O2", "--no-cache", "-o"])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let run = std::process::Command::new(output).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(run.stdout, b"42\n");
+}
