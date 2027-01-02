@@ -147,6 +147,10 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
 6. Cross-shard text operations reuse up to 4 KiB per thread. ARC field stores
    move the incoming value. Array and tuple reads handle negative indices in
    the fast path. Independently owned long strings can still require a copy.
+   Short split fields go straight into immediate words when representable.
+   Keep the compiler's sequence method list restricted to read-only names
+   and check stored callables before falling back to built-ins. Profile
+   per-row array allocations and source snapshots in the access report.
    The empty delimiter regression covers both boundary parts and Unicode scalars.
 7. AArch64 encodes integer remainders and constant bit operations. RV64
    expands distant conditional edges to an inverted branch over JAL. The

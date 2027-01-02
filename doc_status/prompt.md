@@ -192,7 +192,9 @@ Keep signing, page alignment and dynamic linking intact. Measure runtime archive
 contributions for programs beyond literal output before further pruning.
 Simple numeric output and plain numeric arrays use compact helpers on
 Linux x86-64. The header and range passes recognize both runtime ABIs.
-Large non-incremental links now read archive members on demand. Profile
+Large non-incremental links now read archive members on demand. The ELF
+reader avoids building discarded debug relocations for x86 and AArch64.
+Keep validation and the full read for references to debug sections. Profile
 symbol lookup and the remaining retained sections in the access report
 before further changes. Check that any new compact helpers preserve the
 existing array, overflow and error semantics and the native core gate.

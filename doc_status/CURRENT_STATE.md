@@ -1,3 +1,17 @@
+## Sequence calls and ELF archive stripping
+
+On Linux x86-64 at b353214, the 500,000-row access report at -O2 shrank
+from 1,124,712 to 894,872 bytes versus 1ec2356. Median runtime RSS fell
+from 18,284 to 17,884 KiB, but compiler RSS rose from 292,296 to 303,084
+KiB over three builds. Times varied by level. A million short split fields
+took 106 ms versus 158 ms over seven runs (medians). All eight native
+core instruction gates passed with unchanged counts at displayed precision.
+
+For an isolated archive with 500,000 discarded debug relocations, median
+peak linker RSS fell from 79,092 to 24,564 KiB. All five pairs produced
+identical bytes. This synthetic case isolates the savings from validating
+fields without storing discarded records.
+
 ## Native array loops and linker memory
 
 On Linux x86-64, the compact array ABI selected before optimization had
