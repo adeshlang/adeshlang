@@ -163,7 +163,10 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
    sections. Static x86-64 ELF sections with at least 1,024 ordered disjoint
    PC32 relocations can patch fields concurrently. TLS, overlapping writes,
    paired relocations and loader metadata retain their required order.
-10. Not planned until a measurement asks for it: SSA form, splitting of live
+10. Dictionaries with text keys take about 3.7 times as long as in Rust, and a
+   loop such as Collatz 1.7 times, for want of conditional moves. A program that
+   uses arrays, texts or `catch` still contains 600 to 830 KB of the runtime.
+11. Not planned until a measurement asks for it: SSA form, splitting of live
    ranges, unrolling of short loops, a section for cold code.
 
 ---
@@ -262,14 +265,14 @@ and measures time, and exits with 1 if a limit is exceeded. It needs `rustc` and
 
 | Program | Size | Instructions (million) | Most times `rustc -O` |
 |---|---|---|---|
-| array_fill_sum | 1,000,000 | 27.59 | 1.8 |
-| bubble_sort | 2,000 | 18.53 | 1.4 |
-| matmul | 100 | 9.54 | 1.4 |
-| nbody | 20,000 | 15.40 | 1.8 |
-| string_scan | 20,000 | 1.26 | 1.5 |
-| struct_update | 2,000,000 | 20.44 | 1.4 |
-| calls | 32 | 78.26 | 1.5 |
-| binary_trees | 14 | 41.31 | 1.7 |
+| array_fill_sum | 1,000,000 | 24.25 | 1.8 |
+| bubble_sort | 2,000 | 18.40 | 1.4 |
+| matmul | 100 | 9.40 | 1.4 |
+| nbody | 20,000 | 15.28 | 1.8 |
+| string_scan | 20,000 | 1.14 | 1.5 |
+| struct_update | 2,000,000 | 16.26 | 1.4 |
+| calls | 32 | 71.67 | 1.5 |
+| binary_trees | 14 | 38.71 | 1.7 |
 
 For a separate C and Rust comparison, run
 `python3 examples/perf/native_core/compare.py --adesh target/debug/adesh --levels 0 1 2 3`.
@@ -284,7 +287,8 @@ The count of `calls` went up from 74.62 to 78.26 on 2026-12-27, on purpose: a
 function that can call itself compares the stack pointer with a limit (two
 instructions for each call that is left), so that endless recursion is an error
 and not a crash. `rustc` has no such check. Its time went from about 1.08 to
-1.15 times `rustc -O`.
+1.15 times `rustc -O`. Later changes brought the count down to 71.67 with this
+check in place.
 
 | Metric | Good | Look into it | Failure |
 |---|---|---|---|
@@ -407,6 +411,23 @@ Linux x86-64, debug compiler and runtime, native AOT at O2, compared with
 | calls | 962992 | 943888 |
 | binary_trees | 1032624 | 1009608 |
 | string_scan | 1053104 | 1029640 |
+
+On Linux x86-64, an optimized program that only computes and prints whole
+numbers, truth values and literal text, and that neither catches nor cleans up
+anything, has no runtime in it. An overflow, a division by zero or too many nested calls end
+it with the message and the code 101 that the runtime gives, written by a few lines of C
+(`src/backends/native/uncaught.rs`, `native_output.c`). At O2 with the debug
+compiler, against e5b4d3a on 2027-01-02, build times as medians of 3:
+
+| Program | Size before | Size after | Build before | Build after |
+| --- | ---: | ---: | ---: | ---: |
+| a sum of whole numbers | 768696 | 13768 | 963 ms | 120 ms |
+| recursion | 625504 | 18392 | | |
+| dictionary of texts | 830136 | 829336 | 1002 ms | 828 ms |
+
+The linker also leaves out thread-local variables and personality routines of
+archive members that nothing refers to. `integer_programs_leave_out_the_runtime`
+checks sizes, messages and codes, and programs that must keep the runtime.
 
 Recheck with `cargo test -p adesh-linker --test link_pipeline_test` and
 the native dynamic ELF, unwind and foreign execution suites. These numbers

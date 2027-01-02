@@ -26,6 +26,30 @@ The latest changes cover moved catch bindings, local instance replacement,
 weak receiver dispatch, negative Unicode indexing and import pruning for
 ordinary native executables. Release certification remains open.
 
+## Loops, conditions and links — 2027-01-02
+
+On Linux x86-64 with debug builds, at O2:
+
+- Local variables of a loop keep their own type. A loop over floats whose
+  variables take values from each other ran through boxed values before; an
+  escape-time fractal went from 2655 ms to 16 ms, where `rustc -O` takes 15 ms.
+- A value without static type that is added to a float was read as a number. Its
+  result was wrong; it is now computed by the runtime.
+- Sums over arrays of 64-bit integers are added four at a time, in chunks that
+  start over one by one if a number is large, so an overflow is raised at the
+  same element as before.
+- `&&`, `||` and `!` in conditions branch directly. Repeated float operations
+  are computed once.
+- Programs that only compute and print whole numbers, truth values and literal
+  text link without the runtime and are 14 to 18 KB, see the guide. Programs
+  with arrays, texts, printed floats or `catch` stay at 600 to 830 KB.
+
+Time against `rustc -O`, medians of 11 runs: fractal 1.1, sum of an array 1.1,
+sieve 1.2, greatest common divisor 1.2, Collatz 1.7, dictionary of texts 3.7.
+Not run: release builds, and source programs on any other platform. `--njit` ends an
+overflowing sum with the largest number where the other engines raise an error,
+as before.
+
 ## Native executable sizes
 
 With the debug compiler, `fn main() { println("Hello, World!"); }` produced

@@ -24,14 +24,14 @@ DEFAULT = {
 # `rustc -O` that it may take. Counted on x86-64 Linux with glibc and the
 # runtime of the dev profile. Lower the count when a change improves it.
 GATE = {
-    "array_fill_sum": (1000000, 27.59, 1.8),
-    "bubble_sort": (2000, 18.53, 1.4),
-    "matmul": (100, 9.54, 1.4),
-    "nbody": (20000, 15.40, 1.8),
-    "string_scan": (20000, 1.26, 1.5),
-    "struct_update": (2000000, 20.44, 1.4),
-    "calls": (32, 78.26, 1.5),
-    "binary_trees": (14, 41.31, 1.7),
+    "array_fill_sum": (1000000, 24.25, 1.8),
+    "bubble_sort": (2000, 18.40, 1.4),
+    "matmul": (100, 9.40, 1.4),
+    "nbody": (20000, 15.28, 1.8),
+    "string_scan": (20000, 1.14, 1.5),
+    "struct_update": (2000000, 16.26, 1.4),
+    "calls": (32, 71.67, 1.5),
+    "binary_trees": (14, 38.71, 1.7),
 }
 # How far above its count a program may be: a warning, and a failure.
 WARN, FAIL = 1.01, 1.03
