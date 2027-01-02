@@ -36,6 +36,18 @@ type Op = MachineOperand;
 
 /// The runtime function that finds the header of an array.
 const VIEW: &str = "adesh_rt_array_view";
+
+/// Native lowering selects the compact ABI before these passes. Both views
+/// return the same header prefix. Only a view may move out of a loop.
+pub(super) fn is_array_view(name: &str) -> bool {
+    matches!(name, VIEW | "aot_plain_array_view")
+}
+
+/// Growth also returns a header, but can resize the underlying storage.
+pub(super) fn returns_array_header(name: &str) -> bool {
+    is_array_view(name) || matches!(name, "adesh_rt_array_grow" | "aot_plain_array_grow")
+}
+
 // Fields of `adesh_runtime::typed_array::ArrayHeader`, as lowering uses them.
 const DATA: i32 = 0;
 const HANDLE: i32 = 48;
@@ -236,7 +248,7 @@ impl ArrayHeaderPass {
         let (start, [call, finish @ ..]) = path.instructions.split_at(at) else {
             return None;
         };
-        if !matches!(call, Inst::Call { target: Op::Symbol(name), .. } if name == VIEW) {
+        if !matches!(call, Inst::Call { target: Op::Symbol(name), .. } if is_array_view(name)) {
             return None;
         }
         let mut constants = HashMap::default();
@@ -754,7 +766,7 @@ impl MachinePass for ArrayHeaderPass {
     }
 
     fn run_on_function(&mut self, func: &mut MachineFunction) -> Result<bool, CodegenError> {
-        let is_view = |inst: &Inst| matches!(inst, Inst::Call { target: Op::Symbol(name), .. } if name == VIEW);
+        let is_view = |inst: &Inst| matches!(inst, Inst::Call { target: Op::Symbol(name), .. } if is_array_view(name));
         let mut insts = func.blocks.iter().flat_map(|block| &block.instructions);
         if !insts.any(is_view) {
             return Ok(false);
@@ -890,6 +902,36 @@ mod tests {
             insts().filter(is_view).count(),
             body.instructions.iter().any(checks_handle),
         )
+    }
+
+    #[test]
+    fn plain_array_view_moves_out_of_the_loop_without_changing_abi() {
+        let func = run(|func| {
+            for inst in func.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
+                if let Inst::Call {
+                    target: Op::Symbol(name),
+                    ..
+                } = inst
+                    && name == VIEW
+                {
+                    *name = "aot_plain_array_view".into();
+                }
+            }
+        });
+        assert!(!result(&func).1);
+        let calls = func
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter_map(|inst| match inst {
+                Inst::Call {
+                    target: Op::Symbol(name),
+                    ..
+                } if name != "log" => Some(name.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(calls, ["aot_plain_array_view"; 2]);
     }
 
     #[test]
