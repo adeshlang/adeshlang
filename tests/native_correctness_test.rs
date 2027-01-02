@@ -8092,3 +8092,151 @@ fn failed_index_store_releases_temporary_and_preserves_owner() {
         "drop 2\nkept 1\ndrop 1\nend",
     );
 }
+
+/// A variable that takes values of its own type from others declared in the
+/// loop is a word all along, and one that does not is a handle all along.
+#[test]
+fn loop_variables_keep_their_type_across_iterations() {
+    assert_prints(
+        r#"
+fn half(x: f64): f64 { return x * 0.5; }
+fn newton() { let x = 1.0; let y = 1.0; for (i in 0..20) { let nx = (x + 2.0 / x) * 0.5; if (nx > y) { y = nx; } x = nx; } print(x, y); }
+fn scaled() { let x = 1.0; for (i in 0..3) { let nx = (x + 2.0) * 0.5; x = nx; } print(x); }
+fn nested() { let s = 0; for (i in 0..5) { for (j in 0..i) { let d = i - j; s = s + d * j; } } print(s); }
+fn called() { let s = 0.0; for (i in 0..5) { s = s + half(i as f64) * 2.0; } print(s); }
+fn rotated() { let a = 0; let b = 1; for (i in 0..10) { let (x, y) = (b, a + b); a = x; b = y; } print(a, b); }
+fn items() { let s = 0; let m = 0; for (v in [3, 9, 4]) { let w = v % 7; s = s + w; if (w > m) { m = w; } } print(s, m); }
+fn texts() { let s = ""; for (i in 0..3) { let t = s + "ab"; s = t; } print(s); }
+fn shadowed() { let t = 1; for (i in 0..3) { let t = 0.5; let u = t * 2.0; t = u; } print(t); }
+fn flags() { let go = true; let k = 0; while (go) { let more = k < 4; k = k + 1; go = more; } print(k); }
+fn reused() { let x = 0.5; for (v in [1, 2]) { x = x + (v as f64); } for (v in [1.5, 2.5]) { x = x + v; } print(x); }
+newton(); scaled(); nested(); called(); rotated(); items(); texts(); shadowed(); flags(); reused();
+"#,
+        "1.414213562373095 1.5\n1.875\n15\n10.0\n55 89\n9 4\nababab\n1\n5\n7.5",
+    );
+}
+
+/// An operation on a value without static type is a handle, also when its other
+/// operand is a float.
+#[test]
+fn an_untyped_sum_with_a_float_is_not_read_as_a_number() {
+    assert_prints(
+        r#"
+fn mean(a, b) { return (a + 2.0 + b) * 0.5; }
+fn scale(x) { let y = (x + 2.0) * 0.5; return y * (x - 1.0); }
+print(mean(1.0, 3.0), mean(1, 2), scale(3.0), scale(3));
+"#,
+        "3.0 2.5 5.0 5.0",
+    );
+}
+
+/// Sums that are added up several elements at a time raise the same error at
+/// the same element as one by one, and have the same value otherwise.
+#[test]
+fn packed_sums_overflow_where_the_sum_does() {
+    // The Cranelift JIT ends such a sum with the largest number instead.
+    assert_prints_except(
+        WITHOUT_CRANELIFT_JIT,
+        r#"
+fn sum(a: [i64], start: i64, n: i64): i64 { let s: i64 = start; for (i in 0..n) { s = s + a[i]; } return s; }
+fn less(a: [i64], b: [i64], start: i64, n: i64): i64 { let s: i64 = start; for (i in 0..n) { s = s - (a[i] ^ b[i]); } return s; }
+fn ends(n: i64, at: i64, x: i64, start: i64) {
+    let a: [i64] = []; let b: [i64] = [];
+    for (i in 0..n) { a.push(i % 7 - 3); b.push(i % 5 - 2); }
+    a[at] = x;
+    try { print(n, sum(a, start, n)); } catch (e) { print(n, e); }
+    try { print(n, less(a, b, start, n)); } catch (e) { print(n, e); }
+}
+let most: i64 = 9223372036854775807;
+for (n in [1, 15, 16, 17, 1023, 1024, 1025, 1041]) { ends(n, n - 1, 4, 100); }
+ends(2000, 1500, most, 0);
+ends(2000, 1500, most, 9);
+ends(2000, 3, 0 - most, 0 - 9);
+ends(40, 39, 281474976710656, 0);
+ends(40, 0, 0 - 281474976710657, 0);
+ends(40, 1, 0, most - 2);
+"#,
+        "1 104\n\
+         1 106\n\
+         15 104\n\
+         15 102\n\
+         16 101\n\
+         16 115\n\
+         17 99\n\
+         17 114\n\
+         1023 104\n\
+         1023 561\n\
+         1024 101\n\
+         1024 563\n\
+         1025 99\n\
+         1025 563\n\
+         1041 98\n\
+         1041 582\n\
+         2000 integer overflow\n\
+         2000 integer overflow\n\
+         2000 integer overflow\n\
+         2000 integer overflow\n\
+         2000 integer overflow\n\
+         2000 integer overflow\n\
+         40 281474976710650\n\
+         40 -281474976710646\n\
+         40 -281474976710659\n\
+         40 -281474976710645\n\
+         40 9223372036854775802\n\
+         40 integer overflow",
+    );
+}
+
+/// `&&`, `||` and `!` in conditions branch without a value of their own, and a
+/// comparison with NaN is false in each of them.
+#[test]
+fn conditions_evaluate_what_they_need_in_order() {
+    assert_prints(
+        r#"
+fn say(name: string, value: bool): bool { print(name); return value; }
+fn pick(a: bool, b: bool, c: bool) {
+    if (say("a", a) && say("b", b) || !say("c", c)) { print("yes"); } else { print("no"); }
+    if (!(say("a", a) || say("b", b)) && say("c", c)) { print("yes"); }
+}
+pick(true, true, true); pick(true, false, false); pick(false, false, true);
+fn order(x: f64, y: f64): string {
+    let s = "";
+    if (x < y) { s = s + "<"; } if (x <= y) { s = s + "<="; }
+    if (x > y) { s = s + ">"; } if (x >= y) { s = s + ">="; }
+    if (!(x < y)) { s = s + "!<"; } if (!(x >= y)) { s = s + "!>="; }
+    if (x < y || x >= y) { s = s + "|"; } if (x <= y && x >= y) { s = s + "&"; }
+    return s;
+}
+let zero = 0.0; let nan = zero / zero;
+print(order(1.0, 2.0), order(2.0, 1.0), order(2.0, 2.0), order(nan, 1.0), order(1.0, nan), order(0.0, -0.0));
+fn steps(a: i64, limit: f64): i64 { let k: i64 = 0; let x = 1.0; while (k < a && x * x + x < limit || k < 2) { x = x + 0.5; k = k + 1; } return k; }
+print(steps(10, 20.0), steps(3, 20.0), steps(9, 0.0), steps(9, nan), steps(0, 1.0) > 1 ? "two" : "none");
+"#,
+        "a\nb\nyes\na\na\nb\nc\nyes\na\na\nc\nno\na\nb\nc\nyes\n<<=!>=| >>=!<| <=>=!<|& !<!>= !<!>= <=>=!<|&\n6 3 2 2 two",
+    );
+}
+
+/// Products that occur twice are computed once, also when the register of the
+/// first is overwritten, and remainders that only decide keep their meaning.
+#[test]
+fn repeated_products_and_remainders_keep_their_values() {
+    assert_prints(
+        r#"
+fn escape(cr: f64, ci: f64): i64 {
+    let x = 0.0; let y = 0.0; let k: i64 = 0;
+    while (k < 50 && x * x + y * y < 4.0) { let t = x * x - y * y + cr; y = 2.0 * x * y + ci; x = t; k = k + 1; }
+    return k;
+}
+print(escape(0.3, 0.5), escape(0.4, 0.4), escape(1.0, 1.0), escape(-1.0, 0.0));
+fn again(x: f64): f64 { let a = x * x; let b = a + 1.0; if (b > 5.0) { x = x + 1.0; } return x * x - a; }
+print(again(1.0), again(3.0));
+fn signs(n: i64): i64 {
+    let s: i64 = 0;
+    let low: i64 = 0 - n; for (i in low..n) { if (i % 2 == 0) { s = s + 1; } if (i % 8 != 0) { s = s + 10; } if (i % 1099511627776 == 0) { s = s + 1000; } if (i % 4 == 0 - 3) { s = s + 100000; } }
+    return s;
+}
+print(signs(20));
+"#,
+        "50 9 2 50\n0.0 7.0\n501370",
+    );
+}

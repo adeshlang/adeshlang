@@ -580,3 +580,34 @@ fn direct_declared_integer_calls_return_words() {
     assert!(assembly.contains("step"));
     assert!(!assembly.contains("aot_unbox"), "{assembly}");
 }
+
+/// Loops over typed numbers keep them out of the heap.
+#[test]
+fn loop_temporaries_are_not_boxed() {
+    for (name, body) in [
+        (
+            "float",
+            "let x = 1.0; for (i in 0..9) { let y = (x + 2.0 / x) * 0.5; x = y; } print(x);",
+        ),
+        (
+            "nested",
+            "let s = 0; for (i in 0..9) { for (j in 0..9) { let d = i - j; s = s + d * d; } } print(s);",
+        ),
+        (
+            "largest",
+            "let m = 0; for (i in 0..9) { let r = (i * 5) % 7; if (r > m) { m = r; } } print(m);",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("program.adesh");
+        std::fs::write(&program, format!("fn main() {{ {body} }}")).unwrap();
+        let build = adesh()
+            .args(["build", "-O2", "--emit-boxing-report", "-o"])
+            .args([&dir.path().join("program"), &program])
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{}", text(&build.stderr));
+        let report = text(&build.stdout);
+        assert!(!report.contains("in a loop"), "{name}:\n{report}");
+    }
+}

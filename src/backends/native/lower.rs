@@ -384,7 +384,7 @@ pub struct FunctionLoweringContext<'a> {
     null_locals: HashSet<String>,
     /// Locals declared without a type annotation. Their type follows the
     /// latest assignment, so `let a = 1i64; a = 1u32` reports `u32`.
-    unannotated_locals: HashSet<String>,
+    pub(super) unannotated_locals: HashSet<String>,
     /// Latest inferred type of an unannotated module variable in this function.
     pub(super) global_type_override: HashMap<String, HirType>,
     /// Float module variables that an integer range loop is writing as integers.
@@ -514,7 +514,7 @@ pub struct FunctionLoweringContext<'a> {
     /// the JIT.
     pub(super) readers: Readers<VirtualRegister>,
     /// Names that patterns bind in an arm that is looked at from outside.
-    arm_names: RefCell<Vec<(String, Option<HirType>)>>,
+    pub(super) arm_names: RefCell<Vec<(String, Option<HirType>)>>,
     /// While lowering a `match`: (raw scrutinee vreg, boxed handle vreg) used
     /// by literal patterns so typed scalar scrutinees (raw words) compare by
     /// value instead of being misread as handle ids.
@@ -2462,6 +2462,10 @@ pub struct ModuleScope {
     /// Direct calls to these module functions return raw integer words.
     /// Inferred signatures alone are insufficient: unannotated returns can be boxed.
     declared_integer_returns: HashSet<String>,
+    /// The same for functions that return a float.
+    declared_float_returns: HashSet<String>,
+    /// See `loop_types::observes_widths`.
+    pub(super) observes_widths: bool,
     /// Top-level `let` / `thread_local let` bindings referenced from function
     /// bodies, mapped to their storage symbol, inferred type, and whether the
     /// symbol lives in `.tls` (Phase 18) rather than `.data`.
@@ -4206,7 +4210,8 @@ impl<'a> FunctionLoweringContext<'a> {
         body: &HirStmt,
         may_fold: bool,
     ) -> bool {
-        self.prepare_loop_locals(body);
+        let range = HirExpr::Range(Box::new(start.clone()), Box::new(end.clone()), inclusive);
+        self.prepare_loop_locals(Some((var, &range)), body);
         fn is_int_ty(ty: Option<&HirType>) -> bool {
             matches!(
                 ty,
@@ -4515,6 +4520,10 @@ impl<'a> FunctionLoweringContext<'a> {
             if let Some(ty) = self.var_type(name) {
                 return is_float_type(Some(&ty));
             }
+        }
+        // `x + 2.0` is a handle if nothing is known about `x`.
+        if self.has_no_static_type(expr) {
+            return false;
         }
         is_float_type(infer_hir_expr_type(expr).as_ref())
     }
@@ -5602,35 +5611,9 @@ impl<'a> FunctionLoweringContext<'a> {
     /// unannotated local's type is lowered once, so a load compiled before that
     /// assignment would still read the old representation on the next iteration.
     /// Box the local first and treat it as untyped for the whole loop.
-    fn prepare_loop_locals(&mut self, body: &HirStmt) {
-        let mut targets = Vec::new();
-        collect_loop_assignments(body, &mut targets);
-        for (name, value) in targets {
-            if !self.unannotated_locals.contains(&name) {
-                continue;
-            }
-            let Some((_, current)) = self.local_vars.get(&name).cloned() else {
-                continue;
-            };
-            if matches!(current, None | Some(HirType::Any | HirType::Null)) {
-                continue;
-            }
-            let assigned = self.infer_expr_type(&value);
-            if assigned.as_ref() == current.as_ref() && Self::raw_word_integer(current.as_ref()) {
-                continue;
-            }
-            if assigned == current && is_float_type(current.as_ref()) {
-                // A call can still hand back a boxed float. The next iteration
-                // must not read that handle as float bits.
-                if !matches!(value, HirExpr::BinaryOp(..)) {
-                    continue;
-                }
-                if !loop_value_may_box(&value) {
-                    continue;
-                }
-            } else if assigned == current {
-                continue;
-            }
+    /// `items` is the variable of the loop and what it gets its values from.
+    fn prepare_loop_locals(&mut self, items: Option<(&str, &HirExpr)>, body: &HirStmt) {
+        for name in super::loop_types::handles_of_loop(self, items, body) {
             self.promote_local_to_any(&name);
         }
     }
@@ -10236,6 +10219,50 @@ impl<'a> FunctionLoweringContext<'a> {
         }
     }
 
+    /// The type of a variable declared as `ty` and initialized with `init`.
+    fn initial_type(&self, ty: Option<&HirType>, init: Option<&HirExpr>) -> Option<HirType> {
+        if let Some(ty) = ty {
+            return Some(ty.clone());
+        }
+        let inner_type = |inner| Box::new(self.infer_expr_type(inner).unwrap_or(HirType::Any));
+        match init? {
+            // Untyped `share x = …` still owns an ARC handle.
+            HirExpr::Share(inner) => Some(HirType::Shared(inner_type(inner))),
+            HirExpr::Downgrade(inner) => Some(HirType::Weak(inner_type(inner))),
+            init => self.infer_expr_type(init),
+        }
+    }
+
+    /// The type that a declaration, which is lowered later, will give its
+    /// variable.
+    pub(super) fn declaration_type(
+        &self,
+        ty: Option<&HirType>,
+        init: Option<&HirExpr>,
+    ) -> Option<HirType> {
+        let found = self.initial_type(ty, init);
+        match init {
+            _ if ty.is_none() && matches!(found, Some(HirType::Null)) => Some(HirType::Any),
+            Some(init) if matches!(ty, None | Some(HirType::Int)) => {
+                self.normalize_target_int_type(init, found)
+            }
+            _ => found,
+        }
+    }
+
+    /// Whether the call `expr` returns the word or the float of a number. An
+    /// inferred result is no proof: a function without a declared one can
+    /// return a handle.
+    pub(super) fn returns_plain_number(&self, expr: &HirExpr) -> bool {
+        if let HirExpr::Call(callee, ..) = expr
+            && let HirExpr::LoadVar(name) = &**callee
+        {
+            return self.scope.declared_integer_returns.contains(name)
+                || self.scope.declared_float_returns.contains(name);
+        }
+        is_scalar_number_type(self.infer_expr_type(expr).as_ref())
+    }
+
     /// True when the expression is known to have an unsigned integer type
     /// (only these take the logical `>>` form; untyped ints are signed).
     pub fn is_expr_unsigned_int(&self, expr: &HirExpr) -> bool {
@@ -10982,6 +11009,72 @@ impl<'a> FunctionLoweringContext<'a> {
                 lhs: MachineOperand::Register(MachineRegister::Virtual(flag)),
                 rhs: MachineOperand::Immediate(0),
             });
+        }
+    }
+
+    /// Go to `target` unless `cond` holds.
+    fn emit_branch_unless(&mut self, cond: &HirExpr, target: &str) {
+        self.emit_condition_branch(cond, false, target);
+    }
+
+    /// Go to `target` if the truth of `cond` is `when`. Only the outcome of
+    /// `&&`, `||` and `!` matters here, so they need no value of their own.
+    fn emit_condition_branch(&mut self, cond: &HirExpr, when: bool, target: &str) {
+        match cond {
+            HirExpr::UnaryOp(UnaryOp::Not, inner) if self.is_plain_condition(inner) => {
+                self.emit_condition_branch(inner, !when, target);
+            }
+            HirExpr::BinaryOp(lhs, op @ (BinOp::And | BinOp::Or), rhs)
+                if self.is_plain_condition(lhs) && self.is_plain_condition(rhs) =>
+            {
+                // The left operand alone decides if it is this.
+                let decides = matches!(op, BinOp::Or);
+                if decides == when {
+                    self.emit_condition_branch(lhs, when, target);
+                    self.start_block("cond_rhs");
+                    self.emit_condition_branch(rhs, when, target);
+                } else {
+                    let skip = self.fresh_label("cond_skip");
+                    self.emit_condition_branch(lhs, decides, &skip);
+                    self.start_block("cond_rhs");
+                    self.emit_condition_branch(rhs, when, target);
+                    self.current_block_id = self.func.create_block(&skip);
+                }
+            }
+            _ => {
+                let value = self.lower_expression(cond);
+                self.emit_truthiness_test(cond, value, true);
+                self.emit(MachineInstruction::BranchCc {
+                    cc: if when {
+                        ConditionCode::NotEqual
+                    } else {
+                        ConditionCode::Equal
+                    },
+                    target: target.to_string(),
+                });
+            }
+        }
+    }
+
+    /// Continue in a new block that follows this one.
+    fn start_block(&mut self, name: &str) {
+        let label = self.fresh_label(name);
+        self.current_block_id = self.func.create_block(&label);
+    }
+
+    /// Whether `expr` is a plain number or boolean whose truth one comparison
+    /// with zero tells, or is made of such.
+    fn is_plain_condition(&self, expr: &HirExpr) -> bool {
+        match expr {
+            HirExpr::UnaryOp(UnaryOp::Not, inner) => self.is_plain_condition(inner),
+            HirExpr::BinaryOp(lhs, BinOp::And | BinOp::Or, rhs) => {
+                self.is_plain_condition(lhs) && self.is_plain_condition(rhs)
+            }
+            _ => {
+                self.is_guaranteed_raw_scalar(expr)
+                    || self.counts_owners()
+                        && matches!(self.infer_expr_type(expr), Some(HirType::Bool))
+            }
         }
     }
 
@@ -12392,22 +12485,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 } else {
                     self.bigint_vars.remove(name);
                 }
-                let mut inferred_ty = if let Some(t) = ty {
-                    Some(t.clone())
-                } else if let Some(HirExpr::Share(inner)) = init {
-                    // Untyped `share x = …` still owns an ARC handle.
-                    Some(HirType::Shared(Box::new(
-                        self.infer_expr_type(inner).unwrap_or(HirType::Any),
-                    )))
-                } else if let Some(HirExpr::Downgrade(inner)) = init {
-                    Some(HirType::Weak(Box::new(
-                        self.infer_expr_type(inner).unwrap_or(HirType::Any),
-                    )))
-                } else if let Some(expr) = init {
-                    self.infer_expr_type(expr)
-                } else {
-                    None
-                };
+                let mut inferred_ty = self.initial_type(ty.as_ref(), init.as_ref());
                 self.null_locals.remove(name);
                 if ty.is_none() {
                     self.unannotated_locals.insert(name.clone());
@@ -13732,24 +13810,14 @@ impl<'a> FunctionLoweringContext<'a> {
                 then_branch,
                 else_branch,
             } => {
-                let cond_vreg = self.lower_expression(cond);
                 let else_lbl = self.fresh_label("else_branch");
                 let end_lbl = self.fresh_label("end_if");
-
-                // Test condition != 0 (float-safe: FCmp for FP values)
-                self.emit_truthiness_test(cond, cond_vreg, true);
-
-                if else_branch.is_some() {
-                    self.emit(MachineInstruction::BranchCc {
-                        cc: ConditionCode::Equal,
-                        target: else_lbl.clone(),
-                    });
+                let otherwise = if else_branch.is_some() {
+                    &else_lbl
                 } else {
-                    self.emit(MachineInstruction::BranchCc {
-                        cc: ConditionCode::Equal,
-                        target: end_lbl.clone(),
-                    });
-                }
+                    &end_lbl
+                };
+                self.emit_branch_unless(cond, otherwise);
 
                 // Then branch (scope single-statement defer if not a Block)
                 let then_defer_mark = self.defer_stack.len();
@@ -13797,7 +13865,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.current_block_id = end_id;
             }
             HirStmt::While { cond, body } => {
-                self.prepare_loop_locals(body);
+                self.prepare_loop_locals(None, body);
                 if !self.is_avr()
                     && !self.is_dsp56000()
                     && crate::backends::native::reg_loop_opt::try_emit_reg_promoted_while(
@@ -13826,13 +13894,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 let loop_id = self.func.create_block(&loop_start_lbl);
                 self.current_block_id = loop_id;
 
-                let cond_vreg = self.lower_expression(cond);
-                // Float-safe truthiness test (FCmp for FP values)
-                self.emit_truthiness_test(cond, cond_vreg, true);
-                self.emit(MachineInstruction::BranchCc {
-                    cc: ConditionCode::Equal,
-                    target: loop_end_lbl.clone(),
-                });
+                self.emit_branch_unless(cond, &loop_end_lbl);
 
                 let body_defer_mark = self.defer_stack.len();
                 self.lower_statement(body);
@@ -13847,7 +13909,7 @@ impl<'a> FunctionLoweringContext<'a> {
                 self.loop_stack.pop();
             }
             HirStmt::ForIn { var, iter, body } => {
-                self.prepare_loop_locals(body);
+                self.prepare_loop_locals(Some((var, iter)), body);
                 if self.assign_loop_variable(var, iter, body) {
                     return;
                 }
@@ -16959,7 +17021,6 @@ impl<'a> FunctionLoweringContext<'a> {
                 closure_reg
             }
             HirExpr::Conditional(cond, then_b, else_b) => {
-                let cond_reg = self.lower_expression(cond);
                 let then_lbl = self.fresh_label("cond_then");
                 let else_lbl = self.fresh_label("cond_else");
                 let end_lbl = self.fresh_label("cond_end");
@@ -16970,11 +17031,7 @@ impl<'a> FunctionLoweringContext<'a> {
                     self.func.alloc_vreg()
                 };
 
-                self.emit_truthiness_test(cond, cond_reg, true);
-                self.emit(MachineInstruction::BranchCc {
-                    cc: ConditionCode::Equal,
-                    target: else_lbl.clone(),
-                });
+                self.emit_branch_unless(cond, &else_lbl);
                 self.emit(MachineInstruction::Branch {
                     target: then_lbl.clone(),
                 });
@@ -17387,6 +17444,13 @@ impl<'a> FunctionLoweringContext<'a> {
                         r_reg = self.lower_float_operand(rhs, r_reg, is_single);
                     }
 
+                    // The second operand of an instruction survives it, so a
+                    // constant there can stay in its register around a loop.
+                    let is_constant = |e: &HirExpr| matches!(e, HirExpr::Literal(HirLiteral::Float(v)) if !v.is_nan());
+                    if matches!(op, BinOp::Add | BinOp::Mul) && is_constant(lhs) {
+                        std::mem::swap(&mut l_reg, &mut r_reg);
+                    }
+
                     let size = if is_single { 4 } else { 8 };
                     match op {
                         BinOp::Mod if self.scalar_slot_size() == 8 => {
@@ -17488,51 +17552,15 @@ impl<'a> FunctionLoweringContext<'a> {
                             });
                             return out_reg;
                         }
-                        BinOp::Lt => {
-                            let out_reg = self.func.alloc_vreg();
-                            let tmp_reg = self.func.alloc_vreg();
-                            self.emit(MachineInstruction::FCmp {
-                                lhs: MachineOperand::Register(MachineRegister::Virtual(l_reg)),
-                                rhs: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                                size,
-                            });
-                            self.emit(MachineInstruction::SetCc {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                cc: ConditionCode::Below,
-                            });
-                            self.emit(MachineInstruction::SetCc {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(tmp_reg)),
-                                cc: ConditionCode::NotParity,
-                            });
-                            self.emit(MachineInstruction::And {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(tmp_reg)),
-                            });
-                            return out_reg;
-                        }
-                        BinOp::Le => {
-                            let out_reg = self.func.alloc_vreg();
-                            let tmp_reg = self.func.alloc_vreg();
-                            self.emit(MachineInstruction::FCmp {
-                                lhs: MachineOperand::Register(MachineRegister::Virtual(l_reg)),
-                                rhs: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                                size,
-                            });
-                            self.emit(MachineInstruction::SetCc {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                cc: ConditionCode::BelowOrEqual,
-                            });
-                            self.emit(MachineInstruction::SetCc {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(tmp_reg)),
-                                cc: ConditionCode::NotParity,
-                            });
-                            self.emit(MachineInstruction::And {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(tmp_reg)),
-                            });
-                            return out_reg;
-                        }
-                        BinOp::Gt => {
+                        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                            // `Above` and `AboveOrEqual` are false for a NaN,
+                            // `Below` and `BelowOrEqual` are not: `a < b` asks
+                            // for `b > a`, so one condition decides.
+                            let (l_reg, r_reg) = if matches!(op, BinOp::Lt | BinOp::Le) {
+                                (r_reg, l_reg)
+                            } else {
+                                (l_reg, r_reg)
+                            };
                             let out_reg = self.func.alloc_vreg();
                             self.emit(MachineInstruction::FCmp {
                                 lhs: MachineOperand::Register(MachineRegister::Virtual(l_reg)),
@@ -17541,29 +17569,11 @@ impl<'a> FunctionLoweringContext<'a> {
                             });
                             self.emit(MachineInstruction::SetCc {
                                 dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                cc: ConditionCode::Above,
-                            });
-                            return out_reg;
-                        }
-                        BinOp::Ge => {
-                            let out_reg = self.func.alloc_vreg();
-                            let tmp_reg = self.func.alloc_vreg();
-                            self.emit(MachineInstruction::FCmp {
-                                lhs: MachineOperand::Register(MachineRegister::Virtual(l_reg)),
-                                rhs: MachineOperand::Register(MachineRegister::Virtual(r_reg)),
-                                size,
-                            });
-                            self.emit(MachineInstruction::SetCc {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                cc: ConditionCode::AboveOrEqual,
-                            });
-                            self.emit(MachineInstruction::SetCc {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(tmp_reg)),
-                                cc: ConditionCode::NotParity,
-                            });
-                            self.emit(MachineInstruction::And {
-                                dst: MachineOperand::Register(MachineRegister::Virtual(out_reg)),
-                                src: MachineOperand::Register(MachineRegister::Virtual(tmp_reg)),
+                                cc: if matches!(op, BinOp::Lt | BinOp::Gt) {
+                                    ConditionCode::Above
+                                } else {
+                                    ConditionCode::AboveOrEqual
+                                },
                             });
                             return out_reg;
                         }
@@ -23106,60 +23116,6 @@ pub(super) fn block_expression(expr: &HirExpr) -> Option<&std::sync::Arc<Vec<Hir
     }
 }
 
-fn loop_value_may_box(expr: &HirExpr) -> bool {
-    match expr {
-        HirExpr::Call(..) | HirExpr::MethodCall(..) => true,
-        HirExpr::BinaryOp(lhs, _, rhs) => loop_value_may_box(lhs) || loop_value_may_box(rhs),
-        HirExpr::UnaryOp(_, inner) => loop_value_may_box(inner),
-        _ => false,
-    }
-}
-
-fn collect_loop_assignments(stmt: &HirStmt, out: &mut Vec<(String, HirExpr)>) {
-    match stmt {
-        HirStmt::Assign { target, value, .. } => {
-            if let HirExpr::LoadVar(name) = target {
-                out.push((name.clone(), value.clone()));
-            }
-            collect_loop_assignments_expr(value, out);
-        }
-        HirStmt::Block(stmts) => {
-            for stmt in stmts {
-                collect_loop_assignments(stmt, out);
-            }
-        }
-        HirStmt::If {
-            then_branch,
-            else_branch,
-            ..
-        } => {
-            collect_loop_assignments(then_branch, out);
-            if let Some(other) = else_branch {
-                collect_loop_assignments(other, out);
-            }
-        }
-        HirStmt::While { body, .. } | HirStmt::ForIn { body, .. } => {
-            collect_loop_assignments(body, out);
-        }
-        _ => {}
-    }
-}
-
-fn collect_loop_assignments_expr(expr: &HirExpr, out: &mut Vec<(String, HirExpr)>) {
-    match expr {
-        HirExpr::BinaryOp(lhs, _, rhs) => {
-            collect_loop_assignments_expr(lhs, out);
-            collect_loop_assignments_expr(rhs, out);
-        }
-        HirExpr::Call(_, args, _) | HirExpr::MethodCall(_, _, args) => {
-            for arg in args {
-                collect_loop_assignments_expr(arg, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn compute_boxed_vars(body: &[HirStmt]) -> HashSet<String> {
     // The copies of struct arguments are made before any closure exists.
     let copies = body.iter().take_while(|stmt| {
@@ -25001,6 +24957,13 @@ fn lower_hir_module_internal(
             .filter(|f| !f.is_async && f.ret_type.as_ref().is_some_and(is_word_int_type))
             .map(|f| f.name.clone())
             .collect(),
+        declared_float_returns: hir
+            .functions
+            .iter()
+            .filter(|f| !f.is_async && is_float_type(f.ret_type.as_ref()))
+            .map(|f| f.name.clone())
+            .collect(),
+        observes_widths: super::loop_types::observes_widths(hir),
         globals,
         unannotated_globals,
         class_parents,
