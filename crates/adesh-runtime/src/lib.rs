@@ -6830,7 +6830,7 @@ fn aot_collections_new_impl(type_name_handle: u64, args_ptr: *const u64, args_co
         "BTreeMap" | "OrderedMap" => aot_store_value(RuntimeValue::BTreeMap(
             std::collections::BTreeMap::new().into(),
         )),
-        "HashMap" => aot_store_value(RuntimeValue::Object(
+        "HashMap" => aot_store_value(RuntimeValue::BTreeMap(
             std::collections::BTreeMap::new().into(),
         )),
         "BinaryHeap" => {
@@ -7036,6 +7036,18 @@ fn method_in_place(
                     .map(|(_, value)| value.clone())
                     .collect();
                 RuntimeValue::Array(vals)
+            }
+            "entries" | "iter" => {
+                let entries = map
+                    .sorted()
+                    .into_iter()
+                    .map(|(k, value)| {
+                        RuntimeValue::Array(
+                            vec![RuntimeValue::String(k.to_string()), value.clone()].into(),
+                        )
+                    })
+                    .collect();
+                RuntimeValue::Array(entries)
             }
             "clear" => {
                 dropped.push(RuntimeValue::BTreeMap(core::mem::take(map)));

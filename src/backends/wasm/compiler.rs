@@ -1242,11 +1242,9 @@ pub(super) fn gen_expr_f64(
                         out.push(0xB7);
                         Ok(None)
                     }
-                    _ => {
-                        out.push(0x44);
-                        out.extend(&0.0f64.to_bits().to_le_bytes());
-                        Ok(None)
-                    }
+                    other => Err(format!(
+                        "unsupported WASM method `{other}`"
+                    )),
                 }
             } else {
                 Err(format!("unsupported callee in f64 expr: {:?}", callee.kind))
@@ -1910,11 +1908,9 @@ pub(super) fn gen_expr_i32(
                         emit_wasm_array_len(target, out, ctx)?;
                         Ok(None)
                     }
-                    _ => {
-                        out.push(0x41);
-                        write_i32_leb(0, out);
-                        Ok(None)
-                    }
+                    other => Err(format!(
+                        "unsupported WASM method `{other}`"
+                    )),
                 }
             } else {
                 Err(format!("unsupported callee in i32 expr: {:?}", callee.kind))

@@ -1162,7 +1162,10 @@ impl OsApiRouter {
                 "log",
                 "log2",
                 "log10",
+                "log1p",
+                "expm1",
                 "pow",
+                "cbrt",
                 "sqrt",
                 "hypot",
                 "floor",
@@ -1195,7 +1198,10 @@ impl OsApiRouter {
                 "logf",
                 "log2f",
                 "log10f",
+                "log1pf",
+                "expm1f",
                 "powf",
+                "cbrtf",
                 "sqrtf",
                 "hypotf",
                 "floorf",
@@ -1303,9 +1309,10 @@ impl OsApiRouter {
                 | "log"
                 | "log2"
                 | "log10"
+                | "log1p"
+                | "expm1"
                 | "pow"
                 | "cbrt"
-                | "cbrtf"
                 | "sqrt"
                 | "hypot"
                 | "floor"
@@ -1338,7 +1345,10 @@ impl OsApiRouter {
                 | "logf"
                 | "log2f"
                 | "log10f"
+                | "log1pf"
+                | "expm1f"
                 | "powf"
+                | "cbrtf"
                 | "sqrtf"
                 | "hypotf"
                 | "floorf"
@@ -1367,6 +1377,8 @@ impl OsApiRouter {
             || Self::is_libc_symbol(clean)
             || Self::is_libc_data_symbol(sym)
             || Self::is_libc_data_symbol(clean)
+            || Self::is_libm_symbol(sym)
+            || Self::is_libm_symbol(clean)
         {
             return true;
         }

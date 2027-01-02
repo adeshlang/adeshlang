@@ -222,6 +222,9 @@ impl ParsedArgs {
                 "--jit-native" | "--native-jit" | "--njit" => {
                     // Historical alias: Cranelift Native JIT unless --jit-backend= overrides.
                     config.backend = ExecutionBackend::NativeJit;
+                    if config.native_jit_engine.is_none() {
+                        config.native_jit_engine = Some("cranelift".to_string());
+                    }
                 }
                 "--cranelift-njit" | "--njit-cranelift" => {
                     config.backend = ExecutionBackend::NativeJit;

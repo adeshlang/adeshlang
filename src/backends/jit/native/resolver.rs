@@ -445,6 +445,22 @@ impl StandardHostSymbolResolver {
             crate::backends::aot::runtime_bridge::aot_math_f64 as *const u8,
         );
         symbols.insert(
+            "aot_math_gcd".to_string(),
+            crate::backends::aot::runtime_bridge::aot_math_gcd as *const u8,
+        );
+        symbols.insert(
+            "aot_math_lcm".to_string(),
+            crate::backends::aot::runtime_bridge::aot_math_lcm as *const u8,
+        );
+        symbols.insert(
+            "aot_math_factorial".to_string(),
+            crate::backends::aot::runtime_bridge::aot_math_factorial as *const u8,
+        );
+        symbols.insert(
+            "aot_math_isqrt".to_string(),
+            crate::backends::aot::runtime_bridge::aot_math_isqrt as *const u8,
+        );
+        symbols.insert(
             "aot_print_bool".to_string(),
             crate::backends::aot::runtime_bridge::aot_print_bool as *const u8,
         );

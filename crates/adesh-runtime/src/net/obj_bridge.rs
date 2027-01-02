@@ -560,6 +560,7 @@ pub fn build_http_module() -> RuntimeValue {
     for (k, v) in [
         ("OK", 200),
         ("CREATED", 201),
+        ("Created", 201),
         ("ACCEPTED", 202),
         ("NO_CONTENT", 204),
         ("MOVED_PERMANENTLY", 301),
@@ -568,21 +569,31 @@ pub fn build_http_module() -> RuntimeValue {
         ("UNAUTHORIZED", 401),
         ("FORBIDDEN", 403),
         ("NOT_FOUND", 404),
+        ("NotFound", 404),
         ("METHOD_NOT_ALLOWED", 405),
         ("CONFLICT", 409),
         ("TOO_MANY_REQUESTS", 429),
         ("INTERNAL_SERVER_ERROR", 500),
+        ("InternalServerError", 500),
         ("BAD_GATEWAY", 502),
         ("SERVICE_UNAVAILABLE", 503),
     ] {
         status.insert(k.to_string(), RuntimeValue::Int(v));
     }
+    status.insert(
+        "__net_kind".to_string(),
+        RuntimeValue::String("HttpStatus".to_string()),
+    );
     m.insert("Status".to_string(), RuntimeValue::Object(status.into()));
 
     let mut method = FieldMap::new();
     for k in ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"] {
         method.insert(k.to_string(), RuntimeValue::String(k.to_string()));
     }
+    method.insert(
+        "__net_kind".to_string(),
+        RuntimeValue::String("HttpMethod".to_string()),
+    );
     m.insert("Method".to_string(), RuntimeValue::Object(method.into()));
 
     let mut ver = FieldMap::new();
@@ -599,7 +610,15 @@ pub fn build_http_module() -> RuntimeValue {
         RuntimeValue::String("HTTP/2".to_string()),
     );
     ver.insert(
+        "HTTP_2_0".to_string(),
+        RuntimeValue::String("HTTP/2".to_string()),
+    );
+    ver.insert(
         "HTTP_3".to_string(),
+        RuntimeValue::String("HTTP/3".to_string()),
+    );
+    ver.insert(
+        "HTTP_3_0".to_string(),
         RuntimeValue::String("HTTP/3".to_string()),
     );
     m.insert("HttpVersion".to_string(), RuntimeValue::Object(ver.into()));
@@ -675,6 +694,7 @@ pub fn build_http_module() -> RuntimeValue {
         "h3_request",
         "h3Alpn",
         "h3_alpn",
+        "explain",
     ] {
         m.insert(name.to_string(), make_callable(&format!("HTTP.{name}")));
     }
@@ -828,8 +848,12 @@ pub fn build_url_module() -> RuntimeValue {
         "URL",
         "URLBuilder",
         "URLPattern",
+        "pattern",
         "URLTemplate",
+        "template",
         "URLSecurityPolicy",
+        "SecurityPolicy",
+        "securityReport",
         "DataURL",
         "URLView",
         "URLSearchParams",
@@ -952,6 +976,12 @@ fn socket_addr_to_runtime_obj(sa: SocketAddress) -> RuntimeValue {
     RuntimeValue::Object(m.into())
 }
 
+/// Copy a stored URL before calling `url_to_runtime_obj`. That helper inserts
+/// into `url_store`, and `with_ref` already holds the store lock.
+fn clone_url(id: i64) -> Option<URL> {
+    url_store().with_ref(id, |u| u.clone())
+}
+
 fn url_to_runtime_obj(u: URL) -> RuntimeValue {
     let id = url_store().insert(u.clone());
     let mut m = make_tagged("URL", id);
@@ -990,6 +1020,7 @@ fn url_to_runtime_obj(u: URL) -> RuntimeValue {
     );
     m.insert("origin".to_string(), RuntimeValue::String(u.origin()));
     m.insert("href".to_string(), RuntimeValue::String(u.to_string()));
+    m.insert("authority".to_string(), RuntimeValue::String(u.authority()));
     RuntimeValue::Object(m.into())
 }
 
@@ -2440,21 +2471,41 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
             let id = url_builder_store().insert(b);
             RuntimeValue::Object(make_tagged("URLBuilder", id).into())
         }
-        "URL.URLPattern" => match URLPattern::parse(&arg_str(args, 0)) {
+        "URL.URLPattern" | "URL.pattern" => match URLPattern::parse(&arg_str(args, 0)) {
             Ok(p) => {
                 let id = url_pattern_store().insert(p);
                 RuntimeValue::Object(make_tagged("URLPattern", id).into())
             }
             Err(e) => make_error_obj(NetworkErrorKind::InvalidAddress, e),
         },
-        "URL.URLTemplate" => {
+        "URL.URLTemplate" | "URL.template" => {
             let t = URLTemplate::parse(&arg_str(args, 0));
             let id = url_template_store().insert(t);
             RuntimeValue::Object(make_tagged("URLTemplate", id).into())
         }
-        "URL.URLSecurityPolicy" => {
+        "URL.URLSecurityPolicy" | "URL.SecurityPolicy" => {
             let id = url_sec_store().insert(URLSecurityPolicy::default());
             RuntimeValue::Object(make_tagged("URLSecurityPolicy", id).into())
+        }
+        "URL.securityReport" => {
+            let parsed = match args.first() {
+                Some(RuntimeValue::Object(m)) if matches!(m.get("__net_kind"), Some(RuntimeValue::String(k)) if k == "URL") =>
+                {
+                    let id = m.get("__net_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                    url_store().with_ref(id, |u| u.clone())
+                }
+                Some(other) => URL::parse(&val_str(other)).ok(),
+                None => None,
+            };
+            match parsed {
+                Some(url) => RuntimeValue::Array(
+                    crate::url::security::security_report(&url)
+                        .into_iter()
+                        .map(RuntimeValue::String)
+                        .collect(),
+                ),
+                None => RuntimeValue::Null,
+            }
         }
         "URL.DataURL" => match DataURL::parse(&arg_str(args, 0)) {
             Ok(d) => {
@@ -2526,6 +2577,42 @@ pub fn invoke_named_callable(name: &str, args: &[RuntimeValue]) -> RuntimeValue 
         }
 
         // ---- HTTP/3 helpers ----
+        "HTTP.explain" => {
+            let raw = arg_str(args, 0);
+            match URL::parse(&raw) {
+                Ok(url) => {
+                    let mut info = FieldMap::new();
+                    info.insert("url".to_string(), RuntimeValue::String(url.to_string()));
+                    info.insert(
+                        "scheme".to_string(),
+                        RuntimeValue::String(url.scheme().to_string()),
+                    );
+                    info.insert(
+                        "host".to_string(),
+                        RuntimeValue::String(url.host().unwrap_or("").to_string()),
+                    );
+                    info.insert(
+                        "port".to_string(),
+                        RuntimeValue::Int(url.effective_port().map(|p| p as i64).unwrap_or(0)),
+                    );
+                    info.insert(
+                        "path".to_string(),
+                        RuntimeValue::String(url.path().to_string()),
+                    );
+                    info.insert(
+                        "isHttps".to_string(),
+                        RuntimeValue::Bool(url.scheme() == "https"),
+                    );
+                    let host = url.host().unwrap_or("");
+                    info.insert(
+                        "isIpv6".to_string(),
+                        RuntimeValue::Bool(host.starts_with('[') || host.contains(':')),
+                    );
+                    RuntimeValue::Object(info.into())
+                }
+                Err(_) => RuntimeValue::Null,
+            }
+        }
         "HTTP.h3Alpn" | "HTTP.h3_alpn" => RuntimeValue::String("h3".to_string()),
         "HTTP.h3Request" | "HTTP.h3_request" => {
             let method_url = arg_str(args, 0);
@@ -2706,6 +2793,49 @@ pub fn dispatch_method(
         "URLPattern" => dispatch_url_pattern_method(id, method, args),
         "URLTemplate" => dispatch_url_template_method(id, method, args),
         "URLSecurityPolicy" => dispatch_url_sec_method(id, method, args),
+        "HttpStatus" => {
+            let code = arg_i64(args, 0);
+            match method {
+                "isSuccess" => Some(RuntimeValue::Bool((200..300).contains(&code))),
+                "isClientError" => Some(RuntimeValue::Bool((400..500).contains(&code))),
+                "isServerError" => Some(RuntimeValue::Bool((500..600).contains(&code))),
+                "isRedirection" => Some(RuntimeValue::Bool((300..400).contains(&code))),
+                "isInformational" => Some(RuntimeValue::Bool((100..200).contains(&code))),
+                "isError" => Some(RuntimeValue::Bool((400..600).contains(&code))),
+                "isRetryable" => Some(RuntimeValue::Bool(matches!(
+                    code,
+                    408 | 425 | 429 | 500 | 502 | 503 | 504
+                ))),
+                _ => None,
+            }
+        }
+        "HttpMethod" => {
+            let name = arg_str(args, 0).to_ascii_uppercase();
+            match method {
+                "isSafe" => Some(RuntimeValue::Bool(matches!(
+                    name.as_str(),
+                    "GET" | "HEAD" | "OPTIONS" | "TRACE"
+                ))),
+                "isIdempotent" => Some(RuntimeValue::Bool(matches!(
+                    name.as_str(),
+                    "GET" | "HEAD" | "OPTIONS" | "PUT" | "DELETE" | "TRACE"
+                ))),
+                "isCacheable" => Some(RuntimeValue::Bool(matches!(name.as_str(), "GET" | "HEAD"))),
+                "isStandard" => Some(RuntimeValue::Bool(matches!(
+                    name.as_str(),
+                    "GET"
+                        | "POST"
+                        | "PUT"
+                        | "DELETE"
+                        | "PATCH"
+                        | "HEAD"
+                        | "OPTIONS"
+                        | "CONNECT"
+                        | "TRACE"
+                ))),
+                _ => None,
+            }
+        }
         "DataURL" => match method {
             "text" | "asUtf8" => Some(map.get("text_data").cloned().unwrap_or(RuntimeValue::Null)),
             "toString" => Some(map.get("data").cloned().unwrap_or(RuntimeValue::Null)),
@@ -2769,6 +2899,7 @@ pub fn dispatch_method(
                     .cloned()
                     .unwrap_or(RuntimeValue::String(String::new())),
             ),
+            "isSuccess" | "ok" => Some(map.get("ok").cloned().unwrap_or(RuntimeValue::Bool(false))),
             "header" => {
                 let key = arg_str(args, 0).to_ascii_lowercase();
                 if let Some(RuntimeValue::Object(hdrs)) = map.get("headers") {
@@ -3115,8 +3246,8 @@ fn dispatch_url_obj_method(id: i64, method: &str, args: &[RuntimeValue]) -> Opti
             let key = arg_str(args, 0);
             let val = arg_str(args, 1);
             Some(
-                url_store()
-                    .with_ref(id, |u| url_to_runtime_obj(u.with_query_param(&key, &val)))
+                clone_url(id)
+                    .map(|u| url_to_runtime_obj(u.with_query_param(&key, &val)))
                     .unwrap_or(RuntimeValue::Null),
             )
         }
@@ -3130,6 +3261,63 @@ fn dispatch_url_obj_method(id: i64, method: &str, args: &[RuntimeValue]) -> Opti
                 .with_ref(id, |u| u.scheme() == "http" || u.scheme() == "https")
                 .unwrap_or(false),
         )),
+        "isSecure" => Some(RuntimeValue::Bool(
+            url_store().with_ref(id, |u| u.is_secure()).unwrap_or(false),
+        )),
+        "isWebSocket" => Some(RuntimeValue::Bool(
+            url_store()
+                .with_ref(id, |u| u.is_web_socket())
+                .unwrap_or(false),
+        )),
+        "authority" => Some(RuntimeValue::String(
+            url_store()
+                .with_ref(id, |u| u.authority())
+                .unwrap_or_default(),
+        )),
+        "withQueryParam" => {
+            let key = arg_str(args, 0);
+            let val = arg_str(args, 1);
+            Some(
+                clone_url(id)
+                    .map(|u| url_to_runtime_obj(u.with_query_param(&key, &val)))
+                    .unwrap_or(RuntimeValue::Null),
+            )
+        }
+        "removeQueryParam" => {
+            let key = arg_str(args, 0);
+            Some(
+                clone_url(id)
+                    .map(|u| url_to_runtime_obj(u.remove_query_param(&key)))
+                    .unwrap_or(RuntimeValue::Null),
+            )
+        }
+        "appendPathSegment" => {
+            let seg = arg_str(args, 0);
+            Some(
+                clone_url(id)
+                    .map(|u| url_to_runtime_obj(u.append_path_segment(&seg)))
+                    .unwrap_or(RuntimeValue::Null),
+            )
+        }
+        "stripTrackingParameters" => Some(
+            clone_url(id)
+                .map(|u| url_to_runtime_obj(u.strip_tracking_parameters()))
+                .unwrap_or(RuntimeValue::Null),
+        ),
+        "stripCredentials" => Some(
+            clone_url(id)
+                .map(|u| url_to_runtime_obj(u.strip_credentials()))
+                .unwrap_or(RuntimeValue::Null),
+        ),
+        "stripFragment" => Some(
+            clone_url(id)
+                .map(|u| url_to_runtime_obj(u.strip_fragment()))
+                .unwrap_or(RuntimeValue::Null),
+        ),
+        "canonicalize" => match url_store().with_ref(id, |u| u.canonicalize()) {
+            Some(Ok(canon)) => Some(url_to_runtime_obj(canon)),
+            _ => Some(RuntimeValue::Null),
+        },
         _ => None,
     }
 }
@@ -3198,8 +3386,15 @@ fn dispatch_url_pattern_method(
     method: &str,
     args: &[RuntimeValue],
 ) -> Option<RuntimeValue> {
-    let target = arg_str(args, 0);
-    let parsed_target = URL::parse(&target).ok();
+    let parsed_target = match args.first() {
+        Some(RuntimeValue::Object(m)) if matches!(m.get("__net_kind"), Some(RuntimeValue::String(k)) if k == "URL") =>
+        {
+            let url_id = m.get("__net_id").and_then(|v| v.as_i64()).unwrap_or(0);
+            clone_url(url_id)
+        }
+        Some(other) => URL::parse(&val_str(other)).ok(),
+        None => None,
+    };
     match method {
         "test" => {
             let matched = parsed_target
@@ -3251,12 +3446,13 @@ fn dispatch_url_template_method(
             }
         }
     }
-    let out = url_template_store()
-        .with_ref(id, |t| {
-            t.expand(&vars).map(|u| u.to_string()).unwrap_or_default()
-        })
-        .unwrap_or_default();
-    Some(RuntimeValue::String(out))
+    let expanded = url_template_store()
+        .with_ref(id, |t| t.expand(&vars).ok())
+        .flatten();
+    Some(match expanded {
+        Some(url) => url_to_runtime_obj(url),
+        None => RuntimeValue::Null,
+    })
 }
 
 fn dispatch_url_sec_method(id: i64, method: &str, args: &[RuntimeValue]) -> Option<RuntimeValue> {
@@ -3293,11 +3489,42 @@ fn dispatch_url_sec_method(id: i64, method: &str, args: &[RuntimeValue]) -> Opti
                 make_tagged("URLSecurityPolicy", id).into(),
             ))
         }
+        "allowScheme" => {
+            let scheme = arg_str(args, 0);
+            url_sec_store().with_mut(id, |p| {
+                *p = p.clone().allow_scheme(&scheme);
+            });
+            Some(RuntimeValue::Object(
+                make_tagged("URLSecurityPolicy", id).into(),
+            ))
+        }
+        "denyPrivateNetworks" => {
+            url_sec_store().with_mut(id, |p| {
+                *p = p.clone().deny_private_networks();
+            });
+            Some(RuntimeValue::Object(
+                make_tagged("URLSecurityPolicy", id).into(),
+            ))
+        }
+        "denyCredentials" => {
+            url_sec_store().with_mut(id, |p| {
+                *p = p.clone().deny_credentials();
+            });
+            Some(RuntimeValue::Object(
+                make_tagged("URLSecurityPolicy", id).into(),
+            ))
+        }
         "validate" | "check" | "isAllowed" => {
-            let target = arg_str(args, 0);
-            let res = URL::parse(&target)
-                .ok()
-                .and_then(|u| url_sec_store().with_ref(id, |p| p.validate(&u)));
+            let parsed = match args.first() {
+                Some(RuntimeValue::Object(m)) if matches!(m.get("__net_kind"), Some(RuntimeValue::String(k)) if k == "URL") =>
+                {
+                    let url_id = m.get("__net_id").and_then(|v| v.as_i64()).unwrap_or(0);
+                    url_store().with_ref(url_id, |u| u.clone())
+                }
+                Some(other) => URL::parse(&val_str(other)).ok(),
+                None => None,
+            };
+            let res = parsed.and_then(|u| url_sec_store().with_ref(id, |p| p.validate(&u)));
             let allowed = matches!(res, Some(Ok(())));
             if method == "isAllowed" {
                 Some(RuntimeValue::Bool(allowed))

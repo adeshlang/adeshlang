@@ -3165,8 +3165,59 @@ pub extern "C" fn aot_math_f64(op: i64, x: f64, y: f64) -> f64 {
         16 => x.powf(y),
         17 => x.min(y),
         18 => x.max(y),
-        _ => 0.0,
+        19 => x.log2(),
+        20 => x.sinh(),
+        21 => x.cosh(),
+        22 => x.tanh(),
+        23 => x.asinh(),
+        24 => x.acosh(),
+        25 => x.atanh(),
+        26 => x.cbrt(),
+        27 => x.hypot(y),
+        28 => x.trunc(),
+        29 => x % y,
+        _ => f64::NAN,
     }
+}
+
+fn math_gcd_i64(mut a: i64, mut b: i64) -> i64 {
+    a = a.abs();
+    b = b.abs();
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    a
+}
+
+pub extern "C" fn aot_math_gcd(a: i64, b: i64) -> i64 {
+    math_gcd_i64(a, b)
+}
+
+pub extern "C" fn aot_math_lcm(a: i64, b: i64) -> i64 {
+    if a == 0 || b == 0 {
+        return 0;
+    }
+    (a / math_gcd_i64(a, b)).saturating_mul(b).abs()
+}
+
+pub extern "C" fn aot_math_factorial(n: i64) -> i64 {
+    if n < 0 {
+        return 0;
+    }
+    let mut res = 1i64;
+    for i in 1..=n {
+        res = res.saturating_mul(i);
+    }
+    res
+}
+
+pub extern "C" fn aot_math_isqrt(n: i64) -> i64 {
+    if n <= 0 {
+        return 0;
+    }
+    (n as f64).sqrt() as i64
 }
 
 pub extern "C" fn aot_print_f64(value: f64, newline: i64) -> u64 {
