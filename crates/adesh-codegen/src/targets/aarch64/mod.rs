@@ -659,7 +659,13 @@ impl CodegenBackend for AArch64Backend {
     }
 
     fn lower_module(&mut self, module: &NativeModule) -> Result<NativeModule, CodegenError> {
-        let mut lowered = module.clone();
+        self.lower_module_owned(module.clone())
+    }
+
+    fn lower_module_owned(
+        &mut self,
+        mut lowered: NativeModule,
+    ) -> Result<NativeModule, CodegenError> {
         let reg_file = AArch64RegisterFile;
         let allocator = LinearScanAllocator::new(&reg_file);
         for func in &mut lowered.functions {

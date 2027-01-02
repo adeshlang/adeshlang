@@ -1316,7 +1316,7 @@ pub fn execute_build(config: &AotBuildConfig) -> Result<PathBuf, String> {
                         .ok_or_else(|| "LTO driver produced no object".to_string())?
                 } else {
                     let lowered = backend
-                        .lower_module(&module)
+                        .lower_module_owned(module)
                         .map_err(|e| format!("Codegen lower error: {}", e))?;
                     backend
                         .emit_object(&lowered)

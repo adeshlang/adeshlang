@@ -34,6 +34,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+// Share module signatures across functions. Nested declarations and generic
+// instances extend only their own lowering context via Rc::make_mut.
+type FunctionSignatures = HashMap<String, (Vec<HirType>, Option<HirType>)>;
+
 #[derive(Clone, Debug)]
 pub struct LoopContext {
     pub start_label: String,
@@ -426,7 +430,7 @@ pub struct FunctionLoweringContext<'a> {
     pub label_counter: u32,
     pub func_ret_type: Option<HirType>,
     pub sret_slot: Option<i32>,
-    pub fn_signatures: HashMap<String, (Vec<HirType>, Option<HirType>)>,
+    pub fn_signatures: Rc<FunctionSignatures>,
     pub variant_tags: HashMap<String, (i64, bool)>,
     /// Constructs the native backend cannot lower correctly. Shared with
     /// nested function lowering so one compile reports every problem.
@@ -2978,7 +2982,7 @@ impl<'a> FunctionLoweringContext<'a> {
             label_counter: 0,
             func_ret_type: None,
             sret_slot: None,
-            fn_signatures: HashMap::new(),
+            fn_signatures: Rc::default(),
             variant_tags: default_variant_tags(),
             diagnostics: Diagnostics::default(),
             enclosing_locals: HashSet::new(),
@@ -3029,7 +3033,7 @@ impl<'a> FunctionLoweringContext<'a> {
         module: &'a mut NativeModule,
         target: &'a TargetDescriptor,
         func_ret_type: Option<HirType>,
-        fn_signatures: HashMap<String, (Vec<HirType>, Option<HirType>)>,
+        fn_signatures: impl Into<Rc<FunctionSignatures>>,
         variant_tags: HashMap<String, (i64, bool)>,
     ) -> Self {
         let call_conv: Box<dyn CallingConvention> = match target.architecture {
@@ -3084,7 +3088,7 @@ impl<'a> FunctionLoweringContext<'a> {
             label_counter: 0,
             func_ret_type,
             sret_slot: None,
-            fn_signatures,
+            fn_signatures: fn_signatures.into(),
             variant_tags,
             diagnostics: Diagnostics::default(),
             enclosing_locals: HashSet::new(),
@@ -6523,7 +6527,7 @@ impl<'a> FunctionLoweringContext<'a> {
             .iter()
             .map(|(_, ty, _)| signature_type(ty))
             .collect();
-        sigs.insert(
+        Rc::make_mut(&mut sigs).insert(
             func.name.clone(),
             (param_tys, sig_ret_type(&func.ret_type, &func.body)),
         );
@@ -18329,7 +18333,7 @@ impl<'a> FunctionLoweringContext<'a> {
             HirExpr::Call(callee, args, type_args) => {
                 if let Some(instance) = self.generic_instance(callee, args, type_args) {
                     let signature = (instance.params, instance.ret);
-                    self.fn_signatures.insert(instance.name.clone(), signature);
+                    Rc::make_mut(&mut self.fn_signatures).insert(instance.name.clone(), signature);
                     let callee = Box::new(HirExpr::LoadVar(instance.name));
                     return self.lower_expression(&HirExpr::Call(callee, args.clone(), Vec::new()));
                 }
@@ -21569,7 +21573,7 @@ pub fn lower_hir_function_with_signatures(
         hir_func,
         module,
         target,
-        fn_signatures,
+        &Rc::new(fn_signatures.clone()),
         variant_tags,
         &HashSet::new(),
         diagnostics,
@@ -21601,7 +21605,7 @@ pub fn lower_hir_function_with_all(
         hir_func,
         module,
         target,
-        fn_signatures,
+        &Rc::new(fn_signatures.clone()),
         variant_tags,
         module_aliases,
         diagnostics,
@@ -21625,7 +21629,7 @@ fn lower_async_hir_function(
     hir_func: &HirFunction,
     module: &mut NativeModule,
     target: &TargetDescriptor,
-    fn_signatures: &HashMap<String, (Vec<HirType>, Option<HirType>)>,
+    fn_signatures: &Rc<FunctionSignatures>,
     variant_tags: &HashMap<String, (i64, bool)>,
     module_aliases: &HashSet<String>,
     diagnostics: &Diagnostics,
@@ -22273,7 +22277,7 @@ fn lower_hir_function_inner(
     hir_func: &HirFunction,
     module: &mut NativeModule,
     target: &TargetDescriptor,
-    fn_signatures: &HashMap<String, (Vec<HirType>, Option<HirType>)>,
+    fn_signatures: &Rc<FunctionSignatures>,
     variant_tags: &HashMap<String, (i64, bool)>,
     module_aliases: &HashSet<String>,
     diagnostics: &Diagnostics,
@@ -24759,6 +24763,7 @@ fn lower_hir_module_internal(
     // Nested function definitions (fn statements, extends, inline classes)
     // participate in the same signature map.
     collect_stmt_signatures(&hir.statements, &mut fn_signatures, &struct_fields);
+    let fn_signatures = Rc::new(fn_signatures);
 
     // Rest-parameter functions: name -> fixed (non-rest) param count. Call
     // sites pack extra arguments into a rest array matching the callee ABI.
@@ -25103,13 +25108,11 @@ fn lower_hir_module_internal(
         );
     }
 
-    // Filter out locally defined functions from imports
-    module
-        .imports
-        .retain(|imp| !module.functions.iter().any(|f| &f.name == imp));
+    let defined: HashSet<&str> = module.functions.iter().map(|f| f.name.as_str()).collect();
+    module.imports.retain(|imp| !defined.contains(imp.as_str()));
 
     // Scope enter/exit imports are only needed when some function kept its bracket.
-    let called: HashSet<String> = module
+    let called: HashSet<&str> = module
         .functions
         .iter()
         .flat_map(|f| f.blocks.iter())
@@ -25118,13 +25121,13 @@ fn lower_hir_module_internal(
             MachineInstruction::Call {
                 target: MachineOperand::Symbol(name),
                 ..
-            } => Some(name.clone()),
+            } if name.starts_with("adesh_rt_scope_") => Some(name.as_str()),
             _ => None,
         })
         .collect();
     module
         .imports
-        .retain(|imp| !imp.starts_with("adesh_rt_scope_") || called.contains(imp));
+        .retain(|imp| !imp.starts_with("adesh_rt_scope_") || called.contains(imp.as_str()));
 
     into_result(diagnostics, target)?;
     typed_array::omit_unused_declaration(&mut module);

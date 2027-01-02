@@ -4591,9 +4591,9 @@ impl CodegenBackend for X86_64Backend {
         // remain): re-lowering would only repeat liveness analysis and spill
         // rewriting over physical-register-only code.
         let lowered = if module.functions.iter().all(function_is_register_allocated) {
-            module.clone()
+            std::borrow::Cow::Borrowed(module)
         } else {
-            self.lower_module(module)?
+            std::borrow::Cow::Owned(self.lower_module(module)?)
         };
 
         let mut obj = AdobObject::new(self.target.clone());
@@ -5024,9 +5024,9 @@ impl CodegenBackend for X86_64Backend {
 
     fn generate_assembly(&mut self, module: &NativeModule) -> Result<String, CodegenError> {
         let lowered = if module.functions.iter().all(function_is_register_allocated) {
-            module.clone()
+            std::borrow::Cow::Borrowed(module)
         } else {
-            self.lower_module(module)?
+            std::borrow::Cow::Owned(self.lower_module(module)?)
         };
         let conv = self.calling_convention();
         Ok(asm_printer::X86_64AsmPrinter::print_module_with_conv(

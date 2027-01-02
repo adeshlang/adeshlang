@@ -228,8 +228,9 @@ impl CompilerDriver {
         let opt_level = self.config.opt_level;
         let fast_compile = self.config.fast_compile;
         let pgo = self.config.pgo.clone();
+        let functions_compiled = modules.iter().map(|m| m.functions.len()).sum::<usize>();
         let compiled: Vec<(AdobObject, usize)> = modules
-            .par_iter()
+            .into_par_iter()
             .map(|module| -> Result<(AdobObject, usize), CodegenError> {
                 let mut backend = crate::targets::create_backend(target.clone())?;
                 backend.set_opt_level(opt_level);
@@ -237,7 +238,7 @@ impl CompilerDriver {
                 if let Some((config, profile)) = &pgo {
                     backend.set_pgo(config.clone(), profile.clone())?;
                 }
-                let lowered = backend.lower_module(module)?;
+                let lowered = backend.lower_module_owned(module)?;
                 let instruction_count = lowered
                     .functions
                     .iter()
@@ -248,7 +249,7 @@ impl CompilerDriver {
                 Ok((object, instruction_count))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.stats.functions_compiled += modules.iter().map(|m| m.functions.len()).sum::<usize>();
+        self.stats.functions_compiled += functions_compiled;
         self.stats.instructions_generated += compiled.iter().map(|(_, count)| count).sum::<usize>();
         let objects: Vec<_> = compiled.into_iter().map(|(object, _)| object).collect();
         self.stats.objects_emitted += objects.len();
