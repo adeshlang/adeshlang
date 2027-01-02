@@ -217,3 +217,47 @@ fn densely_relocated_text_matches_serial_layout() {
     assert_eq!(reference, link(2));
     assert_eq!(reference, link(7));
 }
+
+#[test]
+fn large_archive_skips_unused_payload_and_matches_preloaded_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = program(dir.path());
+    let output = dir.path().join("out");
+    let mut archive = std::fs::read(&inputs[1]).unwrap();
+    // Append an unreferenced member without changing existing index offsets.
+    let unused = 4 * 1024 * 1024;
+    let header = format!(
+        "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+        "unused.o/", 0, 0, 0, 100644, unused
+    );
+    assert_eq!(header.len(), 60);
+    archive.extend_from_slice(header.as_bytes());
+    archive.resize(archive.len() + unused, 0);
+    std::fs::write(&inputs[1], &archive).unwrap();
+
+    let mut settings = config(&output);
+    settings.threads = Some(1);
+    // Linux exposes bytes read by this thread separately from other tests.
+    #[cfg(target_os = "linux")]
+    fn bytes_read() -> Option<u64> {
+        std::fs::read_to_string("/proc/thread-self/io")
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("rchar: ")?.parse().ok())
+    }
+    #[cfg(target_os = "linux")]
+    let before = bytes_read();
+    Linker::link(&inputs, settings.clone()).unwrap();
+    #[cfg(target_os = "linux")]
+    if let (Some(start), Some(end)) = (before, bytes_read()) {
+        assert!(end - start < unused as u64, "read {} bytes", end - start);
+    }
+    let expected = std::fs::read(&output).unwrap();
+    for threads in [2, 8] {
+        settings.threads = Some(threads);
+        Linker::link(&inputs, settings.clone()).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), expected);
+    }
+    Linker::link_preloaded(&inputs, vec![(inputs[1].clone(), archive)], settings).unwrap();
+    assert_eq!(std::fs::read(&output).unwrap(), expected);
+}

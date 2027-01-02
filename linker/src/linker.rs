@@ -1,6 +1,7 @@
 //! Central Linker pipeline driver and orchestrator.
 
 use crate::archive::Archive;
+use crate::archive::source::{ArchiveFile, InputFile, Member, Source};
 use crate::config::{BuildIdStyle, LinkConfig, LtoMode};
 use crate::context::LinkContext;
 use crate::debug::DebugProcessor;
@@ -54,11 +55,11 @@ pub(crate) const NEEDS_C_LIBRARY: &str = "undefined symbol(s) in static link";
 /// An input file after it was read.
 enum Input<'a> {
     Object(Box<crate::object::ObjectFile>),
-    Archive(Archive<Cow<'a, [u8]>>),
+    Archive(Archive<Member<'a>>),
 }
 
-fn read_input(path: &Path) -> LinkResult<Vec<u8>> {
-    std::fs::read(path).map_err(|e| {
+fn read_input(path: &Path, incremental: bool) -> LinkResult<InputFile> {
+    InputFile::open(path, incremental).map_err(|e| {
         LinkError::new(
             ErrorCode::IoError,
             format!("cannot read file `{}`: {}", path.display(), e),
@@ -66,15 +67,32 @@ fn read_input(path: &Path) -> LinkResult<Vec<u8>> {
     })
 }
 
+fn file_archive(
+    path: &Path,
+    file: &std::sync::Arc<ArchiveFile>,
+    target: &crate::target::Target,
+) -> LinkResult<Archive<Member<'static>>> {
+    Archive::parse_members(Source::File(file), path, target, |start, len| {
+        Member::File(file.clone(), start, len)
+    })
+}
+
 fn parse_input<'a>(
     path: &Path,
-    bytes: &'a [u8],
+    input: &'a InputFile,
     target: &crate::target::Target,
     file_index: usize,
 ) -> LinkResult<Input<'a>> {
-    if bytes.starts_with(b"!<arch>\n") {
-        return Archive::parse_members(bytes, path, target, Cow::Borrowed).map(Input::Archive);
-    }
+    let bytes = match input {
+        InputFile::Archive(file) => return file_archive(path, file, target).map(Input::Archive),
+        InputFile::Bytes(bytes) if input.is_archive() => {
+            return Archive::parse_members(Source::Bytes(bytes), path, target, |start, len| {
+                Member::Memory(Cow::Borrowed(&bytes[start..start + len]))
+            })
+            .map(Input::Archive);
+        }
+        InputFile::Bytes(bytes) => bytes.as_slice(),
+    };
     if bytes.starts_with(adesh_object::bundle::BUNDLE_MAGIC) {
         let bundle = adesh_object::bundle::AdobBundle::read(bytes).map_err(|e| {
             LinkError::new(
@@ -214,8 +232,8 @@ impl Linker {
         let mut unreadable = None;
         for path in input_paths {
             let bytes = match preloaded.iter().position(|(p, _)| p == path) {
-                Some(index) => Ok(preloaded.swap_remove(index).1),
-                None => read_input(path),
+                Some(index) => Ok(InputFile::Bytes(preloaded.swap_remove(index).1)),
+                None => read_input(path, ctx.config.incremental),
             };
             match bytes {
                 Ok(bytes) => inputs.push((path.as_path(), bytes)),
@@ -225,8 +243,17 @@ impl Linker {
                 }
             }
         }
-        let mut cache = if unreadable.is_none() {
-            crate::incremental::OutputCache::new(&ctx.config, &inputs, dynamic_if_needed)
+        let mut cache = if unreadable.is_none() && ctx.config.incremental {
+            let cache_inputs = inputs
+                .iter()
+                .map(|(path, input)| match input {
+                    InputFile::Bytes(bytes) => Some((*path, bytes.as_slice())),
+                    InputFile::Archive(_) => None,
+                })
+                .collect::<Option<Vec<_>>>();
+            cache_inputs.and_then(|files| {
+                crate::incremental::OutputCache::new(&ctx.config, &files, dynamic_if_needed)
+            })
         } else {
             None
         };
@@ -236,10 +263,10 @@ impl Linker {
             .iter()
             .map(|(path, bytes)| {
                 let index = file_index;
-                if !bytes.starts_with(b"!<arch>\n") {
+                if !bytes.is_archive() {
                     file_index += 1;
                 }
-                (*path, bytes.as_slice(), index)
+                (*path, bytes, index)
             })
             .collect();
         let parsed = crate::parallel::map(&numbered, |&(path, bytes, index)| {
@@ -356,15 +383,22 @@ impl Linker {
                 if !tried.insert(p.clone()) {
                     continue;
                 }
-                if let Ok(bytes) = std::fs::read(&p)
-                    && bytes.starts_with(b"!<arch>\n")
-                    && let Ok(archive) =
-                        Archive::parse_members(&bytes, &p, &ctx.config.target, |data| {
-                            Cow::Owned(data.to_vec())
-                        })
-                {
-                    if let Some(cache) = &mut cache {
-                        cache.add_library(&p, &bytes);
+                let Ok(input) = InputFile::open(&p, ctx.config.incremental) else {
+                    continue;
+                };
+                let archive = match &input {
+                    InputFile::Archive(file) => file_archive(&p, file, &ctx.config.target),
+                    InputFile::Bytes(bytes) if input.is_archive() => Archive::parse_members(
+                        Source::Bytes(bytes),
+                        &p,
+                        &ctx.config.target,
+                        |start, len| Member::Memory(Cow::Owned(bytes[start..start + len].to_vec())),
+                    ),
+                    _ => continue,
+                };
+                if let Ok(archive) = archive {
+                    if let (Some(cache), InputFile::Bytes(bytes)) = (&mut cache, &input) {
+                        cache.add_library(&p, bytes);
                     }
                     archives.push(archive);
                     found = true;
