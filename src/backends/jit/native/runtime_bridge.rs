@@ -635,7 +635,7 @@ impl JitCallback {
     }
 }
 
-/// The function that `raw` is: a closure, or the address of a function's name.
+// The function that `raw` is: a closure, or the address of a function's name.
 thread_local! {
     static JIT_CALLBACK_TABLE: RefCell<FastMap<u32, u64>> = RefCell::new(FastMap::default());
     static JIT_CALLBACK_NEXT: RefCell<u32> = const { RefCell::new(1) };

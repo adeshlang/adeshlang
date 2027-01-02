@@ -1829,6 +1829,29 @@ pub fn get_string_val(handle: u64) -> Option<String> {
     .flatten()
 }
 
+fn path_text_from_value(value: &RuntimeValue) -> Option<String> {
+    match value {
+        RuntimeValue::String(text) => Some(text.clone()),
+        RuntimeValue::Ref(inner) => path_text_from_value(inner),
+        RuntimeValue::Instance(instance) => path_text_from_value(&instance.fields()),
+        RuntimeValue::Object(fields) => {
+            for key in ["_raw", "_path"] {
+                if let Some(RuntimeValue::String(text)) = fields.get(key) {
+                    return Some(text.clone());
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// A filesystem path from a string or from a `Path` object (`_raw` / `_path`).
+/// The interpreter `fs` helpers already accept both.
+pub fn fs_path_arg(handle: u64) -> Option<String> {
+    path_text_from_value(&unpack_aot_arg(handle)).or_else(|| get_string_val(handle))
+}
+
 /// Addresses below this are treated as plain integer ABI words, never as C
 /// strings. Real AOT `.rodata` / heap `CString` pointers sit well above 1 MiB
 /// on desktop OS loaders; values such as `0x20000` must not be dereferenced
@@ -6069,7 +6092,7 @@ pub extern "C" fn adesh_value_to_string(value: u64) -> *mut c_char {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_read(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Null),
     };
@@ -6081,7 +6104,7 @@ pub extern "C" fn aot_fs_read(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_write(path_val: u64, content_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6097,7 +6120,7 @@ pub extern "C" fn aot_fs_write(path_val: u64, content_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_exists(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6106,7 +6129,7 @@ pub extern "C" fn aot_fs_exists(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_is_file(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6115,7 +6138,7 @@ pub extern "C" fn aot_fs_is_file(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_is_dir(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6124,7 +6147,7 @@ pub extern "C" fn aot_fs_is_dir(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_mkdir(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6136,7 +6159,7 @@ pub extern "C" fn aot_fs_mkdir(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_delete(path_val: u64) -> u64 {
-    let path = match get_string_val(path_val) {
+    let path = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6151,11 +6174,11 @@ pub extern "C" fn aot_fs_delete(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_copy(src_val: u64, dst_val: u64) -> u64 {
-    let src = match get_string_val(src_val) {
+    let src = match fs_path_arg(src_val) {
         Some(s) => s,
         None => return aot_store_value(RuntimeValue::Null),
     };
-    let dst = match get_string_val(dst_val) {
+    let dst = match fs_path_arg(dst_val) {
         Some(d) => d,
         None => return aot_store_value(RuntimeValue::Null),
     };
@@ -6167,11 +6190,11 @@ pub extern "C" fn aot_fs_copy(src_val: u64, dst_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_move(src_val: u64, dst_val: u64) -> u64 {
-    let src = match get_string_val(src_val) {
+    let src = match fs_path_arg(src_val) {
         Some(s) => s,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
-    let dst = match get_string_val(dst_val) {
+    let dst = match fs_path_arg(dst_val) {
         Some(d) => d,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -6196,7 +6219,7 @@ pub unsafe extern "C" fn aot_fs_path_join(args_ptr: *const u64, arg_count: usize
         let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
         let mut path = std::path::PathBuf::new();
         for &arg in args {
-            if let Some(s) = get_string_val(arg) {
+            if let Some(s) = fs_path_arg(arg) {
                 path.push(s);
             }
         }
@@ -6206,7 +6229,7 @@ pub unsafe extern "C" fn aot_fs_path_join(args_ptr: *const u64, arg_count: usize
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_path_basename(path_val: u64) -> u64 {
-    let path_str = match get_string_val(path_val) {
+    let path_str = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::String(String::new())),
     };
@@ -6220,7 +6243,7 @@ pub extern "C" fn aot_fs_path_basename(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_path_dirname(path_val: u64) -> u64 {
-    let path_str = match get_string_val(path_val) {
+    let path_str = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::String(String::new())),
     };
@@ -6238,7 +6261,7 @@ pub extern "C" fn aot_fs_path_dirname(path_val: u64) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn aot_fs_path_extname(path_val: u64) -> u64 {
-    let path_str = match get_string_val(path_val) {
+    let path_str = match fs_path_arg(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::String(String::new())),
     };
@@ -6395,6 +6418,13 @@ pub extern "C" fn aot_typeof(handle: u64) -> *const c_char {
         "struct" => c"struct".as_ptr(),
         "function" => c"function".as_ptr(),
         "null" => c"null".as_ptr(),
+        "VecDeque" => c"VecDeque".as_ptr(),
+        "HashSet" => c"HashSet".as_ptr(),
+        "BTreeMap" => c"BTreeMap".as_ptr(),
+        "BinaryHeap" => c"BinaryHeap".as_ptr(),
+        "PriorityQueue" => c"PriorityQueue".as_ptr(),
+        "BitSet" => c"BitSet".as_ptr(),
+        "RingBuffer" => c"RingBuffer".as_ptr(),
         _ => c"unknown".as_ptr(),
     }
 }

@@ -906,9 +906,9 @@ const FLOAT_MATH: &[(&str, &str, i64)] = &[
     ("trunc", "math.trunc", 28),
     ("fmod", "math.fmod", 29),
     ("degToRad", "math.degToRad", FLOAT_DEG),
-    ("degrees", "math.degrees", FLOAT_DEG),
+    ("degrees", "math.degrees", FLOAT_RAD),
     ("radToDeg", "math.radToDeg", FLOAT_RAD),
-    ("radians", "math.radians", FLOAT_RAD),
+    ("radians", "math.radians", FLOAT_DEG),
     ("lerp", "math.lerp", FLOAT_LERP),
     // These have the type of their arguments.
     ("abs", "math.abs", FLOAT_ABS),
@@ -9647,13 +9647,20 @@ impl<'a> FunctionLoweringContext<'a> {
 
     fn lower_math_int_arg(&mut self, arg: &HirExpr) -> VirtualRegister {
         let value = self.lower_expression(arg);
-        if self.func.vreg_class(value) != RegisterClass::Float {
+        let number = if self.func.vreg_class(value) == RegisterClass::Float {
+            value
+        } else if self.is_guaranteed_raw_int(arg) {
             return value;
-        }
+        } else {
+            // An untyped or `Any` argument is a boxed runtime word. Convert the
+            // numeric payload the way the stdlib `expect_num` path does, instead
+            // of passing the handle bits to the raw `i64` helper.
+            self.numeric_operand_to_float(arg, value, false)
+        };
         let out = self.func.alloc_vreg();
         self.emit(MachineInstruction::FCvtFloatToInt {
             dst: MachineOperand::Register(MachineRegister::Virtual(out)),
-            src: MachineOperand::Register(MachineRegister::Virtual(value)),
+            src: MachineOperand::Register(MachineRegister::Virtual(number)),
             is_f64: true,
             is_signed: true,
         });

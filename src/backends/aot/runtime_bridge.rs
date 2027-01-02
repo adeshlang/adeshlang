@@ -830,7 +830,43 @@ fn handle_to_ast_arg(arg_handle: u64) -> Value {
     if let Some(closure) = function_word(&rv) {
         return native_closure_ast_value(closure);
     }
+    // NativeFn stdlib calls need the instance fields. The display conversion
+    // turns a class object into an error value, and `fs` then rejects a Path.
+    if let Some(fields) = class_instance_fields(&rv) {
+        return class_fields_to_ast_object(&fields);
+    }
     runtime_value_to_ast_value(&rv)
+}
+
+fn class_instance_fields(
+    rv: &RuntimeValue,
+) -> Option<crate::utils::collections::ObjectMap<RuntimeValue>> {
+    match rv {
+        RuntimeValue::Object(fields)
+            if crate::backends::common::builtins::class_of(fields).is_some() =>
+        {
+            Some(fields.clone())
+        }
+        RuntimeValue::Instance(instance) => match instance.read() {
+            RuntimeValue::Object(fields)
+                if crate::backends::common::builtins::class_of(&fields).is_some() =>
+            {
+                Some(fields)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn class_fields_to_ast_object(
+    fields: &crate::utils::collections::ObjectMap<RuntimeValue>,
+) -> Value {
+    let mut map = crate::utils::collections::ObjectMap::default();
+    for (key, value) in fields.iter() {
+        map.insert(key.clone(), runtime_value_to_ast_value(value));
+    }
+    Value::Object(std::sync::Arc::new(map))
 }
 
 fn native_closure_ast_value(closure_ptr: u64) -> Value {
@@ -3180,15 +3216,19 @@ pub extern "C" fn aot_math_f64(op: i64, x: f64, y: f64) -> f64 {
     }
 }
 
-fn math_gcd_i64(mut a: i64, mut b: i64) -> i64 {
-    a = a.abs();
-    b = b.abs();
+fn math_gcd_u128(a: i64, b: i64) -> u128 {
+    let mut a = (a as i128).unsigned_abs();
+    let mut b = (b as i128).unsigned_abs();
     while b != 0 {
         let t = b;
         b = a % b;
         a = t;
     }
     a
+}
+
+fn math_gcd_i64(a: i64, b: i64) -> i64 {
+    math_gcd_u128(a, b).min(i64::MAX as u128) as i64
 }
 
 pub extern "C" fn aot_math_gcd(a: i64, b: i64) -> i64 {
@@ -3199,7 +3239,9 @@ pub extern "C" fn aot_math_lcm(a: i64, b: i64) -> i64 {
     if a == 0 || b == 0 {
         return 0;
     }
-    (a / math_gcd_i64(a, b)).saturating_mul(b).abs()
+    let gcd = math_gcd_u128(a, b);
+    let lcm = ((a as i128).unsigned_abs() / gcd) * (b as i128).unsigned_abs();
+    lcm.min(i64::MAX as u128) as i64
 }
 
 pub extern "C" fn aot_math_factorial(n: i64) -> i64 {
@@ -3207,8 +3249,13 @@ pub extern "C" fn aot_math_factorial(n: i64) -> i64 {
         return 0;
     }
     let mut res = 1i64;
-    for i in 1..=n {
+    let mut i = 1i64;
+    while i <= n {
         res = res.saturating_mul(i);
+        if res == i64::MAX {
+            return res;
+        }
+        i += 1;
     }
     res
 }
@@ -3637,8 +3684,12 @@ fn get_string_value(val: u64) -> Option<String> {
     }
 }
 
+fn get_fs_path(val: u64) -> Option<String> {
+    adesh_runtime::fs_path_arg(val).or_else(|| get_string_value(val))
+}
+
 pub extern "C" fn aot_fs_read(path_val: u64) -> u64 {
-    let path = match get_string_value(path_val) {
+    let path = match get_fs_path(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Null),
     };
@@ -3649,7 +3700,7 @@ pub extern "C" fn aot_fs_read(path_val: u64) -> u64 {
 }
 
 pub extern "C" fn aot_fs_write(path_val: u64, content_val: u64) -> u64 {
-    let path = match get_string_value(path_val) {
+    let path = match get_fs_path(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -3664,7 +3715,7 @@ pub extern "C" fn aot_fs_write(path_val: u64, content_val: u64) -> u64 {
 }
 
 pub extern "C" fn aot_fs_exists(path_val: u64) -> u64 {
-    let path = match get_string_value(path_val) {
+    let path = match get_fs_path(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -3673,7 +3724,7 @@ pub extern "C" fn aot_fs_exists(path_val: u64) -> u64 {
 }
 
 pub extern "C" fn aot_fs_is_file(path_val: u64) -> u64 {
-    let path = match get_string_value(path_val) {
+    let path = match get_fs_path(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -3682,7 +3733,7 @@ pub extern "C" fn aot_fs_is_file(path_val: u64) -> u64 {
 }
 
 pub extern "C" fn aot_fs_is_dir(path_val: u64) -> u64 {
-    let path = match get_string_value(path_val) {
+    let path = match get_fs_path(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -3691,7 +3742,7 @@ pub extern "C" fn aot_fs_is_dir(path_val: u64) -> u64 {
 }
 
 pub extern "C" fn aot_fs_mkdir(path_val: u64) -> u64 {
-    let path = match get_string_value(path_val) {
+    let path = match get_fs_path(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -3702,11 +3753,11 @@ pub extern "C" fn aot_fs_mkdir(path_val: u64) -> u64 {
 }
 
 pub extern "C" fn aot_fs_copy(src_val: u64, dst_val: u64) -> u64 {
-    let src = match get_string_value(src_val) {
+    let src = match get_fs_path(src_val) {
         Some(s) => s,
         None => return aot_store_value(RuntimeValue::Null),
     };
-    let dst = match get_string_value(dst_val) {
+    let dst = match get_fs_path(dst_val) {
         Some(d) => d,
         None => return aot_store_value(RuntimeValue::Null),
     };
@@ -3717,11 +3768,11 @@ pub extern "C" fn aot_fs_copy(src_val: u64, dst_val: u64) -> u64 {
 }
 
 pub extern "C" fn aot_fs_move(src_val: u64, dst_val: u64) -> u64 {
-    let src = match get_string_value(src_val) {
+    let src = match get_fs_path(src_val) {
         Some(s) => s,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
-    let dst = match get_string_value(dst_val) {
+    let dst = match get_fs_path(dst_val) {
         Some(d) => d,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -3732,7 +3783,7 @@ pub extern "C" fn aot_fs_move(src_val: u64, dst_val: u64) -> u64 {
 }
 
 pub extern "C" fn aot_fs_delete(path_val: u64) -> u64 {
-    let path = match get_string_value(path_val) {
+    let path = match get_fs_path(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::Bool(false)),
     };
@@ -3752,7 +3803,7 @@ pub unsafe extern "C" fn aot_fs_path_join(args_ptr: *const u64, arg_count: usize
     let args = unsafe { std::slice::from_raw_parts(args_ptr, arg_count) };
     let mut path = std::path::PathBuf::new();
     for &arg in args {
-        if let Some(s) = get_string_value(arg) {
+        if let Some(s) = get_fs_path(arg) {
             path.push(s);
         }
     }
@@ -3760,7 +3811,7 @@ pub unsafe extern "C" fn aot_fs_path_join(args_ptr: *const u64, arg_count: usize
 }
 
 pub extern "C" fn aot_fs_path_basename(path_val: u64) -> u64 {
-    let path_str = match get_string_value(path_val) {
+    let path_str = match get_fs_path(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::String(String::new())),
     };
@@ -3773,7 +3824,7 @@ pub extern "C" fn aot_fs_path_basename(path_val: u64) -> u64 {
 }
 
 pub extern "C" fn aot_fs_path_dirname(path_val: u64) -> u64 {
-    let path_str = match get_string_value(path_val) {
+    let path_str = match get_fs_path(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::String(String::new())),
     };
@@ -3789,7 +3840,7 @@ pub extern "C" fn aot_fs_path_dirname(path_val: u64) -> u64 {
 }
 
 pub extern "C" fn aot_fs_path_extname(path_val: u64) -> u64 {
-    let path_str = match get_string_value(path_val) {
+    let path_str = match get_fs_path(path_val) {
         Some(p) => p,
         None => return aot_store_value(RuntimeValue::String(String::new())),
     };

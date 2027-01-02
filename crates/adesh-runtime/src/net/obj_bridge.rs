@@ -652,7 +652,7 @@ pub fn build_http_module() -> RuntimeValue {
     );
     ver.insert(
         "HTTP_2_0".to_string(),
-        RuntimeValue::String("HTTP/2".to_string()),
+        RuntimeValue::String("HTTP/2.0".to_string()),
     );
     ver.insert(
         "HTTP_3".to_string(),
@@ -660,7 +660,7 @@ pub fn build_http_module() -> RuntimeValue {
     );
     ver.insert(
         "HTTP_3_0".to_string(),
-        RuntimeValue::String("HTTP/3".to_string()),
+        RuntimeValue::String("HTTP/3.0".to_string()),
     );
     m.insert("HttpVersion".to_string(), RuntimeValue::Object(ver.into()));
 
@@ -3144,7 +3144,10 @@ pub fn dispatch_method(
                     name.as_str(),
                     "GET" | "HEAD" | "OPTIONS" | "PUT" | "DELETE" | "TRACE"
                 ))),
-                "isCacheable" => Some(RuntimeValue::Bool(matches!(name.as_str(), "GET" | "HEAD"))),
+                "isCacheable" => Some(RuntimeValue::Bool(matches!(
+                    name.as_str(),
+                    "GET" | "HEAD" | "POST"
+                ))),
                 "isStandard" => Some(RuntimeValue::Bool(matches!(
                     name.as_str(),
                     "GET"

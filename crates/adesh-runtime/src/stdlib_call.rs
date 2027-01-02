@@ -78,10 +78,10 @@ fn read_dotenv(path: &str) -> Result<Vec<(String, String)>, String> {
                 .replace("\\r", "\r");
         } else if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
             value = value[1..value.len() - 1].to_string();
-        } else if let Some(hash) = value.find('#') {
-            if value[..hash].ends_with(' ') {
-                value = value[..hash].trim_end().to_string();
-            }
+        } else if let Some(hash) = value.find('#')
+            && value[..hash].ends_with(' ')
+        {
+            value = value[..hash].trim_end().to_string();
         }
         out.push((key.to_string(), value));
     }

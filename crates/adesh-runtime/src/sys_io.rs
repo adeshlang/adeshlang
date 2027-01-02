@@ -480,6 +480,7 @@ fn release_managed_process(handle: u64) -> bool {
         let _ = child.kill();
         let _ = child.wait();
     }
+    take_captured_stdio(handle);
     let had_exited = take_exited_process(handle).is_some();
     let had_entry = had_live || had_exited;
     trace_process_release(handle, had_entry);

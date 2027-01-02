@@ -1617,10 +1617,8 @@ fn collections_btreemap_new(
             "keys".to_string(),
             Value::Function(NativeFn(Arc::new(move |_env, _args| {
                 let guard = st_keys.lock().unwrap();
-                let mut keys: std::vec::Vec<String> =
-                    guard.iter().map(|(k, _v)| k.clone()).collect();
-                keys.sort();
-                let keys_arr: std::vec::Vec<Value> = keys.into_iter().map(Value::Str).collect();
+                let keys_arr: std::vec::Vec<Value> =
+                    guard.iter().map(|(k, _v)| Value::Str(k.clone())).collect();
                 Ok(Value::Array(keys_arr))
             }))),
         );
@@ -1630,10 +1628,8 @@ fn collections_btreemap_new(
             "values".to_string(),
             Value::Function(NativeFn(Arc::new(move |_env, _args| {
                 let guard = st_vals.lock().unwrap();
-                let mut pairs: std::vec::Vec<(String, Value)> =
-                    guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                pairs.sort_by(|a, b| a.0.cmp(&b.0));
-                let vals_arr: std::vec::Vec<Value> = pairs.into_iter().map(|(_, v)| v).collect();
+                let vals_arr: std::vec::Vec<Value> =
+                    guard.iter().map(|(_k, v)| v.clone()).collect();
                 Ok(Value::Array(vals_arr))
             }))),
         );
@@ -1641,12 +1637,9 @@ fn collections_btreemap_new(
         let st_entries = state.clone();
         let entries_fn = Value::Function(NativeFn(Arc::new(move |_env, _args| {
             let guard = st_entries.lock().unwrap();
-            let mut pairs: std::vec::Vec<(String, Value)> =
-                guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            pairs.sort_by(|a, b| a.0.cmp(&b.0));
-            let entries: std::vec::Vec<Value> = pairs
-                .into_iter()
-                .map(|(k, v)| Value::Array(vec![Value::Str(k), v]))
+            let entries: std::vec::Vec<Value> = guard
+                .iter()
+                .map(|(k, v)| Value::Array(vec![Value::Str(k.clone()), v.clone()]))
                 .collect();
             Ok(Value::Array(entries))
         })));
@@ -1825,8 +1818,7 @@ fn collections_btreeset_new(
         let st_vals = state.clone();
         let values_fn = Value::Function(NativeFn(Arc::new(move |_env, _args| {
             let guard = st_vals.lock().unwrap();
-            let mut items: std::vec::Vec<String> = guard.iter().cloned().collect();
-            items.sort();
+            let items: std::vec::Vec<String> = guard.iter().cloned().collect();
             Ok(Value::Array(items.into_iter().map(Value::Str).collect()))
         })));
         methods.insert("values".to_string(), values_fn.clone());
