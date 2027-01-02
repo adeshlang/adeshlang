@@ -587,17 +587,29 @@ impl StandardHostSymbolResolver {
             ("envRemove", adesh_runtime::envRemove as *const u8),
             ("envUnset", adesh_runtime::envUnset as *const u8),
             ("path_sep", adesh_runtime::path_sep as *const u8),
-            ("path_is_windows", adesh_runtime::path_is_windows as *const u8),
+            (
+                "path_is_windows",
+                adesh_runtime::path_is_windows as *const u8,
+            ),
             ("path_current", adesh_runtime::path_current as *const u8),
             ("path_home", adesh_runtime::path_home as *const u8),
             ("path_temp", adesh_runtime::path_temp as *const u8),
-            ("path_executable", adesh_runtime::path_executable as *const u8),
+            (
+                "path_executable",
+                adesh_runtime::path_executable as *const u8,
+            ),
             (
                 "path_canonicalize",
                 adesh_runtime::path_canonicalize as *const u8,
             ),
-            ("io_stdout_write", adesh_runtime::io_stdout_write as *const u8),
-            ("io_stderr_write", adesh_runtime::io_stderr_write as *const u8),
+            (
+                "io_stdout_write",
+                adesh_runtime::io_stdout_write as *const u8,
+            ),
+            (
+                "io_stderr_write",
+                adesh_runtime::io_stderr_write as *const u8,
+            ),
             (
                 "io_stdin_readline",
                 adesh_runtime::io_stdin_readline as *const u8,
@@ -611,7 +623,10 @@ impl StandardHostSymbolResolver {
                 "io_unpack_number",
                 adesh_runtime::io_unpack_number as *const u8,
             ),
-            ("io_bytes_concat", adesh_runtime::io_bytes_concat as *const u8),
+            (
+                "io_bytes_concat",
+                adesh_runtime::io_bytes_concat as *const u8,
+            ),
             ("io_slice_bytes", adesh_runtime::io_slice_bytes as *const u8),
             ("io_utf8_encode", adesh_runtime::io_utf8_encode as *const u8),
             ("io_utf8_decode", adesh_runtime::io_utf8_decode as *const u8),

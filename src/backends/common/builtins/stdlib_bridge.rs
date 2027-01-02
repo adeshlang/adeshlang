@@ -223,8 +223,7 @@ fn call_namespace_member(
                 .iter()
                 .map(crate::backends::common::builtins::net_bridge::core_rv_to_adesh_rv)
                 .collect();
-            let result =
-                adesh_runtime::net::obj_bridge::invoke_named_callable(cname, &adesh_args);
+            let result = adesh_runtime::net::obj_bridge::invoke_named_callable(cname, &adesh_args);
             Some(Ok(adesh_runtime_to_ast(&result)))
         }
         _ => None,

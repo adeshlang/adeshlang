@@ -1305,11 +1305,13 @@ fn stdlib_call_spec(
             args: &[Int],
             ret: R::Int,
         }),
-        (NativeStdlibModule::Thread, "disarm_watchdog" | "disarmWatchdog") => Some(StdlibCallSpec {
-            symbol: "adesh_thread_disarm_watchdog",
-            args: &[],
-            ret: R::Int,
-        }),
+        (NativeStdlibModule::Thread, "disarm_watchdog" | "disarmWatchdog") => {
+            Some(StdlibCallSpec {
+                symbol: "adesh_thread_disarm_watchdog",
+                args: &[],
+                ret: R::Int,
+            })
+        }
         // Phase 20: std::async
         (NativeStdlibModule::Async, "sleep_ms" | "sleepMs" | "sleep") => Some(StdlibCallSpec {
             symbol: "adesh_std_async_sleep_ms",

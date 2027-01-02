@@ -1,7 +1,7 @@
 //! C ABI environment helpers the shipped `Env.adesh` class library calls.
 
-use crate::{RuntimeValue, aot_store_value};
 use crate::stream_io::arg_to_string;
+use crate::{RuntimeValue, aot_store_value};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn envGet(name: u64, default: u64) -> u64 {

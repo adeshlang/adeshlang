@@ -93,9 +93,7 @@ pub(crate) fn runtime_args_join(args: &[RuntimeValue]) -> RuntimeValue {
             _ => None,
         })
         .unwrap_or_else(|| " ".to_string());
-    RuntimeValue::String(
-        crate::execution::runtime::get_program_args().join(&sep),
-    )
+    RuntimeValue::String(crate::execution::runtime::get_program_args().join(&sep))
 }
 
 /// argsIndexOf(value) - Finds index of a program argument

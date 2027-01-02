@@ -959,9 +959,9 @@ pub(crate) fn runtime_await(args: &[RuntimeValue]) -> RuntimeValue {
             crate::parsing::ast::Value::Str(s) => RuntimeValue::String(s),
             crate::parsing::ast::Value::I64(n) => RuntimeValue::Int(n),
             crate::parsing::ast::Value::Promise(id) => RuntimeValue::Promise(id),
-            other => crate::backends::common::builtins::stdlib_bridge::ast_val_to_runtime_val(
-                &other,
-            ),
+            other => {
+                crate::backends::common::builtins::stdlib_bridge::ast_val_to_runtime_val(&other)
+            }
         };
     }
 

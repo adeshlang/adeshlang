@@ -58,11 +58,7 @@ fn class_stdlib(path: &str) -> Option<(&'static str, &'static str, &'static str)
     // Lowercase `std:` spellings are the Phase 19.7 C ABI modules.
     if path.starts_with("std:") || path.starts_with("std::") {
         return match raw {
-            "Path" => Some((
-                "Path",
-                include_str!("../stdlib/Path.adesh"),
-                "Path",
-            )),
+            "Path" => Some(("Path", include_str!("../stdlib/Path.adesh"), "Path")),
             "IO" => Some(("IO", include_str!("../stdlib/IO.adesh"), "IO")),
             "Env" => Some(("Env", include_str!("../stdlib/Env.adesh"), "Env")),
             "Time" => Some(("Time", include_str!("../stdlib/Time.adesh"), "Time")),
@@ -310,9 +306,8 @@ impl Linker {
     }
 
     fn load_class_stdlib(&mut self, path: &str) -> Result<usize, String> {
-        let (key, source, facade) = class_stdlib(path).ok_or_else(|| {
-            format!("'{path}' is not a class standard library module")
-        })?;
+        let (key, source, facade) = class_stdlib(path)
+            .ok_or_else(|| format!("'{path}' is not a class standard library module"))?;
         let file = PathBuf::from(format!("/__adesh_stdlib__/{key}.adesh"));
         if let Some(id) = self.paths.get(&file) {
             return Ok(*id);

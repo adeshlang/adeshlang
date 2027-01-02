@@ -1097,13 +1097,8 @@ fn lower_expr_parts(
                 }
                 BinOp::Mul => {
                     if ctx.big_values.contains(&left_val) || ctx.big_values.contains(&right_val) {
-                        let result = emit_dynamic_operation(
-                            lir,
-                            func,
-                            ctx,
-                            "mul",
-                            [left_val, right_val],
-                        )?;
+                        let result =
+                            emit_dynamic_operation(lir, func, ctx, "mul", [left_val, right_val])?;
                         ctx.big_values.insert(result);
                         return Ok(result);
                     }

@@ -54,8 +54,8 @@ fn executable_name() -> String {
 }
 
 fn read_dotenv(path: &str) -> Result<Vec<(String, String)>, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|_| format!("failed to read .env at {path}"))?;
+    let text =
+        std::fs::read_to_string(path).map_err(|_| format!("failed to read .env at {path}"))?;
     let mut out = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
@@ -67,11 +67,7 @@ fn read_dotenv(path: &str) -> Result<Vec<(String, String)>, String> {
             continue;
         };
         let key = key.trim();
-        if key.is_empty()
-            || !key
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             continue;
         }
         let mut value = value.trim().to_string();
@@ -165,8 +161,8 @@ fn env_runtime_load(args: &[u64]) -> u64 {
     };
     let mut loaded = 0i64;
     for (key, value) in entries {
-        let present = crate::env_builtins::overlay_get(&key).is_some()
-            || std::env::var(&key).is_ok();
+        let present =
+            crate::env_builtins::overlay_get(&key).is_some() || std::env::var(&key).is_ok();
         if overwrite || !present {
             crate::env_builtins::overlay_set(key, Some(value));
             loaded += 1;
@@ -259,14 +255,10 @@ fn dispatch(name: &str, args: &[u64]) -> u64 {
         }
         "processReadStdout" => crate::processReadStdout(int_arg(arg(args, 0)) as u64),
         "processReadStderr" => crate::processReadStderr(int_arg(arg(args, 0)) as u64),
-        "processWriteStdin" => {
-            crate::processWriteStdin(int_arg(arg(args, 0)) as u64, arg(args, 1))
-        }
+        "processWriteStdin" => crate::processWriteStdin(int_arg(arg(args, 0)) as u64, arg(args, 1)),
         "processWriteLine" => crate::processWriteLine(int_arg(arg(args, 0)) as u64, arg(args, 1)),
         "processReadLine" => crate::processReadLine(int_arg(arg(args, 0)) as u64),
-        "processReadBytes" => {
-            crate::processReadBytes(int_arg(arg(args, 0)) as u64, arg(args, 1))
-        }
+        "processReadBytes" => crate::processReadBytes(int_arg(arg(args, 0)) as u64, arg(args, 1)),
         "processGetInfo" => crate::processGetInfo(arg(args, 0)),
         "io_stdout_write" => crate::io_stdout_write(arg(args, 0)),
         "io_stderr_write" => crate::io_stderr_write(arg(args, 0)),
