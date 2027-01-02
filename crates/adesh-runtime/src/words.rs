@@ -875,10 +875,7 @@ pub unsafe extern "C" fn aot_split_item(items: u64, index: i64, cursor: *mut Spl
         return aot_index_load(items, index, form::UNTYPED);
     }
     ffi_guard(|| {
-        let part = with_value(items, |value| {
-            let RuntimeValue::String(text) = value else {
-                return None;
-            };
+        let mut read = |text: &str| {
             let index = if index < 0 {
                 (state.count as i64).checked_add(index)?
             } else {
@@ -901,12 +898,23 @@ pub unsafe extern "C" fn aot_split_item(items: u64, index: i64, cursor: *mut Spl
             state.offset =
                 (field.as_ptr() as usize - text.as_ptr() as usize + field.len() + 1) as u64;
             state.next = position + 1;
-            Some(field.to_owned())
-        })
-        .flatten();
+            // Pack short fields before leaving the borrow. Only longer
+            // strings and strings containing NUL need owned storage.
+            Some(immediate::encode_str(field).ok_or_else(|| field.to_owned()))
+        };
+        let part = if let Some(text) = immediate::text(items, &mut [0; 8]) {
+            read(text)
+        } else {
+            with_value(items, |value| match value {
+                RuntimeValue::String(text) => read(text),
+                _ => None,
+            })
+            .flatten()
+        };
         // Allocate the result handle only after releasing the source shard.
         match part {
-            Some(part) => loaded(RuntimeValue::String(part), form::UNTYPED),
+            Some(Ok(word)) => word,
+            Some(Err(part)) => loaded(RuntimeValue::String(part), form::UNTYPED),
             None => fail_invalid_index(ERR_INDEX_OUT_OF_BOUNDS),
         }
     })
@@ -946,7 +954,7 @@ pub unsafe extern "C" fn aot_call_sequence(
     unsafe { dispatch_named::<false>(target, name, args, count, want_result) }
 }
 
-unsafe fn dispatch_named<const NETWORK: bool>(
+unsafe fn dispatch_named<const FULL: bool>(
     target: u64,
     name: u64,
     args: *const u64,
@@ -961,12 +969,7 @@ unsafe fn dispatch_named<const NETWORK: bool>(
             unsafe { std::slice::from_raw_parts(args, count as usize) }
         };
         // SAFETY: as above.
-        crate::call_named_method::<NETWORK>(
-            target,
-            unsafe { literal(name) },
-            args,
-            want_result != 0,
-        )
+        crate::call_named_method::<FULL>(target, unsafe { literal(name) }, args, want_result != 0)
     })
 }
 

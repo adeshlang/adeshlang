@@ -12,6 +12,8 @@ fn native_split_matches_string_split_after_seeks_and_source_release() {
         "é,,日本,",
         "several longer words,short,🦀",
         "x|y|z",
+        "é,🦀",
+        "1234567,12345678,a\0b,,",
     ] {
         for sep in *b",|\n" {
             let fields: Vec<_> = input.split(char::from(sep)).collect();

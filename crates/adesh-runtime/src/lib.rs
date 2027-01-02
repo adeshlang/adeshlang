@@ -7541,24 +7541,28 @@ fn call_array_method(
 
 /// Call a method of a runtime value. `want_result` is false when the caller
 /// drops the result: a changed receiver is then not returned a second time.
-// Keep ordinary sequence calls independent of the network object bridge.
+// The native compiler's method_entry selects FULL=false only for read-only
+// sequence names. Keep unrelated mutation, thread, date and network code out.
 // Both paths still check stored closures and dispatch on the actual value.
-fn call_named_method<const NETWORK: bool>(
+fn call_named_method<const FULL: bool>(
     target_handle: u64,
     method_name: &str,
     raw_args: &[u64],
     want_result: bool,
 ) -> u64 {
-    if weak_instance::is_operation(method_name) {
+    if FULL && weak_instance::is_operation(method_name) {
         return weak_instance::call(target_handle, method_name);
     }
-    if raw_args.is_empty()
+    if FULL
+        && raw_args.is_empty()
         && let Some(operation) = weak_instance::operation_for(method_name)
         && weak_instance::is_observer(target_handle)
     {
         return weak_instance::call(target_handle, operation);
     }
-    if let Some(result) = call_array_method(target_handle, method_name, raw_args, want_result)
+    if let Some(result) = FULL
+        .then(|| call_array_method(target_handle, method_name, raw_args, want_result))
+        .flatten()
         .or_else(|| call_text_method(target_handle, method_name, raw_args))
     {
         return result;
@@ -7585,47 +7589,50 @@ fn call_named_method<const NETWORK: bool>(
             });
         return function.call(&words.collect::<Vec<_>>());
     }
-    // Destructors run after the lock is released.
-    let mut dropped = Vec::new();
-    let in_place = |target: &mut RuntimeValue| {
-        let result = method_in_place(target, method_name, &args, &mut dropped)?;
-        let receiver = match result {
-            MethodResult::Receiver if want_result => Some(target.clone()),
-            _ => None,
+    if FULL {
+        // Destructors run after the lock is released.
+        let mut dropped = Vec::new();
+        let in_place = |target: &mut RuntimeValue| {
+            let result = method_in_place(target, method_name, &args, &mut dropped)?;
+            let receiver = match result {
+                MethodResult::Receiver if want_result => Some(target.clone()),
+                _ => None,
+            };
+            Some((result, receiver))
         };
-        Some((result, receiver))
-    };
-    let outcome = with_value_mut(target_handle, in_place);
-    drop(core::mem::take(&mut dropped));
-    if let Some(Some((result, receiver))) = outcome {
-        return match result {
-            MethodResult::Value(value) => aot_store_value(value),
-            MethodResult::Receiver => aot_store_value(receiver.unwrap_or(RuntimeValue::Null)),
-            MethodResult::Fail(message) => fail_invalid_index(message),
-        };
+        let outcome = with_value_mut(target_handle, in_place);
+        drop(dropped);
+        if let Some(Some((result, receiver))) = outcome {
+            return match result {
+                MethodResult::Value(value) => aot_store_value(value),
+                MethodResult::Receiver => aot_store_value(receiver.unwrap_or(RuntimeValue::Null)),
+                MethodResult::Fail(message) => fail_invalid_index(message),
+            };
+        }
     }
-
     let mut target_val = unpack_aot_arg(target_handle);
     if let RuntimeValue::Enum(value) = &target_val {
         target_val = value.to_object();
     }
-    // A container that is not in the handle table is a copy already.
-    match method_in_place(&mut target_val, method_name, &args, &mut dropped) {
-        Some(MethodResult::Value(value)) => return aot_store_value(value),
-        Some(MethodResult::Receiver) => return aot_store_value(target_val),
-        Some(MethodResult::Fail(message)) => return fail_invalid_index(message),
-        None => {}
-    }
+    if FULL {
+        let mut dropped = Vec::new();
+        // A container that is not in the handle table is a copy already.
+        match method_in_place(&mut target_val, method_name, &args, &mut dropped) {
+            Some(MethodResult::Value(value)) => return aot_store_value(value),
+            Some(MethodResult::Receiver) => return aot_store_value(target_val),
+            Some(MethodResult::Fail(message)) => return fail_invalid_index(message),
+            None => {}
+        }
 
-    // A thread is an integer.
-    if method_name == "join"
-        && args.is_empty()
-        && let RuntimeValue::Int(id) | RuntimeValue::I64(id) = target_val
-    {
-        let result = threading::adesh_thread_join(id as u64);
-        return aot_store_value(words::take_owned(result));
+        // A thread is an integer.
+        if method_name == "join"
+            && args.is_empty()
+            && let RuntimeValue::Int(id) | RuntimeValue::I64(id) = target_val
+        {
+            let result = threading::adesh_thread_join(id as u64);
+            return aot_store_value(words::take_owned(result));
+        }
     }
-
     let result = match &target_val {
         RuntimeValue::Array(items) => sequence_methods::array_method(items, method_name, &args),
         RuntimeValue::String(text) => sequence_methods::string_method(text, method_name, &args),
@@ -7636,6 +7643,18 @@ fn call_named_method<const NETWORK: bool>(
         Some(Ok(value)) => return aot_store_value(value),
         Some(Err(message)) => return fail_invalid_index(&message),
         None => {}
+    }
+
+    if !FULL {
+        // Standard-library objects may omit optional methods.
+        return match &target_val {
+            RuntimeValue::Object(map)
+                if has_hidden_key(map) && !map.contains_key(CLASS_TAG_KEY) =>
+            {
+                aot_store_value(RuntimeValue::Null)
+            }
+            _ => fail_unknown_method(method_name),
+        };
     }
 
     if method_name == "__new_date" {
@@ -7700,11 +7719,10 @@ fn call_named_method<const NETWORK: bool>(
         RuntimeValue::Set(_) => fail_unknown_method(method_name),
         RuntimeValue::Object(mut map) => {
             #[cfg(not(target_arch = "wasm32"))]
-            if NETWORK
-                && (map.contains_key("__net_kind")
-                    || map.contains_key("__net_module")
-                    || map.contains_key("__url_kind")
-                    || map.contains_key("__net_callable"))
+            if (map.contains_key("__net_kind")
+                || map.contains_key("__net_module")
+                || map.contains_key("__url_kind")
+                || map.contains_key("__net_callable"))
                 && let Some(res) = crate::net::obj_bridge::dispatch_method(
                     target_handle,
                     &mut map,
@@ -7715,8 +7733,7 @@ fn call_named_method<const NETWORK: bool>(
                 return aot_store_value(res);
             }
             #[cfg(target_arch = "wasm32")]
-            if NETWORK
-                && let Some(RuntimeValue::String(kind)) = map.get("__net_kind")
+            if let Some(RuntimeValue::String(kind)) = map.get("__net_kind")
                 && kind == "URL"
                 && let Some(RuntimeValue::Int(id)) = map.get("__net_id")
                 && let Some(res) = crate::url::c_abi::dispatch_url_method(*id, method_name, &args)
@@ -7784,8 +7801,7 @@ fn call_named_method<const NETWORK: bool>(
             // AOT `ATP.listen` / `ATP.connect` return raw C-ABI handles.
             // OOP calls such as `server.localPort()` arrive here as integers.
             #[cfg(not(target_arch = "wasm32"))]
-            if NETWORK
-                && let Some(id) = other.as_i64()
+            if let Some(id) = other.as_i64()
                 && let Some(result) =
                     crate::net::c_abi::dispatch_raw_atp_method(id, method_name, &args)
             {
