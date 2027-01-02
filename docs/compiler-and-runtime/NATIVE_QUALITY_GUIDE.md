@@ -163,9 +163,14 @@ The JITs compiled these in 2 to 5 ms. The numbers come from a Python port of
    sections. Static x86-64 ELF sections with at least 1,024 ordered disjoint
    PC32 relocations can patch fields concurrently. TLS, overlapping writes,
    paired relocations and loader metadata retain their required order.
+   Ordinary links read large archive members on demand. Incremental links
+   still snapshot every byte to validate the cache. Measure symbol lookup
+   and peak memory for the access report before changing resolution.
 10. Dictionaries with text keys take about 3.7 times as long as in Rust, and a
-   loop such as Collatz 1.7 times, for want of conditional moves. A program that
-   uses arrays, texts or `catch` still contains 600 to 830 KB of the runtime.
+   loop such as Collatz 1.7 times, for want of conditional moves. Plain numeric
+   arrays can use the compact runtime on Linux x86-64. Keep array view and growth
+   names in sync with the header and range passes. Programs using text
+   processing and exception handling still need more runtime code.
 11. Not planned until a measurement asks for it: SSA form, splitting of live
    ranges, unrolling of short loops, a section for cold code.
 

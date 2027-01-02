@@ -1,3 +1,20 @@
+## Native array loops and linker memory
+
+On Linux x86-64, the compact array ABI selected before optimization had
+stopped the array header and range passes from recognizing array access.
+Both passes now recognize the compact and full ABI. Growth stays in the
+loop. All eight native core gates passed with unchanged thresholds.
+The measured instruction counts for fill and sum, bubble sort, matrix
+multiplication and N-body fell from 36.28, 55.08, 25.15 and 42.41 million
+to 21.07, 18.22, 9.21 and 15.09 million respectively.
+
+At 448fb5e, large archive members are read on demand in non-incremental
+links. Compared with 5e14850, median peak build RSS for the access report
+at -O2 fell from 426 to 293 MiB. For calls it fell from 223 to 95 MiB.
+Three builds per version and configuration produced identical binaries
+before the separate array code generation change. Times varied. Native
+Windows and macOS execution and release certification remain open.
+
 ## Pending after the type and size change
 
 PR #122 landed the narrow integer widths, `typeof`, `sizeof`, and wrapping
