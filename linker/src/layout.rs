@@ -1423,7 +1423,7 @@ impl LayoutEngine {
             if target.format == crate::target::ObjectFormat::Elf {
                 let mut names = std::collections::BTreeSet::new();
                 for obj in objects {
-                    for sec in &obj.sections {
+                    for sec in obj.sections.iter().filter(|sec| sec.is_live) {
                         for reloc in &sec.relocations {
                             let collect = match reloc.kind {
                                 RelocationKind::TlsInitialExec
@@ -1448,7 +1448,7 @@ impl LayoutEngine {
             if target.format == crate::target::ObjectFormat::Elf {
                 let mut names = std::collections::BTreeSet::new();
                 for obj in objects {
-                    for sec in &obj.sections {
+                    for sec in obj.sections.iter().filter(|sec| sec.is_live) {
                         for reloc in &sec.relocations {
                             if reloc.kind == RelocationKind::RiscvTlsGdHi20
                                 && !reloc.symbol_name.is_empty()

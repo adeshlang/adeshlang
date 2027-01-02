@@ -727,12 +727,12 @@ impl SymbolResolver {
             let aliases = Self::macho_symbol_aliases(&sym.name, target);
 
             if sym.is_defined {
-                let existing_key = aliases
-                    .iter()
+                // Without other spellings, one search of the table is enough.
+                let existing_key = (aliases.iter())
+                    .filter(|_| aliases.len() > 1)
                     .find(|k| self.table.contains_key(k.as_str()))
-                    .cloned()
-                    .unwrap_or_else(|| sym.name.clone());
-                if let Some(existing) = self.table.get_mut(&existing_key) {
+                    .unwrap_or(&sym.name);
+                if let Some(existing) = self.table.get_mut(existing_key) {
                     if existing.symbol.is_defined {
                         // A weak-undefined placeholder (bound to NULL earlier)
                         // is not a real definition: a real one replaces it.
@@ -817,6 +817,10 @@ impl SymbolResolver {
                     for alias in &aliases {
                         self.undefined.remove(alias);
                     }
+                }
+                // The name itself is in the table by now.
+                if aliases.len() == 1 {
+                    continue;
                 }
                 for alias in aliases {
                     self.table.entry(alias).or_insert_with(|| ResolvedSymbol {

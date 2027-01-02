@@ -465,14 +465,15 @@ fn parse_archive_symbol_index(
         if raw_name.is_empty() {
             return;
         }
-        let stripped = raw_name.strip_prefix('_').filter(|s| !s.is_empty());
+        // Nobody looks for the mangled name of Rust or C++ without its `_`, and
+        // a runtime library has little else.
+        let stripped = raw_name
+            .strip_prefix('_')
+            .filter(|s| !s.is_empty() && !s.starts_with("ZN") && !s.starts_with("RN"));
         for name in std::iter::once(raw_name.as_ref()).chain(stripped) {
-            if let Some(candidates) = symbols.get_mut(name) {
-                if candidates.last() != Some(&member_idx) {
-                    candidates.push(member_idx);
-                }
-            } else {
-                symbols.insert(name.to_string(), vec![member_idx]);
+            let candidates = symbols.entry(name.to_string()).or_default();
+            if candidates.last() != Some(&member_idx) {
+                candidates.push(member_idx);
             }
         }
     }
@@ -585,6 +586,7 @@ fn parse_archive_symbol_index(
     {
         let mut names = names_start;
         let mut valid = true;
+        symbols.reserve(count);
         for i in 0..count {
             let Some(member_offset) = read_u32_be(data, 4 + i * 4) else {
                 valid = false;

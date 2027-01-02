@@ -10,34 +10,44 @@ pub struct GarbageCollector;
 /// Only remove imports with positive evidence of dead use and no live use.
 /// Explicit imports without relocations and loader-managed data stay intact.
 pub(crate) fn dead_imports(objects: &[ObjectFile], imports: &[String]) -> HashSet<String> {
-    let candidates: HashSet<_> = imports.iter().map(String::as_str).collect();
-    let mut dead = HashSet::default();
-    let mut live = HashSet::default();
+    const LIVE: u8 = 1;
+    const DEAD: u8 = 2;
+    let mut seen: HashMap<&str, u8> = imports.iter().map(|name| (name.as_str(), 0)).collect();
+    let mut note = |name: &str, used: u8| {
+        for name in [Some(name), name.strip_prefix("__got_")]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(uses) = seen.get_mut(name) {
+                *uses |= used;
+            }
+        }
+    };
     for obj in objects {
+        // Many relocations share a symbol: look each name up once.
+        let mut symbols = vec![0; obj.symbols.len()];
         for section in &obj.sections {
-            let seen = if section.is_live {
-                &mut live
-            } else {
-                &mut dead
-            };
+            let used = if section.is_live { LIVE } else { DEAD };
             for r in &section.relocations {
-                let indexed = r.symbol_index.and_then(|i| obj.symbols.get(i));
-                for name in
-                    std::iter::once(r.symbol_name.as_str()).chain(indexed.map(|s| s.name.as_str()))
-                {
-                    if candidates.contains(name) {
-                        seen.insert(name);
-                    }
-                    if let Some(import) = name.strip_prefix("__got_")
-                        && candidates.contains(import)
-                    {
-                        seen.insert(import);
-                    }
+                let symbol = r.symbol_index.filter(|&i| i < symbols.len());
+                if let Some(index) = symbol {
+                    symbols[index] |= used;
+                }
+                if symbol.is_none_or(|index| obj.symbols[index].name != r.symbol_name) {
+                    note(&r.symbol_name, used);
                 }
             }
         }
+        for (symbol, used) in obj.symbols.iter().zip(symbols) {
+            if used != 0 {
+                note(&symbol.name, used);
+            }
+        }
     }
-    dead.difference(&live).map(|s| (*s).to_owned()).collect()
+    (seen.into_iter())
+        .filter(|&(_, uses)| uses == DEAD)
+        .map(|(name, _)| name.to_owned())
+        .collect()
 }
 
 /// The sections to keep, by file and position in the file.
@@ -126,8 +136,7 @@ impl GarbageCollector {
         };
         // 2. Authoritative global definitions: symbol_name -> (file_index, section_index)
         // Strong definitions override weak definitions; first strong definition wins.
-        let mut global_defs: HashMap<&str, (usize, usize)> = HashMap::default();
-        let mut global_is_weak: HashMap<&str, bool> = HashMap::default();
+        let mut definitions: HashMap<&str, ((usize, usize), bool)> = HashMap::default();
 
         for (f_idx, obj) in objects.iter().enumerate() {
             for sym in &obj.symbols {
@@ -137,18 +146,21 @@ impl GarbageCollector {
                 {
                     let name = sym.name.as_str();
                     let is_weak = sym.binding == crate::symbol::SymbolBinding::Weak;
-                    match global_is_weak.get(name) {
-                        Some(true) if !is_weak => {}
-                        Some(_) => continue,
-                        None => {}
+                    let new = ((f_idx, s_idx), is_weak);
+                    let kept = definitions.entry(name).or_insert(new);
+                    if kept.1 && !is_weak {
+                        *kept = new;
                     }
-                    global_defs.insert(name, (f_idx, s_idx));
-                    global_is_weak.insert(name, is_weak);
                 }
             }
         }
 
+        let definition = |name: &str| definitions.get(name).map(|&(section, _)| section);
+
         let root_set: HashSet<&str> = root_symbols.iter().map(|s| s.as_str()).collect();
+        // Few names are as long as one of the roots, so few are looked up.
+        let length = |name: &str| 1u64 << (name.len() % 64);
+        let root_lengths = root_set.iter().fold(0, |all, name| all | length(name));
 
         // Base-symbol index for fuzzy reachability: ThinLTO-promoted locals
         // carry `<base>17h<hash>.llvm.<id>` spellings that differ across
@@ -156,7 +168,7 @@ impl GarbageCollector {
         // must keep the section defining another spelling of the same base
         // symbol alive (they are the same underlying function).
         let mut base_defs: HashMap<&str, Vec<(usize, usize)>> = HashMap::default();
-        for (name, &(f_idx, s_idx)) in global_defs.iter() {
+        for (name, &((f_idx, s_idx), _)) in definitions.iter() {
             if let Some(pos) = name.find("17h") {
                 base_defs
                     .entry(&name[..pos])
@@ -167,6 +179,12 @@ impl GarbageCollector {
 
         // 1. Identify roots (entry point, exported symbols, init sections, metadata)
         for (f_idx, obj) in objects.iter().enumerate() {
+            // The unwind entry of a live function leads to its personality
+            // routine, if the entries can be read.
+            let has_unreadable_unwind = (obj.sections.iter()).any(|sec| {
+                sec.name == ".eh_frame"
+                    && crate::unwind::parse_input_eh_frame_records(&sec.data).is_none()
+            });
             for (s_idx, sec) in obj.sections.iter().enumerate() {
                 // Keep metadata, notes, and init sections unconditionally.
                 // Per-function `.gcc_except_table.*` sections are kept only
@@ -176,10 +194,14 @@ impl GarbageCollector {
                     || sec.name == ".adesh.fde_info"
                     || sec.name == ".gcc_except_table"
                     || sec.name.contains("DW.ref.rust_eh_personality")
+                        && (has_unreadable_unwind || !obj.is_archive_member)
                     || sec.name.starts_with(".init")
                     || sec.name.starts_with(".fini")
                     || sec.name.starts_with(".note")
+                    // Every access to an ELF thread-local names its symbol.
                     || (sec.flags & crate::section::flags::TLS) != 0
+                        && !(obj.is_archive_member
+                            && (sec.name.starts_with(".tdata") || sec.name.starts_with(".tbss")))
                     || sec.name.starts_with(".CRT$")
                     // COPY-relocation slots are loader-driven: the dynamic
                     // loader resolves their `.dynsym` import entries and
@@ -195,7 +217,7 @@ impl GarbageCollector {
                     {
                         for entry in entries {
                             if let Some(ref pers) = entry.personality_symbol
-                                && let Some(&(pf_idx, ps_idx)) = global_defs.get(pers.as_str())
+                                && let Some((pf_idx, ps_idx)) = definition(pers)
                                 && live_sections.insert((pf_idx, ps_idx))
                             {
                                 worklist.push_back((pf_idx, ps_idx));
@@ -219,7 +241,8 @@ impl GarbageCollector {
                     // code only when referenced (or explicitly named as a
                     // root); otherwise a runtime archive's entire public API
                     // defeats section-level dead-code elimination.
-                    if (root_set.contains(sym.name.as_str())
+                    if (root_lengths & length(&sym.name) != 0
+                        && root_set.contains(sym.name.as_str())
                         || (sym.is_exported && !obj.is_archive_member))
                         && let Some(s_idx) = sym.section_index
                         && live_sections.insert((f_idx, s_idx))
@@ -237,7 +260,7 @@ impl GarbageCollector {
                 if symbol.is_defined && symbol.is_local() {
                     return symbol.section_index.map(|section| (f_idx, section));
                 }
-                global_defs.get(symbol.name.as_str()).copied()
+                definition(&symbol.name)
             };
             for sec in obj.sections.iter().filter(|sec| sec.name == ".eh_frame") {
                 collect_unwind_edges(sec, section_of, &mut unwind_edges);
@@ -276,9 +299,7 @@ impl GarbageCollector {
                                 }
                                 resolved_precisely = true;
                             }
-                        } else if let Some(&(target_f_idx, target_s_idx)) =
-                            global_defs.get(sym.name.as_str())
-                        {
+                        } else if let Some((target_f_idx, target_s_idx)) = definition(&sym.name) {
                             if live_sections.insert((target_f_idx, target_s_idx)) {
                                 worklist.push_back((target_f_idx, target_s_idx));
                             }
@@ -292,8 +313,7 @@ impl GarbageCollector {
                         {
                             worklist.push_back((f_idx, target_s_idx));
                         }
-                        if let Some(&(target_f_idx, target_s_idx)) =
-                            global_defs.get(reloc.symbol_name.as_str())
+                        if let Some((target_f_idx, target_s_idx)) = definition(&reloc.symbol_name)
                             && live_sections.insert((target_f_idx, target_s_idx))
                         {
                             worklist.push_back((target_f_idx, target_s_idx));
@@ -336,13 +356,13 @@ impl GarbageCollector {
                             {
                                 if sym.is_local() {
                                     return sym.section_index.map(|ts| (f_idx, ts));
-                                } else if let Some(&pair) = global_defs.get(sym.name.as_str()) {
+                                } else if let Some(pair) = definition(&sym.name) {
                                     return Some(pair);
                                 }
                             }
                             file_local_def(f_idx, &reloc.symbol_name)
                                 .map(|ts| (f_idx, ts))
-                                .or_else(|| global_defs.get(reloc.symbol_name.as_str()).copied())
+                                .or_else(|| definition(&reloc.symbol_name))
                         };
                     let mut entry_off = 0usize;
                     while entry_off + 12 <= sec.data.len() {
@@ -406,13 +426,13 @@ impl GarbageCollector {
                         {
                             if sym.is_local() {
                                 return sym.section_index.map(|ts| (f_idx, ts));
-                            } else if let Some(&pair) = global_defs.get(sym.name.as_str()) {
+                            } else if let Some(pair) = definition(&sym.name) {
                                 return Some(pair);
                             }
                         }
                         file_local_def(f_idx, &reloc.symbol_name)
                             .map(|ts| (f_idx, ts))
-                            .or_else(|| global_defs.get(reloc.symbol_name.as_str()).copied())
+                            .or_else(|| definition(&reloc.symbol_name))
                     };
                 let mut any_live = false;
                 let mut entry_off = 0usize;
@@ -814,5 +834,49 @@ mod tests {
             "weak def shadowed by strong def is collectable"
         );
         assert_eq!(removed, 1);
+    }
+
+    /// A runtime library has hundreds of thread-local variables and a pointer to
+    /// the personality routine in every file. Few programs need them.
+    #[test]
+    fn gc_keeps_only_the_thread_locals_and_personalities_that_are_used() {
+        let live = |unwind: Option<Vec<u8>>| {
+            let mut user = object_with_funcs("user.o", 0, &[("main", true)]);
+            let mut archive = object_with_funcs("lib.a(mod.o)", 1, &[("used_rt", false)]);
+            archive.is_archive_member = true;
+            for name in [
+                ".tdata.used",
+                ".tbss.unused",
+                ".data.DW.ref.rust_eh_personality",
+            ] {
+                let mut section = Section::new_data(name, vec![0; 8], true, 8);
+                if name.starts_with(".t") {
+                    section.flags |= crate::section::flags::TLS;
+                }
+                let index = archive.add_section(section);
+                archive.symbols.push(Symbol::new_defined(
+                    name,
+                    SymbolBinding::Global,
+                    SymbolType::Object,
+                    index,
+                    0,
+                    8,
+                    1,
+                ));
+            }
+            if let Some(data) = unwind {
+                archive.add_section(Section::new_data(".eh_frame", data, false, 8));
+            }
+            let refer = |name| Relocation::new(0, name, RelocationKind::PcRelative32, 0);
+            user.sections[0].relocations.push(refer("used_rt"));
+            archive.sections[0].relocations.push(refer(".tdata.used"));
+            let mut objects = vec![user, archive];
+            GarbageCollector::collect_dead_sections(&mut objects, &["main".to_string()], false);
+            let sections = objects[1].sections[..4].iter();
+            sections.map(|s| s.is_live).collect::<Vec<_>>()
+        };
+        assert_eq!(live(None), [true, true, false, false]);
+        // Entries that cannot be read may need the routine.
+        assert_eq!(live(Some(vec![0xff; 4])), [true, true, false, true]);
     }
 }

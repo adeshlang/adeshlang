@@ -124,9 +124,9 @@ impl<'a> Resolver<'a> {
             }
             if !needed.is_empty() {
                 for sym in &obj.symbols {
-                    if sym.is_defined
+                    // Most symbols are gone by now, and a name costs more.
+                    if let Some(place) = definition(&placed[f], f, sym)
                         && let Some(slot) = needed.get_mut(sym.name.as_str())
-                        && let Some(place) = definition(&placed[f], f, sym)
                     {
                         *slot = Some(place);
                     }
@@ -159,9 +159,8 @@ impl<'a> Resolver<'a> {
         if !wanted.is_empty() {
             for (f, obj) in objects.iter().enumerate() {
                 for sym in &obj.symbols {
-                    if sym.is_defined
+                    if let Some(place) = definition(&placed[f], f, sym)
                         && wanted.contains(sym.name.as_str())
-                        && let Some(place) = definition(&placed[f], f, sym)
                     {
                         if sym.binding != SymbolBinding::Local {
                             global.insert(sym.name.as_str(), place);
