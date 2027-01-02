@@ -141,4 +141,44 @@ fn sequence_calls_do_not_import_the_network_dispatcher() {
     let mentions = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
     assert!(!mentions(b"aot_call_named"));
     assert!(mentions(b"aot_call_sequence"));
+    assert!(mentions(b"aot_split_item"));
+}
+
+#[test]
+fn split_loop_keeps_snapshot_and_empty_fields() {
+    use std::{fs, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("iter.adesh");
+    let exe = dir.path().join("iter.exe");
+    fs::write(
+        &source,
+        r#"fn main() {
+        let text = ",é,,second field,";
+        for (part in text.split(",")) {
+            text = "changed";
+            if (part == "é") { continue; }
+            print("[" + part + "]");
+        }
+        for (line in "one|two".split("|")) {
+            for (item in "A:B".split(":")) { print(line, item); break; }
+        }
+    }"#,
+    )
+    .unwrap();
+    for level in ["-O0", "-O3"] {
+        let build = Command::new(env!("CARGO_BIN_EXE_adesh"))
+            .arg("build")
+            .arg(&source)
+            .args([level, "--no-cache", "-o"])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let run = Command::new(&exe).output().unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(
+            String::from_utf8(run.stdout).unwrap().replace("\r\n", "\n"),
+            "[]\n[]\n[second field]\n[]\none A\ntwo A\n"
+        );
+    }
 }

@@ -1977,7 +1977,7 @@ impl<'a> FunctionLoweringContext<'a> {
 
     /// Whether `expr` has no static type but can only be a value of the runtime
     /// when it has this method: no class of the program has it.
-    fn is_untyped_container(&self, expr: &HirExpr, method: &str) -> bool {
+    pub(super) fn is_untyped_container(&self, expr: &HirExpr, method: &str) -> bool {
         let may_be_one = match expr {
             HirExpr::MemberAccess(..) | HirExpr::MethodCall(..) => {
                 self.ownership(expr) == Ownership::Owned

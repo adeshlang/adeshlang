@@ -13863,11 +13863,50 @@ impl<'a> FunctionLoweringContext<'a> {
                 if self.try_lower_for_items(var, iter, body) {
                     return;
                 }
-                let raw_iter_handle = self.lower_to_handle(iter);
                 let counts_owners = self.counts_owners() && self.coro_frame_slot.is_none();
-                if counts_owners && self.ownership(iter) != ownership::Ownership::Owned {
-                    self.emit_call_with_args("aot_retain_handle", &[raw_iter_handle]);
-                }
+                // A loop over a split expression needs only a snapshot and one
+                // current item. Keep normal lowering for user-defined methods,
+                // unrecognized receivers and separators with other semantics.
+                let split = match iter {
+                    HirExpr::MethodCall(target, method, args)
+                        if counts_owners
+                            && method == "split"
+                            && !self.scope.method_owners.contains_key(method)
+                            && !self.is_raw_pointer_expr(target)
+                            && (matches!(self.infer_expr_type(target), Some(HirType::String))
+                                || self.is_untyped_container(target, method)) =>
+                    {
+                        match args.as_slice() {
+                            [HirExpr::Literal(HirLiteral::String(s))]
+                                if s.len() == 1 && s.as_bytes()[0] != 0 =>
+                            {
+                                Some((target, s.as_bytes()[0]))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                let mut cursor = None;
+                let raw_iter_handle = if let Some((target, separator)) = split {
+                    let mut held = ownership::Held::default();
+                    let source = self.lower_copied(target, &mut held);
+                    let size = std::mem::size_of::<adesh_runtime::words::SplitCursor>() as i32;
+                    let offset = -(self.alloc_stack_slot(size) + size);
+                    cursor = Some(offset);
+                    let address = self.frame_address(offset);
+                    let sep = self.emit_imm_vreg(i64::from(separator));
+                    let result = self.call_for_word("aot_split_source", &[source, sep, address]);
+                    self.end_held(held);
+                    self.emit_index_error_check_of(result);
+                    result
+                } else {
+                    let handle = self.lower_to_handle(iter);
+                    if counts_owners && self.ownership(iter) != ownership::Ownership::Owned {
+                        self.emit_call_with_args("aot_retain_handle", &[handle]);
+                    }
+                    handle
+                };
                 let iter_handle = self.func.alloc_vreg();
                 self.emit_call_with_args("aot_iter_items", &[raw_iter_handle]);
                 self.emit(MachineInstruction::Move {
@@ -13902,7 +13941,12 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
 
                 let len_reg = self.func.alloc_vreg();
-                self.emit_call_with_args("aot_length", &[iter_handle]);
+                if let Some(offset) = cursor {
+                    let address = self.frame_address(offset);
+                    self.emit_call_with_args("aot_split_count", &[iter_handle, address]);
+                } else {
+                    self.emit_call_with_args("aot_length", &[iter_handle]);
+                }
                 self.emit(MachineInstruction::Move {
                     dst: MachineOperand::Register(MachineRegister::Virtual(len_reg)),
                     src: MachineOperand::Register(MachineRegister::Physical(PhysicalRegister(0))),
@@ -13996,7 +14040,13 @@ impl<'a> FunctionLoweringContext<'a> {
                 });
 
                 let elem_reg = self.func.alloc_vreg();
-                if counts_owners {
+                if let Some(offset) = cursor {
+                    let address = self.frame_address(offset);
+                    self.emit_call_with_args(
+                        "aot_split_item",
+                        &[cur_iter_reg, cur_idx_reg, address],
+                    );
+                } else if counts_owners {
                     let form = self.emit_imm_vreg(adesh_runtime::words::form::UNTYPED as i64);
                     self.emit_call_with_args("aot_index_load", &[cur_iter_reg, cur_idx_reg, form]);
                 } else {

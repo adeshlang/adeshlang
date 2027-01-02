@@ -781,6 +781,118 @@ pub unsafe extern "C" fn aot_make_array_of(elements: *const Step, len: u64) -> u
     })
 }
 
+/// State of a native for-in loop over split. A zero separator means the
+/// receiver was dynamic and the ordinary method produced the iterable.
+#[repr(C)]
+#[derive(Default)]
+pub struct SplitCursor {
+    separator: u64,
+    count: u64,
+    next: u64,
+    offset: u64,
+}
+
+/// Take one snapshot, so reassignment inside the loop cannot change later
+/// fields. An object with a callable field named split still uses dispatch.
+///
+/// # Safety
+/// `cursor` must point to four writable, aligned words in the loop frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_split_source(
+    target: u64,
+    separator: u64,
+    cursor: *mut SplitCursor,
+) -> u64 {
+    // SAFETY: the caller reserves the entire cursor until loop exit.
+    unsafe { cursor.write(SplitCursor::default()) };
+    ffi_guard(|| {
+        let sep = separator as u8;
+        if sep != 0
+            && sep.is_ascii()
+            && let Some(Some(text)) = with_value(target, |v| match v {
+                RuntimeValue::String(s) => Some(s.clone()),
+                _ => None,
+            })
+        {
+            let count = text.as_bytes().iter().filter(|&&b| b == sep).count() + 1;
+            // SAFETY: as above. No references into the input survive the call.
+            unsafe {
+                cursor.write(SplitCursor {
+                    separator,
+                    count: count as u64,
+                    next: 0,
+                    offset: 0,
+                })
+            };
+            return aot_store_value(RuntimeValue::String(text));
+        }
+        let pattern = aot_store_value(RuntimeValue::String(char::from(sep).to_string()));
+        let result = crate::call_named_method::<false>(target, "split", &[pattern], true);
+        crate::native_abi::aot_release_handle(pattern);
+        result
+    })
+}
+
+/// # Safety
+/// `cursor` is the loop's live, initialized split cursor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_split_count(items: u64, cursor: *const SplitCursor) -> i64 {
+    // SAFETY: the caller retains the loop frame.
+    let state = unsafe { &*cursor };
+    if state.separator == 0 {
+        crate::aot_length(items)
+    } else {
+        state.count as i64
+    }
+}
+
+/// # Safety
+/// `cursor` is the loop's live, exclusively accessible split cursor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn aot_split_item(items: u64, index: i64, cursor: *mut SplitCursor) -> u64 {
+    // SAFETY: only the loop reads or writes its own frame.
+    let state = unsafe { &mut *cursor };
+    if state.separator == 0 {
+        return aot_index_load(items, index, form::UNTYPED);
+    }
+    ffi_guard(|| {
+        let part = with_value(items, |value| {
+            let RuntimeValue::String(text) = value else {
+                return None;
+            };
+            let index = if index < 0 {
+                (state.count as i64).checked_add(index)?
+            } else {
+                index
+            };
+            let position = u64::try_from(index).ok()?;
+            if position >= state.count {
+                return None;
+            }
+            // jump can seek backwards. Sequential loops scan every byte once.
+            let (start, skip) = if position >= state.next {
+                (state.offset as usize, position - state.next)
+            } else {
+                (0, position)
+            };
+            let tail = text.get(start..)?;
+            let field = tail
+                .split(char::from(state.separator as u8))
+                .nth(skip as usize)?;
+            state.offset =
+                (field.as_ptr() as usize - text.as_ptr() as usize + field.len() + 1) as u64;
+            state.next = position + 1;
+            Some(field.to_owned())
+        })
+        .flatten();
+        // Allocate the result handle only after releasing the source shard.
+        match part {
+            Some(part) => loaded(RuntimeValue::String(part), form::UNTYPED),
+            None => fail_invalid_index(ERR_INDEX_OUT_OF_BOUNDS),
+        }
+    })
+}
+
 /// Call a method of a runtime value by its name in the program image. The
 /// arguments are handles, and stay with the caller.
 ///
