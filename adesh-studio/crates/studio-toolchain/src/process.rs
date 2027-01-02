@@ -6,7 +6,12 @@ use std::{
     sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}},
     time::{Duration, Instant},
 };
-use studio_core::{StudioError, StudioResult, contracts::{AdobMode, RunMode, StudioEvent}, ir_artifact::{IrArtifact, IrStage, MAX_IR_ARTIFACT_BYTES}};
+use studio_core::{
+    StudioError, StudioResult,
+    contracts::{AdobMode, RunMode, StudioEvent},
+    ir_artifact::{IrArtifact, IrStage, MAX_IR_ARTIFACT_BYTES},
+    trace_artifact::{MAX_TRACE_BYTES, TraceReport},
+};
 use tokio::{io::{AsyncRead, AsyncReadExt}, process::{Child, Command}};
 
 #[cfg(windows)]
@@ -310,15 +315,106 @@ pub async fn inspect_ir(executable: &Path, root: &Path, source_text: &str, stage
     if output.truncated {
         return Err(StudioError::new("resource_limit", "This stage is larger than 8 MiB. Inspect a smaller file."));
     }
-    if output.exit_code != Some(0) {
-        let message = strip_ansi(output.stderr.trim());
+    parse_inspect_ir_output(output.exit_code, &output.stdout, &output.stderr, stage, source_text)
+}
+
+fn missing_inspect_ir_error() -> StudioError {
+    StudioError::new(
+        "unsupported_capability",
+        "The installed adesh has no `inspect-ir` command. Update the toolchain to use Compiler Lab.",
+    )
+}
+
+pub async fn trace_code(
+    executable: &Path,
+    root: &Path,
+    source_text: &str,
+    max_steps: u32,
+    program_args: &[String],
+) -> StudioResult<TraceReport> {
+    validate_program_args(program_args)?;
+    let clamped = max_steps.clamp(10, 10_000);
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("trace_target.adesh");
+    std::fs::write(&source, source_text.as_bytes())?;
+    let mut args: Vec<OsString> = vec![
+        "trace".into(),
+        "--format".into(),
+        "json".into(),
+        "--max-steps".into(),
+        clamped.to_string().into(),
+        source.into_os_string(),
+    ];
+    if !program_args.is_empty() {
+        args.push("--".into());
+        for a in program_args {
+            args.push(OsString::from(a));
+        }
+    }
+    let output = run_bounded(executable, root, &args, &[], Duration::from_secs(30), MAX_TRACE_BYTES).await?;
+    if output.truncated {
+        return Err(StudioError::new("resource_limit", "Trace report exceeds 16 MiB. Lower max steps or trace a smaller input."));
+    }
+    parse_trace_output(output.exit_code, &output.stdout, &output.stderr, source_text)
+}
+
+fn missing_trace_error() -> StudioError {
+    StudioError::new(
+        "unsupported_capability",
+        "The installed adesh has no `trace` command. Install/build Adesh 0.4.0+ with `adesh trace` to run Code Trace and Memory Intelligence.",
+    )
+}
+
+fn parse_trace_output(
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    source_text: &str,
+) -> StudioResult<TraceReport> {
+    if exit_code != Some(0) {
+        let message = strip_ansi(stderr.trim());
+        if message.contains("unknown command") || message.contains("'trace'") || message.contains("--max-steps") {
+            return Err(missing_trace_error());
+        }
+        return Err(StudioError::new(
+            "trace_error",
+            if message.is_empty() { "Could not trace this file.".into() } else { message },
+        ));
+    }
+    let trimmed = stdout.trim_start();
+    if !trimmed.starts_with('{') && trimmed.contains("USAGE:") && trimmed.contains("adesh") {
+        return Err(missing_trace_error());
+    }
+    let report = TraceReport::parse_and_validate(stdout.as_bytes())?;
+    let expected_fp = blake3::hash(source_text.as_bytes()).to_hex().to_string();
+    if report.source_fingerprint != expected_fp {
+        return Err(StudioError::new("invalid_artifact", "The tracer answered for a different source file."));
+    }
+    Ok(report)
+}
+
+fn parse_inspect_ir_output(
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    stage: IrStage,
+    source_text: &str,
+) -> StudioResult<IrArtifact> {
+    if exit_code != Some(0) {
+        let message = strip_ansi(stderr.trim());
         // Older toolchains reject the command or its first option.
         if message.contains("inspect-ir") || message.contains("--stage") {
-            return Err(StudioError::new("unsupported_capability", "The installed adesh has no `inspect-ir` command. Update the toolchain to use Compiler Lab."));
+            return Err(missing_inspect_ir_error());
         }
         return Err(StudioError::new("compile_error", if message.is_empty() { "The compiler could not lower this file.".into() } else { message }));
     }
-    let artifact = IrArtifact::parse_and_validate(output.stdout.as_bytes())?;
+    let trimmed = stdout.trim_start();
+    // Older toolchains (e.g. v0.3.0) print the global help banner to stdout and exit 0
+    // when given the unknown `inspect-ir` subcommand.
+    if !trimmed.starts_with('{') && trimmed.contains("USAGE:") && trimmed.contains("adesh") {
+        return Err(missing_inspect_ir_error());
+    }
+    let artifact = IrArtifact::parse_and_validate(stdout.as_bytes())?;
     if artifact.stage != stage || artifact.source_fingerprint != blake3::hash(source_text.as_bytes()).to_hex().to_string() {
         return Err(StudioError::new("invalid_artifact", "The compiler answered for a different source or stage."));
     }
@@ -545,6 +641,37 @@ mod tests {
             let state = fields.next();
             fields.nth(1) == Some(group.to_string().as_str()) && state != Some("Z")
         })
+    }
+
+    #[test]
+    fn inspect_ir_reports_missing_command_when_old_cli_prints_help_and_exits_zero() {
+        let help = "AdeshLang v0.3.0\n\nUSAGE:\n    adesh <COMMAND> [OPTIONS] <FILE>\n";
+        let err = parse_inspect_ir_output(Some(0), help, "", IrStage::Cfg, "fn main() {}").unwrap_err();
+        assert_eq!(err.code, "unsupported_capability");
+        assert!(err.message.contains("inspect-ir"));
+    }
+
+    #[test]
+    fn inspect_ir_still_rejects_malformed_json_payload() {
+        let err = parse_inspect_ir_output(Some(0), "{not valid json", "", IrStage::Cfg, "fn main() {}").unwrap_err();
+        assert_eq!(err.code, "invalid_artifact");
+    }
+
+    #[test]
+    fn trace_reports_missing_command_for_old_cli() {
+        let help = "AdeshLang v0.3.0\n\nUSAGE:\n    adesh <COMMAND> [OPTIONS] <FILE>\n";
+        let err = parse_trace_output(Some(0), help, "", "let x = 1;").unwrap_err();
+        assert_eq!(err.code, "unsupported_capability");
+        assert!(err.message.contains("trace"));
+
+        let err2 = parse_trace_output(Some(1), "", "error: unknown command `trace`", "let x = 1;").unwrap_err();
+        assert_eq!(err2.code, "unsupported_capability");
+    }
+
+    #[test]
+    fn trace_rejects_malformed_json() {
+        let err = parse_trace_output(Some(0), "{broken", "", "let x = 1;").unwrap_err();
+        assert_eq!(err.code, "invalid_artifact");
     }
 
     #[cfg(unix)]

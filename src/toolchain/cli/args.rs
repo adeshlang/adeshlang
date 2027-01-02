@@ -100,7 +100,7 @@ impl ParsedArgs {
             .map(|s| {
                 matches!(
                     s.as_str(),
-                    "monitor" | "aro" | "observatory" | "inspect-ir" | "debug-adapter"
+                    "monitor" | "aro" | "observatory" | "inspect-ir" | "debug-adapter" | "trace"
                 )
             })
             .unwrap_or(false);

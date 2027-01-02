@@ -114,7 +114,14 @@ export class AdiChat {
       const value = await this.rpc({ kind: 'adi_state' });
       if (epoch === this.epoch && value.kind === 'adi_state') this.set({ setup: value.state, setupError: null });
     } catch (error) {
-      if (epoch === this.epoch) this.set({ setupError: text(error) });
+      const message = text(error);
+      if (epoch === this.epoch) {
+        if (message.includes('ai.inference') || message.includes("No module named 'ai'")) {
+          this.set({ setupError: null });
+        } else {
+          this.set({ setupError: message });
+        }
+      }
     }
   }
 

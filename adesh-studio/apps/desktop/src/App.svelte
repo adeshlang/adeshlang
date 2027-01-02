@@ -22,6 +22,8 @@
   import DebugPanel from './panels/DebugPanel.svelte';
   import EnginesPanel from './panels/EnginesPanel.svelte';
   import CompilerLab from './lab/CompilerLab.svelte';
+  import CodeTraceView from './trace/CodeTraceView.svelte';
+  import MemoryIntelView from './trace/MemoryIntelView.svelte';
   import { workspaceEdits, range, type CodeAction, type FileEdits } from './editor/lsp';
   import { NavigationHistory, type Place } from './navigation';
   import { loadSession, saveSession } from './session';
@@ -95,7 +97,40 @@
 
   let sidebarVisible = $state(true);
   let showMinimap = $state(true);
-  let splitMode = $state<'none' | 'code' | 'preview' | 'lab'>('none');
+  let splitMode = $state<'none' | 'code' | 'preview' | 'lab' | 'trace' | 'memory'>('none');
+  let traceReport = $state.raw<import('./ipc/generated/TraceReport').TraceReport | null>(null);
+  let traceDocId = $state<string | null>(null);
+  let traceStepIndex = $state(0);
+  let traceMaxSteps = $state(2000);
+  let traceLoading = $state(false);
+  let traceError = $state<string | null>(null);
+  async function runTrace() {
+    if (!active || !trusted || !active.relative_path.endsWith('.adesh')) return;
+    traceLoading = true;
+    traceError = null;
+    const id = active.document_id;
+    try {
+      const next = await controller.traceCode(id, traceMaxSteps);
+      traceReport = next;
+      traceDocId = id;
+      traceStepIndex = 0;
+      if (next.steps[0]?.line) {
+        target = { documentId: id, line: Math.max(0, next.steps[0].line - 1), character: Math.max(0, next.steps[0].col - 1), token: Date.now() + Math.random() };
+      }
+      controller.setStatus(`Traced ${next.total_steps_recorded} steps · peak ${next.memory.summary.peak_variable_bytes} B`);
+    } catch (error) {
+      traceError = error instanceof Error ? error.message : 'Trace failed.';
+    } finally {
+      traceLoading = false;
+    }
+  }
+  function selectTraceStep(index: number) {
+    traceStepIndex = index;
+    const step = traceReport?.steps[index];
+    if (step && active && traceDocId === active.document_id && step.line > 0) {
+      target = { documentId: active.document_id, line: Math.max(0, step.line - 1), character: Math.max(0, step.col - 1), token: Date.now() + Math.random() };
+    }
+  }
   let splitDocId = $state<string | null>(null);
   let previewMode = $state<PreviewMode>('markdown');
   let splitDoc = $derived($model.documents.find(d => d.document_id === splitDocId) ?? $model.documents.find(d => d.document_id === $model.activeId) ?? null);
@@ -325,6 +360,8 @@
   }
 
   const toggleLab = () => { splitMode = splitMode === 'lab' ? 'none' : 'lab'; };
+  const toggleTrace = () => { splitMode = splitMode === 'trace' ? 'none' : 'trace'; };
+  const toggleMemory = () => { splitMode = splitMode === 'memory' ? 'none' : 'memory'; };
   const editorDo = (name: EditorCommand) => { editorCommand = { name, token: Date.now() }; };
   const goTo = (documentId: string, line: number, character = 0) => { target = { documentId, line, character, token: Date.now() }; };
   const showPanel = (tab: PanelTab) => { panelTab = tab; panelVisible = true; };
@@ -687,6 +724,8 @@
       { id: 'run.test', group: 'Run', label: 'Test File (adesh test)', key: 'Ctrl+Shift+T', enabled: doc && trusted && !$model.running && canRunMode('test', active?.relative_path), run: runTests },
       { id: 'run.engines', group: 'Run', label: 'Compare Engines (interpreter, Cranelift, Adesh JIT)', key: 'Ctrl+F5', enabled: doc && trusted && !$model.running && !!active?.relative_path.endsWith('.adesh'), run: compareEngines },
       { id: 'view.lab', group: 'View', label: splitMode === 'lab' ? 'Close Compiler Lab' : 'Open Compiler Lab (CFG and IR stages)', key: 'Ctrl+Alt+L', enabled: doc, run: toggleLab },
+      { id: 'view.trace', group: 'View', label: splitMode === 'trace' ? 'Close Adesh Code Trace' : 'Open Adesh Code Trace (step-by-step)', key: 'Ctrl+Alt+T', enabled: doc, run: toggleTrace },
+      { id: 'view.memory', group: 'View', label: splitMode === 'memory' ? 'Close Memory Intelligence' : 'Open Adesh Code Memory Intelligence', key: 'Ctrl+Alt+M', enabled: doc, run: toggleMemory },
       { id: 'run.args', group: 'Run', label: 'Run with Arguments…', enabled: doc && trusted && !$model.running && !!active?.relative_path.endsWith('.adesh'), run: () => openRunArgs() },
       { id: 'debug.start', group: 'Run', label: 'Debug File', key: 'Alt+F5', enabled: canDebug, run: () => startDebug() },
       { id: 'debug.startStopped', group: 'Run', label: 'Debug File and Stop at the First Line', enabled: canDebug, run: () => startDebug([], true) },
@@ -729,7 +768,31 @@
       sync();
       void appWindow.onResized(sync).then(fn => { unlisten = fn; }).catch(() => {});
     }
-    return () => { unlisten?.(); controller.dispose(); };
+    const isOutsideDialog = (dialog: HTMLDialogElement, event: MouseEvent | PointerEvent) => {
+      const rect = dialog.getBoundingClientRect();
+      return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+    };
+    let backdropDown: HTMLDialogElement | null = null;
+    const onDialogPointerDown = (event: PointerEvent) => {
+      backdropDown = event.target instanceof HTMLDialogElement && event.target.open && isOutsideDialog(event.target, event)
+        ? event.target
+        : null;
+    };
+    const onDialogClick = (event: MouseEvent) => {
+      const dialog = backdropDown;
+      backdropDown = null;
+      if (dialog && event.target === dialog && dialog.open && isOutsideDialog(dialog, event)) {
+        dialog.close();
+      }
+    };
+    document.addEventListener('pointerdown', onDialogPointerDown, true);
+    document.addEventListener('click', onDialogClick, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDialogPointerDown, true);
+      document.removeEventListener('click', onDialogClick, true);
+      unlisten?.();
+      controller.dispose();
+    };
   });
   $effect(() => {
     document.documentElement.dataset.theme = $model.settings.theme;
@@ -803,6 +866,8 @@
     } else if (ctrl && alt && key === 's') id = 'file.saveAll';
     else if (ctrl && alt && key === 'n') id = 'file.newWindow';
     else if (ctrl && alt && key === 'l') id = 'view.lab';
+    else if (ctrl && alt && key === 't') id = 'view.trace';
+    else if (ctrl && alt && key === 'm') id = 'view.memory';
     if (id) { event.preventDefault(); openMenu = null; exec(id); }
     else if (key === 'escape' && openMenu) openMenu = null;
     else if (key === 'escape') { contextMenu = null; entryEdit = null; }
@@ -1195,6 +1260,8 @@
           {/each}
         </div>
           <div class="tabstrip-actions">
+            <button type="button" class={["tab-action-btn", { active: splitMode === 'trace' }]} title="Adesh Code Trace: step-by-step execution trace (Ctrl+Alt+T)" onclick={toggleTrace}>⌖ Trace</button>
+            <button type="button" class={["tab-action-btn", { active: splitMode === 'memory' }]} title="Adesh Code Memory Intelligence: headers, layouts, allocations (Ctrl+Alt+M)" onclick={toggleMemory}>▦ Memory</button>
             <button type="button" class={["tab-action-btn", { active: splitMode === 'lab' }]} title="Compiler Lab: control flow and IR stages, live (Ctrl+Alt+L)" onclick={toggleLab}>⌬ Lab</button>
             <button type="button" class={["tab-action-btn", { active: splitMode === 'preview' }]} title="Open Live Preview (Markdown + Mermaid, HTML, SVG, Localhost)" onclick={() => openPreview()}>◉ Preview</button>
             <button type="button" class={["tab-action-btn", { active: splitMode === 'code' }]} title="Split Editor Right (Ctrl+\)" onclick={toggleSplitCode}>⊞ Split</button>
@@ -1204,7 +1271,7 @@
         {#if active.recovery_text !== null}
           <div class="recovery-banner" role="status"><span>Unsaved recovery is available for this file. The file on disk has not changed.</span><button onclick={() => work(() => controller.recovery(active!.document_id, true))}>Restore edits</button><button onclick={() => work(() => controller.recovery(active!.document_id, false))}>Discard recovery</button></div>
         {/if}
-        <div class={["editor-area", { 'is-split': splitMode !== 'none' }]}>
+        <div class={["editor-area", { 'is-split': splitMode !== 'none' && splitMode !== 'trace' && splitMode !== 'memory' }]}>
           <div class="editor-pane-primary">
             <Editor document={active} openIds={$model.documents.map(d => d.document_id)} settings={$model.settings} readOnly={$model.closing || $model.busy} {showMinimap}
               diagnostics={active.pending ? [] : $model.diagnostics[active.document_id] ?? []} {target} command={editorCommand}
@@ -1229,6 +1296,35 @@
             />
           {:else if splitMode === 'lab'}
             <CompilerLab document={active} {trusted} fontSize={$model.settings.font_size} inspect={(id, stage) => controller.inspectIr(id, stage)} onclose={() => { splitMode = 'none'; }} />
+          {:else if splitMode === 'trace'}
+            <CodeTraceView
+              document={active}
+              {trusted}
+              report={traceDocId === active.document_id ? traceReport : null}
+              loading={traceLoading}
+              error={traceError}
+              stepIndex={traceStepIndex}
+              maxSteps={traceMaxSteps}
+              onmaxsteps={n => { traceMaxSteps = n; }}
+              onrun={runTrace}
+              onstep={selectTraceStep}
+              onopenmemory={() => { splitMode = 'memory'; }}
+              onlivedebug={() => startDebug([], true)}
+              onclose={() => { splitMode = 'none'; }}
+            />
+          {:else if splitMode === 'memory'}
+            <MemoryIntelView
+              document={active}
+              {trusted}
+              report={traceDocId === active.document_id ? traceReport : null}
+              loading={traceLoading}
+              error={traceError}
+              stepIndex={traceStepIndex}
+              onrun={runTrace}
+              onjumpstep={selectTraceStep}
+              onopentrace={() => { splitMode = 'trace'; }}
+              onclose={() => { splitMode = 'none'; }}
+            />
           {:else if splitMode === 'code' && splitDoc}
             <div class="editor-pane-split">
               <div class="split-pane-head">

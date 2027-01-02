@@ -70,12 +70,38 @@ fn outdated() -> StudioError {
 }
 
 fn failure(stderr: &str) -> StudioError {
-    if stderr.contains("editor") || stderr.contains("unrecognized") { return outdated(); }
+    if stderr.contains("editor")
+        || stderr.contains("unrecognized")
+        || stderr.contains("ai.inference")
+        || stderr.contains("No module named 'ai'")
+    {
+        return outdated();
+    }
     let message = stderr.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("ADI stopped without an explanation.");
     StudioError::new("adi_error", message.trim().trim_start_matches("error: "))
 }
 
-pub async fn state(bin: &Path, root: &Path) -> StudioResult<AdiState> { editor(bin, root, &["state"], &(), QUICK).await }
+fn unconfigured_state() -> AdiState {
+    AdiState {
+        configured: false,
+        mode: "unconfigured".into(),
+        current_provider: None,
+        current_model: None,
+        providers: vec![],
+        models: vec![],
+        agents: vec![],
+    }
+}
+
+pub async fn state(bin: &Path, root: &Path) -> StudioResult<AdiState> {
+    match editor(bin, root, &["state"], &(), QUICK).await {
+        Ok(state) => Ok(state),
+        // Do not block the provider picker with a raw error when the toolchain
+        // does not have `adesh ai editor` or falls back to Python `ai.inference`.
+        Err(error) if error.code == "unsupported_capability" => Ok(unconfigured_state()),
+        Err(error) => Err(error),
+    }
+}
 
 pub async fn connect(bin: &Path, root: &Path, request: &AdiConnectRequest) -> StudioResult<(Vec<String>, Option<AdiFailure>)> {
     #[derive(serde::Deserialize)]
@@ -249,6 +275,14 @@ mod tests {
         assert!(build_adi_args(&req("diagnose")).is_err());
         assert!(build_adi_args(&req("setup")).is_err());
         assert!(identifier("--yes").is_err() && identifier("../x").is_err() && identifier("openai").is_ok());
+    }
+
+    #[test]
+    fn treats_missing_python_ai_inference_as_unsupported_capability() {
+        let stderr = r"D:\Projects\AdeshLang\mcp\.venv\Scripts\python.exe: Error while finding module specification for 'ai.inference' (ModuleNotFoundError: No module named 'ai')";
+        let err = failure(stderr);
+        assert_eq!(err.code, "unsupported_capability");
+        assert!(!err.message.contains("ai.inference"));
     }
 
     #[test]

@@ -134,10 +134,16 @@ fn enter_function(function: &UserFn) -> FrameGuard {
         (Some(class), name) => format!("{class}.{name}"),
         (None, name) => name.to_string(),
     };
+    let file = source_map::file_of_function(Arc::as_ptr(&function.body));
+    if crate::debugger::is_trace_enabled() {
+        let depth = with(|state| state.frames.len() + 1).unwrap_or(1);
+        let first_line = function.body.first().map(|s| s.span.line).unwrap_or(0);
+        crate::debugger::trace::record_call(&name, depth, file.as_deref(), first_line);
+    }
     push(Frame {
         name,
         is_module: false,
-        file: source_map::file_of_function(Arc::as_ptr(&function.body)),
+        file,
         ..Frame::module()
     })
 }
@@ -200,16 +206,23 @@ pub(super) fn leave_module_code() {
 
 /// Begins the session, when the main module is about to run.
 pub(super) fn begin(globals: &Env) -> FrameGuard {
-    let Some(session) = session::current() else {
+    let tracing = crate::debugger::is_trace_enabled();
+    let session = session::current();
+    if session.is_none() && !tracing {
         return FrameGuard(false);
-    };
+    }
     if STATE.with(|state| state.borrow().is_some()) {
         return push(Frame::module());
     }
-    session.wait_for_start();
+    if let Some(session) = session {
+        session.wait_for_start();
+    }
+    if tracing {
+        crate::debugger::trace::capture_builtins(globals);
+    }
     let builtins = globals.values.iter();
     let state = State {
-        step: session.stop_on_entry.then_some(Step::Into),
+        step: session.is_some_and(|s| s.stop_on_entry).then_some(Step::Into),
         builtins: builtins
             .map(|(name, value)| (name.clone(), std::mem::discriminant(value)))
             .collect(),
@@ -264,10 +277,14 @@ fn before<H: Host + 'static>(
     scope: usize,
     module: Option<&str>,
 ) -> Option<()> {
-    let session = session::current()?;
+    let tracing = crate::debugger::is_trace_enabled();
+    let session = session::current();
+    if session.is_none() && !tracing {
+        return None;
+    }
     let address = ptr::from_ref(statement);
-    let host: *mut dyn Host = host;
-    let (place, step) = with(|state| {
+    let host_ptr: *mut dyn Host = host;
+    let (place, step, trace_ctx) = with(|state| {
         if state.handlers.last().is_some_and(|(at, _)| *at == address) {
             // The error arrived at its handler.
             state.handlers.pop();
@@ -279,7 +296,7 @@ fn before<H: Host + 'static>(
             return None;
         }
         frame.scope = scope;
-        frame.host = Some(host);
+        frame.host = Some(host_ptr);
         if !source_map::is_step(&statement.kind) || statement.span.line == 0 {
             return None;
         }
@@ -293,7 +310,9 @@ fn before<H: Host + 'static>(
             frame.line = line;
             frame.first = address;
         }
-        let file = frame.file.clone()?;
+        let file = frame.file.clone().or_else(|| {
+            tracing.then(|| Arc::from(module.unwrap_or("<module>")))
+        })?;
         let steps = is_new
             && match state.step {
                 None => false,
@@ -301,9 +320,44 @@ fn before<H: Host + 'static>(
                 Some(Step::Over(limit)) => depth <= limit,
                 Some(Step::Out(limit)) => depth < limit,
             };
-        Some((is_new.then_some((file, line)), steps))
+        let trace_ctx = (tracing && is_new).then(|| {
+            let stack: Vec<(String, String, usize)> = state
+                .frames
+                .iter()
+                .rev()
+                .filter(|f| !f.is_hidden)
+                .map(|f| {
+                    (
+                        f.name.clone(),
+                        f.file.as_deref().unwrap_or("<module>").to_string(),
+                        f.line,
+                    )
+                })
+                .collect();
+            let fn_name = state
+                .frames
+                .last()
+                .map(|f| f.name.clone())
+                .unwrap_or_else(|| "(module)".to_string());
+            (file.to_string(), fn_name, depth, stack)
+        });
+        Some((is_new.then_some((file, line)), steps, trace_ctx))
     })?
-    .unwrap_or((None, false));
+    .unwrap_or((None, false, None));
+    if let Some((file, fn_name, depth, stack)) = trace_ctx {
+        crate::debugger::trace::record_step(
+            statement,
+            &file,
+            &fn_name,
+            depth,
+            &stack,
+            host.scopes(),
+            scope,
+        );
+    }
+    let Some(session) = session else {
+        return Some(());
+    };
     let hit = match &place {
         Some((file, line)) => hit_breakpoints(session, file, *line),
         None => Vec::new(),
@@ -424,6 +478,23 @@ fn flush() {
 
 /// `error` left a statement. Stops at the first one it leaves.
 fn failed<H: Host + 'static>(host: &mut H, scope: usize, error: &str) {
+    if crate::debugger::is_trace_enabled() {
+        let info = with(|state| {
+            let depth = state.frames.len();
+            let frame = state.frames.last()?;
+            Some((
+                frame.file.as_deref().unwrap_or("<module>").to_string(),
+                frame.line,
+                frame.name.clone(),
+                depth,
+            ))
+        })
+        .flatten();
+        if let Some((file, line, fn_name, depth)) = info {
+            let clean = super::message_without_location(error);
+            crate::debugger::trace::record_error(&clean, &file, line, &fn_name, depth);
+        }
+    }
     let Some(session) = session::current() else {
         return;
     };

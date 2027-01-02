@@ -9,6 +9,7 @@ mod migration;
 mod recycle;
 pub mod storage;
 pub mod test_report;
+pub mod trace_artifact;
 pub mod workspace;
 
 pub use contracts::{StudioError, StudioResult};

@@ -284,6 +284,10 @@ fn real_main(parsed: ParsedArgs, args: Vec<String>) {
     if parsed.command == "debug-adapter" {
         std::process::exit(adeshlang::debugger::adapter::serve());
     }
+    if parsed.command == "trace" {
+        adeshlang::cli::trace::execute_trace(&args[2..]);
+        return;
+    }
 
     let execution_mode = if args
         .iter()

@@ -40,6 +40,7 @@ pub mod parsing;
 pub mod path_utils;
 pub mod static_imports;
 pub mod target_cmd;
+pub mod trace;
 pub mod ui;
 pub mod validation;
 pub mod wasm_cmd;

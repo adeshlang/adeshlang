@@ -261,6 +261,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         group: Group::Analysis,
     },
     CommandSpec {
+        name: "trace",
+        aliases: &[],
+        summary: "Step-by-step execution trace and memory intelligence (JSON)",
+        group: Group::Analysis,
+    },
+    CommandSpec {
         name: "crypto",
         aliases: &[],
         summary: "Hashing, secure random bytes, certificate inspection",
@@ -631,6 +637,7 @@ pub fn help_for_command(command: &str, _subtopic: Option<&str>) -> Option<String
         "inspect" => inspect_help(),
         "inspect-ir" => inspect_ir_help(),
         "debug-adapter" => debug_adapter_help(),
+        "trace" => trace_help(),
         "crypto" => crypto_help(),
         "size" | "symbols" | "sections" | "relocations" | "map" => binary_tool_help(canonical),
         "self-test" => self_test_help(),
@@ -1447,6 +1454,20 @@ EXAMPLES:
     page(
         "inspect-ir",
         "export an IR without running the program",
+        body,
+    )
+}
+
+fn trace_help() -> String {
+    let body = r#"USAGE:
+    adesh trace [--format json] [--max-steps <N>] <file.adesh> [-- <args>...]
+
+EXAMPLES:
+    adesh trace --format json main.adesh
+    adesh trace --format json --max-steps 5000 main.adesh -- arg1"#;
+    page(
+        "trace",
+        "step-by-step execution trace and memory intelligence",
         body,
     )
 }

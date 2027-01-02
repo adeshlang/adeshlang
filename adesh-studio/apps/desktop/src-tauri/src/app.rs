@@ -12,7 +12,7 @@ use studio_toolchain::{
     EventSink, adi, adl, debug::{DebugLaunch, DebugSession}, discovery::{self, Tool},
     git, github,
     language::{LanguageSession, parse_locations, parse_workspace_symbols},
-    process::{RunHandle, doctor_report, format_source, inspect_adob, inspect_ir, start_task},
+    process::{RunHandle, doctor_report, format_source, inspect_adob, inspect_ir, start_task, trace_code},
     terminal::Terminal,
 };
 use tauri::ipc::Channel;
@@ -110,7 +110,7 @@ fn lane(action: &Action) -> Lane {
         | Action::CodeActions { .. } | Action::Symbols { .. } | Action::WorkspaceSymbols { .. } | Action::Format { .. }
         | Action::DebugBreakpoints { .. } | Action::DebugErrors { .. } | Action::DebugControl { .. } | Action::DebugFrames
         | Action::DebugScopes { .. } | Action::DebugVariables { .. } | Action::DebugSetVariable { .. } | Action::DebugEvaluate { .. }
-        | Action::InspectIr { .. } | Action::InspectAdob { .. } | Action::Doctor | Action::AdiState | Action::AdiChats | Action::AdiChat { .. } => Lane::Free,
+        | Action::InspectIr { .. } | Action::TraceCode { .. } | Action::InspectAdob { .. } | Action::Doctor | Action::AdiState | Action::AdiChats | Action::AdiChat { .. } => Lane::Free,
         _ => Lane::Workspace,
     }
 }
@@ -579,6 +579,20 @@ impl Application {
                     Ok((b.tool("adesh")?, root, doc.text))
                 }).await?;
                 Ok(Value::IrArtifact { artifact: inspect_ir(&tool.executable, &root, &text, stage).await? })
+            }
+            Action::TraceCode { document_id, version, max_steps, args } => {
+                let (tool, root, text) = self.blocking(move |b| {
+                    let workspace = b.workspace(&id)?;
+                    workspace.require_trust()?;
+                    let doc = workspace.document(&document_id, version)?;
+                    if !doc.relative_path.ends_with(".adesh") {
+                        return Err(StudioError::new("unsupported_capability", "Code Trace runs .adesh source files only."));
+                    }
+                    let root = workspace.root().to_path_buf();
+                    Ok((b.tool("adesh")?, root, doc.text))
+                }).await?;
+                let report = trace_code(&tool.executable, &root, &text, max_steps.unwrap_or(2_000), &args).await?;
+                Ok(Value::TraceReport { report })
             }
             Action::InspectAdobHex { entry_id, offset, length } => {
                 let page = self.blocking(move |b| {

@@ -23,6 +23,20 @@ pub fn start_output_capture() {
     }
 }
 
+/// Read newly captured stdout bytes since `offset` without clearing the buffer.
+pub fn output_capture_since(offset: usize) -> (String, usize) {
+    if let Ok(lock) = get_capture_lock().lock() {
+        if let Some(buf) = lock.as_ref() {
+            if offset < buf.len() {
+                let text = String::from_utf8_lossy(&buf[offset..]).to_string();
+                return (text, buf.len());
+            }
+            return (String::new(), buf.len());
+        }
+    }
+    (String::new(), offset)
+}
+
 /// Finish capturing stdout and return the captured output as a UTF-8 String.
 pub fn finish_output_capture() -> String {
     if let Ok(mut lock) = get_capture_lock().lock() {

@@ -577,6 +577,16 @@ export class StudioController {
     return expect(await this.rpc({ kind: 'inspect_ir', document_id: id, version: document.server.version, stage }), 'ir_artifact').artifact;
   }
 
+  async traceCode(id: string, maxSteps = 2000, args: string[] = []) {
+    await this.flush(id);
+    const document = this.current.documents.byId[id];
+    if (!document) throw new Error('The document is no longer open.');
+    return expect(
+      await this.rpc({ kind: 'trace_code', document_id: id, version: document.server.version, max_steps: maxSteps, args }),
+      'trace_report',
+    ).report;
+  }
+
   closeAdob() { this.store.dispatch({ type: 'adobClosed' }); }
   setAdlGraphOpen(open: boolean) { this.store.dispatch({ type: 'adlGraphToggled', open }); }
   closeCodeGraph() { this.store.dispatch({ type: 'codeGraphClosed' }); }
